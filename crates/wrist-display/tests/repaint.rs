@@ -6,12 +6,13 @@ use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
     compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_sports, compose_system, render, repaint, About, Bluetooth, Clock, Date, Faces,
-    Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
+    Status, System, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::{Paint, CORAL};
 use wrist_display::glass::sheet::{Look, Side, SMALL, TITLE};
 use wrist_logic::pages::Kind;
+use wrist_logic::gnss::{Band, Gps};
 use wrist_logic::wear::WearOrientation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::text::{strips, Across, Fill, Glass, Line, MAX_GLYPHS};
@@ -127,7 +128,8 @@ fn between_every_page_and_locale() {
             frames.push(compose_battery(ChargeNow::of(5), Some(true), Some((2, 3)), Look::new(Side::Right, l)).0);
             frames.push(compose_battery(ChargeNow::default(), None, None, Look::new(Side::Left, l)).0);
             for wear in WearOrientation::ALL {
-                frames.push(compose_system(wear, l, faces).0);
+                frames.push(compose_system(&System { wear, gps: None }, l, faces).0);
+                frames.push(compose_system(&System { wear, gps: Some(Gps { chosen: Band::L1, tracking: Some(Band::Dual) }) }, l, faces).0);
             }
             let mut alarms = Alarms::new();
             for h in [6, 9, 22] {

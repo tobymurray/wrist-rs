@@ -6,6 +6,7 @@ mod journal;
 
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
 use wrist_flash::plan::crc32;
+use wrist_logic::gnss::Band;
 use wrist_logic::wear::WearOrientation;
 
 use crate::journal::{Journal, Writing};
@@ -30,6 +31,7 @@ pub struct Preferences {
     pub radio: bool,
     pub strap: Option<Strap>,
     pub wear: WearOrientation,
+    pub band: Band,
 }
 
 fn payload(p: Preferences) -> [u8; PAYLOAD] {
@@ -40,6 +42,7 @@ fn payload(p: Preferences) -> [u8; PAYLOAD] {
         b[2..8].copy_from_slice(&s.addr);
     }
     b[8] = p.wear.to_u8();
+    b[9] = p.band.to_u8();
     b
 }
 
@@ -48,7 +51,12 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
         0 => None,
         k => Some(Strap { addr: b[2..8].try_into().ok()?, random: k == 2 }),
     };
-    let p = Preferences { radio: b[0] == 1, strap, wear: WearOrientation::from_u8(b[8]) };
+    let p = Preferences {
+        radio: b[0] == 1,
+        strap,
+        wear: WearOrientation::from_u8(b[8]),
+        band: Band::from_u8(b[9]),
+    };
     // Only the canonical encoding of a value is a record.
     (payload(p) == *b).then_some(p)
 }

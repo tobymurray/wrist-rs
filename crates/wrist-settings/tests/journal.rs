@@ -1,5 +1,6 @@
 use wrist_flash::nor::fake::{FakeError, FakeFlash, Tear};
 use wrist_flash::plan::crc32;
+use wrist_logic::gnss::Band;
 use wrist_logic::wear::WearOrientation;
 use wrist_settings::{Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
 
@@ -21,6 +22,7 @@ fn preference(n: u16) -> Preferences {
         radio: n.is_multiple_of(2),
         strap: Some(Strap { addr: [n.to_le_bytes()[0], n.to_le_bytes()[1], 3, 4, 5, 6], random: true }),
         wear: WearOrientation::LeftWrist,
+        band: Band::Dual,
     }
 }
 
@@ -171,7 +173,7 @@ fn invalid_fields_with_valid_crc_are_rejected() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 1), (31, 1)] {
+    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 2), (26, 1), (31, 1)] {
         let mut bad = f.clone();
         rewrite(&mut bad, 0, 0, |b| b[offset] = byte);
         assert_eq!(recover(&mut bad).damaged(), 1, "byte {offset}");
@@ -191,6 +193,32 @@ fn every_wear_survives_a_restart_and_only_a_change_writes() {
         s = recover(&mut f);
         assert_eq!(s.value(), p);
     }
+}
+
+#[test]
+fn every_band_survives_a_restart_and_only_a_change_writes() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    for band in Band::ALL.into_iter().rev() {
+        let p = Preferences { band, ..preference(1) };
+        save(&mut s, &mut f, p).unwrap();
+        let ops = f.ops();
+        save(&mut s, &mut f, p).unwrap();
+        assert_eq!(f.ops(), ops, "{band:?}");
+        s = recover(&mut f);
+        assert_eq!(s.value(), p);
+    }
+}
+
+/// A record from before the band holds zero where it is, which reads as the default.
+#[test]
+fn a_record_without_the_band_reads_as_both_bands() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, Preferences { band: Band::L1, ..preference(1) }).unwrap();
+    assert_eq!(f.raw(0, 1).unwrap()[9], 1);
+    rewrite(&mut f, 0, 0, |b| b[25] = 0);
+    assert_eq!(recover(&mut f).value(), preference(1));
 }
 
 #[test]

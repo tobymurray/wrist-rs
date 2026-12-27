@@ -6,6 +6,7 @@ use wrist_ble::policy::profile::Kind;
 use wrist_ble::policy::status::{PeerState, Status};
 use wrist_nmea::Taken;
 
+use crate::gnss::Band;
 use crate::power::{BatteryRun, Charge, Tenths};
 
 /// The heart-rate strap during one second.
@@ -36,6 +37,8 @@ impl Strap {
 pub struct Receiver {
     /// When it was powered on, in milliseconds since boot.
     pub on_since_ms: u64,
+    /// What it tracks ([`Band::tracked`]).
+    pub band: Band,
     pub taken: Taken,
     /// Satellites the last GGA used, and its HDOP in tenths.
     pub sats: u8,
@@ -61,6 +64,8 @@ pub struct Debrief {
     pub start: Charge,
     pub end: Charge,
     receiver_s: u32,
+    /// Which of [`Band::ALL`] the receiver tracked for any second.
+    bands: [bool; Band::ALL.len()],
     first_fix_s: Option<u32>,
     fresh: u32,
     again: u32,
@@ -86,6 +91,7 @@ impl Debrief {
             start: charge,
             end: charge,
             receiver_s: 0,
+            bands: [false; Band::ALL.len()],
             first_fix_s: None,
             fresh: 0,
             again: 0,
@@ -127,6 +133,7 @@ impl Debrief {
         }
         let Some(r) = s.receiver else { return };
         self.receiver_s += 1;
+        self.bands[usize::from(r.band.to_u8())] = true;
         self.sentences_ok = r.sentences_ok;
         self.sentences_bad = r.sentences_bad;
         match r.taken {
@@ -217,7 +224,15 @@ impl fmt::Display for BatteryLine<'_> {
 impl fmt::Display for ReceiverLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let d = self.0;
-        write!(f, "receiver on {} s, first fix ", d.receiver_s)?;
+        write!(f, "receiver on {} s", d.receiver_s)?;
+        let mut tracked = Band::ALL.into_iter().zip(d.bands).filter_map(|(b, seen)| seen.then_some(b));
+        if let Some(band) = tracked.next() {
+            write!(f, " with {}", band.name())?;
+        }
+        for band in tracked {
+            write!(f, " and {}", band.name())?;
+        }
+        f.write_str(", first fix ")?;
         match d.first_fix_s {
             Some(s) => write!(f, "after {s} s")?,
             None => f.write_str("never")?,

@@ -21,7 +21,7 @@ use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::{Editor, Rows};
 use wrist_logic::buttons::{self, Buttons, Sampled};
-use wrist_logic::gnss::State as Gnss;
+use wrist_logic::gnss::{Band, Gps, State as Gnss};
 use wrist_logic::haptic::ALARM_FOR_MS;
 use wrist_logic::power::ChargeNow;
 use wrist_logic::pages::{held, Action, Kind as Sport, LogicalButton, Nav, Page, Pairings, Press, Target};
@@ -147,6 +147,7 @@ struct Session {
     since: u64,
     laps: u32,
     gps: bool,
+    band: Band,
 }
 
 pub struct Simulator {
@@ -186,6 +187,7 @@ pub struct Simulator {
     sessions: u32,
     gps_selected: bool,
     gps: usize,
+    band: Band,
     log: usize,
 }
 
@@ -266,6 +268,7 @@ impl sim::Watch for Simulator {
             sessions: 0,
             gps_selected: false,
             gps: 0,
+            band: Band::Dual,
             log: 0,
         }
     }
@@ -472,7 +475,7 @@ impl Simulator {
                 }
             }
         }
-        let pressed = self.nav.pressed(press, made, self.now, pairings, recording);
+        let pressed = self.nav.pressed(press, made, self.now, pairings, recording, self.fitted());
         if let Some(left) = pressed.left {
             self.left(left);
         }
@@ -490,6 +493,7 @@ impl Simulator {
     fn act(&mut self, action: Action) {
         match action {
             Action::NextWear => self.wear = self.wear.next(),
+            Action::OtherBand => self.band = self.band.other(),
             Action::ToggleBluetooth => self.phone_now(if self.phone == Phone::Off { Phone::Starting } else { Phone::Off }),
             Action::TogglePairing => {
                 self.window_until = (self.window_until.is_none() && self.radio_up() && self.bonded > 0).then(|| self.now + u64::from(PAIRING_WINDOW.0));
@@ -651,17 +655,27 @@ impl Simulator {
         self.show_page(Page::SportPicker);
         let press = |button| Press { button, long: false };
         while self.nav.sport() != sport {
-            self.nav.pressed(press(LogicalButton::Down), self.now, self.now, Pairings::NONE, None);
+            self.nav.pressed(press(LogicalButton::Down), self.now, self.now, Pairings::NONE, None, self.fitted());
         }
-        self.nav.pressed(press(LogicalButton::Select), self.now, self.now, Pairings::NONE, None);
+        self.nav.pressed(press(LogicalButton::Select), self.now, self.now, Pairings::NONE, None, self.fitted());
     }
 
     fn recording(&self) -> Option<Sport> {
         self.session.map(|s| s.sport)
     }
 
+    /// The receiver is in its slot.
+    fn fitted(&self) -> bool {
+        self.gps != 4
+    }
+
     fn offers_route(&self, sport: Sport) -> bool {
-        sport.takes_gps() && self.gps != 4
+        sport.takes_gps() && self.fitted()
+    }
+
+    /// The app's `gnss::gps`.
+    fn system_gps(&self) -> Option<Gps> {
+        self.fitted().then(|| Gps { chosen: self.band, tracking: self.session.filter(|s| s.gps).map(|s| s.band) })
     }
 
     fn plan(&self) -> Plan {
@@ -699,7 +713,7 @@ impl Simulator {
                 self.workout.tried(None, refused);
                 if refused.is_none() {
                     self.sessions += 1;
-                    self.session = Some(Session { id: self.sessions, sport: self.sport(), since: self.now, laps: 0, gps: self.plan().gps() });
+                    self.session = Some(Session { id: self.sessions, sport: self.sport(), since: self.now, laps: 0, gps: self.plan().gps(), band: self.band });
                 }
             }
         }
@@ -913,7 +927,7 @@ impl Simulator {
             }
             Page::SportPicker => pages::compose_sports(self.nav.sport(), locale, faces),
             Page::Picker(_) => pages::compose_picker(&self.picker_view(), locale, faces),
-            Page::System => pages::compose_system(self.wear, locale, faces),
+            Page::System => pages::compose_system(&pages::System { wear: self.wear, gps: self.system_gps() }, locale, faces),
             Page::About => {
                 let image = sim::image!();
                 pages::compose_about(&About { version: image.version, build: image.build, crc: image.crc }, locale, faces)

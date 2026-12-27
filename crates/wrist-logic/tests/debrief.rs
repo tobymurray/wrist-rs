@@ -5,13 +5,14 @@ use wrist_ble::policy::status::{status, PeerState, PeerStatus, RadioStatus};
 use wrist_ble::policy::State;
 use wrist_ble::{Instant, Millis};
 use wrist_logic::debrief::{Debrief, Receiver, Second, Strap};
+use wrist_logic::gnss::Band;
 use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, Stretch, STRETCH_SETTLE_MS};
-use wrist_nmea::Taken;
+use wrist_nmea::{checksum, parse, Startup, Taken};
 
 const ON_AT: u64 = 2_000;
 
 fn receiver(taken: Taken, sats: u8, hdop_x10: Option<u16>, bad: u32) -> Receiver {
-    Receiver { on_since_ms: ON_AT, taken, sats, hdop_x10, sentences_ok: 100, sentences_bad: bad }
+    Receiver { on_since_ms: ON_AT, band: Band::L1, taken, sats, hdop_x10, sentences_ok: 100, sentences_bad: bad }
 }
 
 fn second(now_ms: u64, receiver: Option<Receiver>, strap: Strap, heart_rate: bool) -> Second {
@@ -50,7 +51,7 @@ fn a_gps_workout_counts_its_fixes_from_the_receivers_power_on() {
     );
     assert_eq!(
         d.receiver().to_string(),
-        "receiver on 5 s, first fix after 124 s; seconds with a fix 3, the same fix again 1, none 1; \
+        "receiver on 5 s with L1, first fix after 124 s; seconds with a fix 3, the same fix again 1, none 1; \
          sats used 6 to 10, mean 8.0; HDOP mean 1.1, max 1.4; sentences ok 100 bad 3"
     );
     assert_eq!(
@@ -216,5 +217,44 @@ fn the_strap_is_searching_connected_or_off() {
             status.radio = radio;
             assert_eq!(Strap::of(&status), want, "{state:?}, {radio:?}");
         }
+    }
+}
+
+#[test]
+fn the_receiver_line_names_each_band_it_tracked() {
+    let mut d = Debrief::new(BatteryRun::new(0), Charge::UNKNOWN);
+    let dual = Receiver { band: Band::Dual, ..receiver(Taken::Nothing, 0, None, 0) };
+    d.second(&second(1_000, Some(dual), Strap::Off, false));
+    assert!(d.receiver().to_string().starts_with("receiver on 1 s with L1+L5, first fix never;"));
+    d.second(&second(2_000, Some(receiver(Taken::Nothing, 0, None, 0)), Strap::Off, false));
+    d.second(&second(3_000, Some(dual), Strap::Off, false));
+    assert!(d.receiver().to_string().starts_with("receiver on 3 s with L1+L5 and L1, first fix never;"));
+}
+
+/// An L1 workout's receiver line, the receiver acknowledging each command of the setup up to the
+/// band's, then answering that with `answer` or never, one second each.
+fn l1_workout(answer: Option<&str>) -> String {
+    let mut d = Debrief::new(BatteryRun::new(0), Charge::UNKNOWN);
+    let mut startup = Startup::new(Band::L1.setup(), 0);
+    let mut now = 0;
+    for answer in ["PAIR001,002,0", "PAIR001,382,0", "PAIR001,003,0"].map(Some).into_iter().chain([answer]) {
+        match answer {
+            Some(body) => drop(startup.note(&parse(format!("${body}*{:02X}\r\n", checksum(body.as_bytes())).as_bytes()).unwrap())),
+            None => now = startup.until_ms().unwrap(),
+        }
+        let _ = (0..8).map_while(|_| startup.next(now)).count();
+        now += 1;
+        let r = Receiver { band: Band::tracked(&startup), ..receiver(Taken::Nothing, 0, None, 0) };
+        d.second(&second(now, Some(r), Strap::Off, false));
+    }
+    let line = d.receiver().to_string();
+    line
+}
+
+#[test]
+fn an_l1_workout_whose_band_command_is_refused_or_unanswered_says_it_tracked_l1_and_l5() {
+    assert!(l1_workout(Some("PAIR001,104,0")).starts_with("receiver on 4 s with L1+L5 and L1,"));
+    for answer in [Some("PAIR001,104,3"), None] {
+        assert!(l1_workout(answer).starts_with("receiver on 4 s with L1+L5, first fix never;"), "{answer:?}");
     }
 }

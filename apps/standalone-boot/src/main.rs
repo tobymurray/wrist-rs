@@ -1155,7 +1155,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     let (pressed, page, picked) = NAV.lock(|n| {
         let mut nav = n.get();
-        let pressed = nav.pressed(press, made_ms, now, pairing, recording);
+        let pressed = nav.pressed(press, made_ms, now, pairing, recording, gnss::available());
         n.set(nav);
         (pressed, nav.page(), nav.sport())
     });
@@ -1321,6 +1321,7 @@ fn pairing() -> wrist_logic::pages::Pairings {
 fn act(uart: Uart, action: Action) {
     match action {
         Action::NextWear => next_wear(uart),
+        Action::OtherBand => other_band(uart),
         #[cfg(feature = "ble")]
         Action::ToggleBluetooth => ble::toggle(),
         #[cfg(feature = "ble")]
@@ -1352,6 +1353,15 @@ fn next_wear(uart: Uart) {
     uart.write_str(w.name());
     uart.write_str(" from the system page: select=");
     uart.write_line(w.button_for(wrist_logic::pages::LogicalButton::Select).label());
+}
+
+/// The system page's long Select: the other band from the receiver's next power-on, saved after.
+fn other_band(uart: Uart) {
+    let band = settings::band().other();
+    settings::choose_band(band);
+    uart.write_str("[gps] band ");
+    uart.write_str(band.name());
+    uart.write_line(" from the system page");
 }
 
 /// What the workout page shows, the sport it is for, the PM5 for indoor rowing, and when it next
@@ -1395,7 +1405,7 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
         (Page::SportPicker, _) => pages::compose_sports(NAV.lock(|n| n.get().sport()), locale, pages::FACES),
         (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
         (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
-        (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
+        (Page::System, _) => pages::compose_system(&pages::System { wear: settings::worn(), gps: gnss::gps() }, locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {
                 version: version::VERSION,
