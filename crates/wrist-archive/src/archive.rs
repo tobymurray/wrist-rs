@@ -629,6 +629,8 @@ impl<C: Card> Archive<C> {
             return Ok(None);
         }
         let (run, len, crc, what) = match (of, slot.commit) {
+            // Given up, and cut before its commit was blanked.
+            (Of::Workout(NOTHING), Says::Unread) => return Ok(None),
             (Of::Workout(_), Says::Unread) => return Err(Error::Unread),
             (Of::Workout(header), Says::Is(Committed { finish: Finish::Workout(c), .. })) => {
                 let Commit { fit_len, fit_crc, raw, facts } = c;

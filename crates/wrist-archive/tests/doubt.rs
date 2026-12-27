@@ -1388,6 +1388,9 @@ fn a_number_given_up_is_not_used_though_a_cut_came() {
         let mut card = a.into_inner().card;
         assert!(card.power_on());
         let mut a = mount(card, &reads).unwrap();
+        if call > 0 {
+            assert_eq!(list(&mut a).1, [], "{call} {tear:?}");
+        }
         common::give_up(&mut a).unwrap();
         assert!(keep(&mut a, 4).unwrap() > 4, "{call} {tear:?}");
     }
@@ -1513,7 +1516,8 @@ fn a_record_that_does_not_read_is_not_taken_for_written_over() {
 }
 
 /// Nothing in the newest record's slot reads, and the record a lap before is held as far as the
-/// others say: giving up, cut anywhere and tried again, does not give the newest's number to another.
+/// others say: giving up, cut anywhere and tried again, leaves nothing that does not read, and does
+/// not give the newest's number to another.
 #[test]
 fn a_number_given_up_in_a_slot_of_two_is_not_used_again() {
     for cut in 0..5 {
@@ -1535,6 +1539,7 @@ fn a_number_given_up_in_a_slot_of_two_is_not_used_again() {
             card.power_on();
             let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
             common::give_up(&mut a).unwrap();
+            assert_eq!(list(&mut a).1, [], "cut {cut}, {tear:?}");
             let (new, fit) = small(20);
             let seq = common::append(&mut a, new, &fit).unwrap();
             assert!(seq > SLOTS + 1, "cut {cut}, {tear:?}: {seq}");
