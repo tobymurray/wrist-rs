@@ -307,7 +307,7 @@ mod one_go {
     use fit_encoder::{AsyncSink, Sink, WriteError};
 
     use super::{write_fit_async, FitOptions, RenderError};
-    use crate::{read, Flash};
+    use crate::{read, Flash, WorkoutId};
 
     /// A sink that never waits.
     struct Ready<S>(S);
@@ -331,7 +331,7 @@ mod one_go {
     /// The sink's, or a [`RenderError`].
     pub fn write_fit<F: Flash, S: Sink>(
         f: &mut F,
-        id: u32,
+        id: WorkoutId,
         o: &FitOptions<'_>,
         sink: S,
     ) -> Result<S, WriteError<S::Error, RenderError>> {

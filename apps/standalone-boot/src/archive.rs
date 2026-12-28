@@ -248,7 +248,7 @@ fn describe(out: &mut impl core::fmt::Write, r: &Record) -> core::fmt::Result {
     write!(out, "[archive] {}: ", r.seq)?;
     let (start_utc, zone) = match r.what {
         What::Workout { header: h, .. } => {
-            write!(out, "workout {}, {}", h.id, Kind::name_of(h.sport, h.sub_sport))?;
+            write!(out, "workout {}, {}", h.nonce, Kind::name_of(h.sport, h.sub_sport))?;
             (h.start_utc, h.zone_quarters)
         }
         What::Capture { capture: c, .. } => {

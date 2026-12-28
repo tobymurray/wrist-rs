@@ -19,7 +19,7 @@ use wrist_archive::{
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 static TURNS: Turns = Turns::new();
 
@@ -244,7 +244,7 @@ pub fn superblock_fields(place: u32, sectors: u32, slots: u32) -> Vec<u8> {
 }
 
 pub fn intent_fields(start: u32, units: u32, tail: u32, id: u32) -> Vec<u8> {
-    // The activity's number, its start, channels, sport, sub-sport and zone.
+    // The activity's nonce, its start, channels, sport, sub-sport and zone.
     [
         &words(&[start, units, tail, id, 1_790_000_000u32.wrapping_add(id)])[..],
         &[1, 0, 10, 26, 0xEC],
@@ -354,7 +354,7 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
         assert_eq!(card.run(some, index.clone(), a.record(r.seq)).unwrap(), Some(*r));
         let raw_len = match r.what {
             What::Workout { header, raw, .. } => {
-                match card.run(more, 0..sectors, holds(&mut a, header, raw)) {
+                match card.run(more, 0..sectors, holds(&mut a, header)) {
                     Ok(Holds::Record(h)) => assert!(h.seq >= r.seq),
                     // There may be a newer record.
                     Ok(Holds::Unread(_)) | Err(Error::Unread) => {}
@@ -389,9 +389,8 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
 async fn holds(
     a: &mut Archive<Guard>,
     header: Header,
-    raw: Raw,
 ) -> Result<Holds, Error<Infallible>> {
-    let mut search = Search::new(header, raw);
+    let mut search = Search::new(header);
     loop {
         if let Some(held) = a.holds_step(&mut search).await? {
             return Ok(held);
@@ -536,7 +535,7 @@ fn pattern(n: u32, salt: u8) -> Vec<u8> {
 fn new(id: u32, fit: &[u8], raw: &[u8]) -> New {
     New {
         header: Header {
-            id,
+            nonce: Nonce::new(id).unwrap(),
             start_utc: 1_790_000_000u32.wrapping_add(id),
             zone_quarters: Some(-20),
             sport: 10,

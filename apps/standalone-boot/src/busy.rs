@@ -48,6 +48,7 @@ tasks! {
     alarm
     alarm_saves
     workout
+    nonce
     settings
     disk
     #[cfg(feature = "emmc-write")]

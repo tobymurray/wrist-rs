@@ -9,7 +9,7 @@ use wrist_archive::fake::{self, FakeCard};
 use wrist_archive::{AreaId, Card, Facts, New, Raw, Sector};
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 const AREA: [u8; 16] = [3; 16];
@@ -24,7 +24,7 @@ fn held() -> FakeCard {
     let mut a = common::mount(card, PLACE, shape.sectors()).unwrap();
     for id in 1..=3 {
         let header = Header {
-            id,
+            nonce: Nonce::new(id).unwrap(),
             start_utc: 1_790_000_000,
             zone_quarters: None,
             sport: 10,

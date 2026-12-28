@@ -3,7 +3,7 @@
 
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 use crate::card::{Sector, SECTOR};
 use crate::shape::Shape;
@@ -83,6 +83,9 @@ pub(crate) struct Intent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Of {
     Workout(Header),
+    /// Given up: it only takes its number. Written as a workout's with nonce 0, and read from any
+    /// number that is no nonce.
+    Nothing,
     /// Its run has no units yet.
     Capture(Capture),
 }
@@ -138,7 +141,7 @@ impl Entry {
     const fn kind(&self) -> u8 {
         match self {
             Self::Superblock { .. } => 1,
-            Self::Intent(Intent { of: Of::Workout(_), .. }) => 2,
+            Self::Intent(Intent { of: Of::Workout(_) | Of::Nothing, .. }) => 2,
             Self::Commit(Committed { finish: Finish::Workout(_), .. }) => 3,
             Self::Exported { .. } => 4,
             Self::Intent(Intent { of: Of::Capture(_), .. }) => 5,
@@ -243,11 +246,15 @@ pub(crate) fn encode(area: AreaId, seq: u32, entry: &Entry) -> Sector {
             }
             match of {
                 Of::Workout(h) => {
-                    p.u32(h.id);
+                    p.u32(h.nonce.get());
                     p.u32(h.start_utc);
                     p.bytes(&h.channels.bits().to_le_bytes());
                     p.bytes(&[h.sport, h.sub_sport]);
                     p.zone(h.zone_quarters);
+                }
+                Of::Nothing => {
+                    p.bytes(&[0; 12]);
+                    p.zone(None);
                 }
                 Of::Capture(c) => {
                     p.u32(c.recording);
@@ -315,19 +322,22 @@ fn fields(s: &Sector) -> Option<Read> {
         1 => Entry::Superblock { place: g.u32()?, sectors: g.u32()?, slots: g.u32()? },
         2 | 5 => {
             let (run, tail) = (g.run()?, g.u32()?);
-            let (id, start_utc) = (g.u32()?, g.u32()?);
+            let (n, start_utc) = (g.u32()?, g.u32()?);
             let of = if kind == 2 {
-                Of::Workout(Header {
-                    id,
-                    start_utc,
-                    channels: Channels::from_bits(g.u16()?),
-                    sport: g.u8()?,
-                    sub_sport: g.u8()?,
-                    zone_quarters: Some(g.i8()?).filter(|&z| z != i8::MIN),
-                })
+                match Nonce::new(n) {
+                    Some(nonce) => Of::Workout(Header {
+                        nonce,
+                        start_utc,
+                        channels: Channels::from_bits(g.u16()?),
+                        sport: g.u8()?,
+                        sub_sport: g.u8()?,
+                        zone_quarters: Some(g.i8()?).filter(|&z| z != i8::MIN),
+                    }),
+                    None => Of::Nothing,
+                }
             } else {
                 Of::Capture(Capture {
-                    recording: id,
+                    recording: n,
                     start_utc,
                     part: g.u16()?,
                     kind: g.u8()?,
@@ -391,9 +401,9 @@ mod tests {
 
     const AREA: AreaId = AreaId(*b"0123456789abcdef");
 
-    fn entries() -> [Entry; 9] {
+    fn entries() -> [Entry; 10] {
         let header = Header {
-            id: 7,
+            nonce: Nonce::new(7).unwrap(),
             start_utc: 1_790_000_000,
             zone_quarters: Some(-20),
             sport: 10,
@@ -420,6 +430,7 @@ mod tests {
             Entry::Superblock { place: 409_600, sectors: 204_800, slots: 4096 },
             intent(Of::Workout(header)),
             intent(Of::Workout(Header { zone_quarters: None, ..header })),
+            intent(Of::Nothing),
             intent(Of::Capture(capture)),
             finished(Finish::Workout(commit)),
             finished(Finish::Workout(Commit {

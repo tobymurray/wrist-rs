@@ -10,7 +10,7 @@ use wrist_archive::{
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 const AREA: [u8; 16] = [3; 16];
@@ -87,7 +87,7 @@ fn record(
 fn new(id: u32) -> (New, Vec<u8>) {
     let bytes = vec![id.to_le_bytes()[0] | 1; 5000 + 32];
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_798_057_805,
         zone_quarters: None,
         sport: 15,
@@ -107,7 +107,7 @@ fn append<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> 
 fn held<C: Card<Error = Fault>>(a: &mut Archive<C>) -> Vec<u32> {
     let (all, unread) = list(a);
     assert_eq!(unread, []);
-    all.iter().map(|r| r.header().id).collect()
+    all.iter().map(|r| r.header().nonce.get()).collect()
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn a_record_numbered_at_the_limit_is_listed_once() {
     let mut card = claimed();
     record(&mut card, AREA, MAX, 0, (1, 1), MAX);
     let mut a = mount(card);
-    assert_eq!(held(&mut a), [MAX]);
+    assert_eq!(held(&mut a), [MAX - 1]);
     let mut table = [File::default(); 4];
     let volume = common::volume(&mut a, &mut table).unwrap();
     assert_eq!(volume.files(), 1);
@@ -129,7 +129,7 @@ fn nothing_is_begun_once_the_numbers_are_spent() {
         let writes = card.writes;
         let mut a = mount(card);
         assert_eq!(append(&mut a, 7), Err(Error::Spent));
-        assert_eq!(held(&mut a), [MAX]);
+        assert_eq!(held(&mut a), [MAX - 1]);
         assert_eq!(a.into_inner().card.writes, writes);
     }
 }

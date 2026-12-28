@@ -394,6 +394,7 @@ pub fn local_start(start_utc: u32, zone_quarters: Option<i8>) -> i64 {
 mod tests {
     use super::*;
     use crate::format::ENTRIES_PER_PAGE;
+    use crate::Nonce;
 
     #[test]
     fn each_kind_is_a_sport_and_sub_sport_fit_takes() {
@@ -439,7 +440,7 @@ mod tests {
                 Start { utc: 7, sport, sub_sport, channels, zone_quarters: Some(-20) }
             );
             let header = Header {
-                id: 1,
+                nonce: Nonce::new(1).unwrap(),
                 start_utc: start.utc,
                 sport: start.sport,
                 sub_sport: start.sub_sport,
@@ -455,7 +456,7 @@ mod tests {
     #[test]
     fn a_header_outside_the_catalog_has_a_generic_label() {
         let header = Header {
-            id: 1,
+            nonce: Nonce::new(1).unwrap(),
             start_utc: 7,
             sport: 10,
             sub_sport: 26,
@@ -498,7 +499,7 @@ mod tests {
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
             let start = plan.start(7, None);
             let header = Header {
-                id: 1,
+                nonce: Nonce::new(1).unwrap(),
                 start_utc: start.utc,
                 sport: start.sport,
                 sub_sport: start.sub_sport,
@@ -515,7 +516,7 @@ mod tests {
         assert!(route.room(1_000) < plain.room(1_000));
         let squash = Plan::from(Kind::Squash).start(7, None);
         let header = Header {
-            id: 1,
+            nonce: Nonce::new(1).unwrap(),
             start_utc: 7,
             sport: squash.sport,
             sub_sport: squash.sub_sport,

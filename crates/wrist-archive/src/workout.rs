@@ -2,9 +2,9 @@
 
 use wrist_workout::fit::{write_fit_async, AsyncSink, FitOptions, RenderError, WriteError};
 use wrist_workout::raw::{self, CopyError};
-use wrist_workout::{Flash, Summary};
+use wrist_workout::{Flash, Summary, WorkoutId};
 
-use crate::archive::{Draft, Error, Holds, New, Search};
+use crate::archive::{Draft, Error, Holds, New, Record, Search, What};
 use crate::card::{Card, Unit};
 use crate::sector::{Facts, Raw};
 use crate::shared::{ErrorOf, Shared};
@@ -93,16 +93,57 @@ impl Again {
     }
 }
 
-/// Goes once over the workouts `next` gives, each the oldest after the number it is told, and has
-/// `put` keep each; when to go over them again. One that is not kept does not end it while
-/// another may be.
+/// Picks the workout a pass is to keep next, from a list of the log's in its order.
+#[derive(Clone, Copy, Debug)]
+pub struct NextToKeep {
+    last: Option<WorkoutId>,
+    passed: bool,
+    oldest: Option<Summary>,
+    after: Option<Summary>,
+}
+
+impl NextToKeep {
+    /// The oldest waiting after `last` in the log; or the oldest of all, for none or once the log
+    /// has dropped `last`, with which went all before it.
+    #[must_use]
+    pub const fn after(last: Option<WorkoutId>) -> Self {
+        Self { last, passed: false, oldest: None, after: None }
+    }
+
+    /// The next the log lists.
+    pub fn take(&mut self, s: &Summary) {
+        if !s.archived && !s.recording {
+            self.oldest = self.oldest.or(Some(*s));
+            if self.passed {
+                self.after = self.after.or(Some(*s));
+            }
+        }
+        if self.last == Some(s.header.id()) {
+            (self.passed, self.after) = (true, None);
+        }
+    }
+
+    /// Which it is, once the log has listed all.
+    #[must_use]
+    pub const fn picked(self) -> Option<Summary> {
+        if self.passed {
+            self.after
+        } else {
+            self.oldest
+        }
+    }
+}
+
+/// Goes once over the workouts `next` gives, each as [`NextToKeep`] picks it after the one it is
+/// told, and has `put` keep each; when to go over them again. One that is not kept does not end it
+/// while another may be.
 pub async fn pass<E>(
-    mut next: impl AsyncFnMut(u32) -> Option<Summary>,
+    mut next: impl AsyncFnMut(Option<WorkoutId>) -> Option<Summary>,
     mut put: impl AsyncFnMut(&Summary) -> Result<(), NotKept<E>>,
 ) -> Again {
-    let (mut last, mut again) = (0, Again::default());
+    let (mut last, mut again) = (None, Again::default());
     while let Some(s) = next(last).await {
-        last = s.header.id;
+        last = Some(s.header.id());
         let Err(e) = put(&s).await else { continue };
         again.failed |= e.is_failure();
         match e.then() {
@@ -155,11 +196,7 @@ async fn put<S: Shared, F: Flash>(
     unit: &mut Unit,
     pace: &impl AsyncFn(),
 ) -> Result<u32, NotKeptIn<S>> {
-    let (len, crc) = raw::digest(log, s, pace).await.ok_or(NotKept::Gone)?;
-    let (header, raw) = (s.header, Raw { len, crc });
-    let facts = Facts { duration: s.duration, laps: s.laps, heart_rate: s.heart_rate };
-    let new = |fit_len| New { header, facts, fit_len, raw };
-    let mut search = Search::new(header, raw);
+    let mut search = Search::new(s.header);
     let held = loop {
         let looked = archive.hold().await?.holds_step(&mut search).await?;
         if let Some(held) = looked {
@@ -167,21 +204,29 @@ async fn put<S: Shared, F: Flash>(
         }
         pace().await;
     };
-    match held {
-        Holds::Record(held) => return Ok(held.seq),
-        Holds::Unread(seq) => {
-            let to =
-                Writing { archive, unit: Some(&mut *unit), held: Some(seq), new, to: None, pace };
-            match write(log, s, options, to).await {
-                // It does not hold the workout, its commit does not take, or it went meanwhile.
-                Err(NotKept::Archive(Error::Differs | Error::ReadBack | Error::NoSuchRecord)) => {}
-                confirmed => return confirmed,
-            }
+    let begun = match held {
+        Holds::Record(held) if has_all(&held, s) => return Ok(held.seq),
+        Holds::Unread(seq) => Some(seq),
+        Holds::Record(_) | Holds::No => None,
+    };
+    let (len, crc) = raw::digest(log, s, pace).await.ok_or(NotKept::Gone)?;
+    let facts = Facts { duration: s.duration, laps: s.laps, heart_rate: s.heart_rate };
+    let new = |fit_len| New { header: s.header, facts, fit_len, raw: Raw { len, crc } };
+    if begun.is_some() {
+        let to = Writing { archive, unit: Some(&mut *unit), held: begun, new, to: None, pace };
+        match write(log, s, options, to).await {
+            // It does not hold the workout, its commit does not take, or it went meanwhile.
+            Err(NotKept::Archive(Error::Differs | Error::ReadBack | Error::NoSuchRecord)) => {}
+            confirmed => return confirmed,
         }
-        Holds::No => {}
     }
     let to = Writing { archive, unit: Some(unit), held: None, new, to: None, pace };
     write(log, s, options, to).await
+}
+
+/// Whether `held` has as many quad-words as the log now has of the workout, its mark's place aside.
+fn has_all(held: &Record, s: &Summary) -> bool {
+    matches!(held.what, What::Workout { raw, .. } if raw.len >= s.bytes.saturating_sub(16))
 }
 
 async fn write<S: Shared, F: Flash, N: Fn(u32) -> New, P: AsyncFn()>(

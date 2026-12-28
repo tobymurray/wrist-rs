@@ -25,10 +25,10 @@
 //!   back is passed for the next; should the head run out of quad-words first, the erase goes
 //!   ahead all the same.
 //! - **Entries** (from the quad-word after the page header), each kind one of:
-//!   - an activity's header: its number, start (Unix seconds), FIT sport and sub-sport, its
-//!     [`Channels`], and the zone offset in quarter hours if known. Its kind is its format:
-//!     a later format takes another kind. The quad-word after it is left erased for its
-//!     archived mark;
+//!   - an activity's header: its name ([`WorkoutId`]: its start in Unix seconds, and a random
+//!     number), FIT sport and sub-sport, its [`Channels`], and the zone offset in quarter hours
+//!     if known. Its kind is its format: a later format takes another kind. The quad-word after
+//!     it is left erased for its archived mark;
 //!   - the archived mark, programmed once when the activity has been copied off the watch or
 //!     given up ([`Log::mark_archived_at`]). Anything there but erased flash marks it, so a mark
 //!     a reset tore reads as marked or, cut before it changed a bit, as not;
@@ -90,6 +90,7 @@ pub mod fit;
 pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
+mod name;
 pub mod raw;
 pub mod read;
 pub mod record;
@@ -99,4 +100,5 @@ pub mod sample;
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};
 pub use log::{Durable, Error, Log, Scan, Scanned, Start, MAX_PAGES};
+pub use name::{Nonce, WorkoutId};
 pub use read::{Ending, Event, Loc, Recovery, Summary};

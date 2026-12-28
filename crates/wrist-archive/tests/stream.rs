@@ -17,7 +17,7 @@ use wrist_archive::{
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 const SLOTS: u32 = 8;
@@ -89,7 +89,7 @@ fn stream(a: &mut Fake, id: u32, len: usize) -> Result<u32, Error<Fault>> {
 
 fn new(id: u32, len: usize) -> (New, Vec<u8>) {
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_798_057_805,
         zone_quarters: Some(-20),
         sport: 10,
@@ -113,7 +113,7 @@ fn workout(a: &mut Fake, id: u32, len: usize) -> Result<u32, Error<Fault>> {
 
 fn id(r: &Record) -> u32 {
     match r.what {
-        What::Workout { header, .. } => header.id,
+        What::Workout { header, .. } => header.nonce.get(),
         What::Capture { capture, .. } => capture.recording,
     }
 }

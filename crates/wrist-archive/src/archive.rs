@@ -1,7 +1,6 @@
 use core::ops::{ControlFlow, RangeInclusive};
 
 use wrist_flash::plan::crc32_continue;
-use wrist_workout::format::Channels;
 use wrist_workout::Header;
 
 use crate::card::{Card, Sector, Unit, SECTOR};
@@ -14,16 +13,6 @@ use crate::turns::{Pin, Reader, Turn, Turns};
 
 /// Slots past the head looked at for a record the search missed.
 const PROBES: u32 = 8;
-
-/// The workout of a record given up.
-const NOTHING: Header = Header {
-    id: 0,
-    start_utc: 0,
-    zone_quarters: None,
-    sport: 0,
-    sub_sport: 0,
-    channels: Channels::from_bits(0),
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -168,7 +157,6 @@ pub enum Holds {
 #[derive(Clone, Copy, Debug)]
 pub struct Search {
     header: Header,
-    raw: Raw,
     /// The record to look at, once it has begun.
     at: Option<u32>,
     begun: Option<u32>,
@@ -176,10 +164,11 @@ pub struct Search {
 }
 
 impl Search {
-    /// For the newest record of the same activity with the same quad-words.
+    /// For the newest record of the activity `header` names, whatever it has of its quad-words: what
+    /// the log gives of them may since read otherwise.
     #[must_use]
-    pub fn new(header: Header, raw: Raw) -> Self {
-        Self { header, raw, at: None, begun: None, unread: false }
+    pub const fn new(header: Header) -> Self {
+        Self { header, at: None, begun: None, unread: false }
     }
 
     fn end<E>(&self) -> Result<Holds, Error<E>> {
@@ -359,7 +348,7 @@ impl<C: Card> Archive<C> {
             }
             let units = match slot.begun.intent.of {
                 Of::Workout(_) if matches!(slot.commit, Says::Is(_)) => slot.begun.intent.run.units,
-                Of::Workout(_) => continue,
+                Of::Workout(_) | Of::Nothing => continue,
                 // What is read of it.
                 Of::Capture(_) => stream_units(1),
             };
@@ -384,7 +373,7 @@ impl<C: Card> Archive<C> {
             (Of::Workout(header), Says::Is(Committed { finish: Finish::Workout(c), .. })) => {
                 (header, c)
             }
-            (Of::Workout(_), _) => return Ok(None),
+            (Of::Workout(_) | Of::Nothing, _) => return Ok(None),
             (Of::Capture(_), _) => {
                 let holding = match self.index.first(&slot.begun).await? {
                     Mark::Held(c) => self.index.holds(run.start, &c).await?,
@@ -475,7 +464,7 @@ impl<C: Card> Archive<C> {
     /// whole.
     async fn head_of(&mut self, b: &Begun) -> Result<Head, Error<C::Error>> {
         let mut h = Head::of(b);
-        if matches!(b.intent.of, Of::Workout(_)) {
+        if !matches!(b.intent.of, Of::Capture(_)) {
             return Ok(h);
         }
         if let Says::Is(c) = self.index.commit(b.seq).await? {
@@ -620,14 +609,12 @@ impl<C: Card> Archive<C> {
             return Ok(None);
         }
         let (run, len, crc, what) = match (of, slot.commit) {
-            // Given up, and cut before its commit was blanked.
-            (Of::Workout(NOTHING), Says::Unread) => return Ok(None),
             (Of::Workout(_), Says::Unread) => return Err(Error::Unread),
             (Of::Workout(header), Says::Is(Committed { finish: Finish::Workout(c), .. })) => {
                 let Commit { fit_len, fit_crc, raw, facts } = c;
                 (run, fit_len, fit_crc, What::Workout { header, facts, raw })
             }
-            (Of::Workout(_), _) => return Ok(None),
+            (Of::Workout(_) | Of::Nothing, _) => return Ok(None),
             (
                 Of::Capture(capture),
                 Says::Is(Committed { run, finish: Finish::Capture { len, crc, duration }, .. }),
@@ -680,11 +667,7 @@ impl<C: Card> Archive<C> {
         match self.index.intent(seq).await {
             Ok(Some(b)) if b.intent.of == Of::Workout(search.header) => {
                 match self.record(seq).await {
-                    Ok(Some(r)) => {
-                        if matches!(r.what, What::Workout { raw, .. } if raw == search.raw) {
-                            return Ok(Some(Holds::Record(r)));
-                        }
-                    }
+                    Ok(Some(r)) => return Ok(Some(Holds::Record(r))),
                     Ok(None) => {}
                     Err(Error::Unread) => search.begun = search.begun.or(Some(seq)),
                     Err(e) => return Err(e),
@@ -693,7 +676,7 @@ impl<C: Card> Archive<C> {
             Ok(_) => {}
             Err(Error::Unread) => match self.index.finished_as(seq, search.header).await? {
                 Says::Is((Committed { run, finish: Finish::Workout(c), .. }, copied))
-                    if c.raw == search.raw && self.is_kept(seq, run.start) =>
+                    if self.is_kept(seq, run.start) =>
                 {
                     return Ok(Some(Holds::Record(Record {
                         seq,
@@ -888,7 +871,7 @@ impl<C: Card> Archive<C> {
         if self.newer == Newer::Unread {
             // Its number is taken before its commit says there was none.
             let (head, lost) = self.plan(1).await?;
-            self.begin(&turn, head, lost, Of::Workout(NOTHING)).await?;
+            self.begin(&turn, head, lost, Of::Nothing).await?;
             self.index.blank_commit(head.seq).await?;
             gone = gone.saturating_add(1);
         }

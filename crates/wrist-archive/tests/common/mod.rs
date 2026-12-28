@@ -126,12 +126,8 @@ pub fn confirm<C: Card>(
     })
 }
 
-pub fn holds<C: Card>(
-    a: &mut Archive<C>,
-    header: Header,
-    raw: Raw,
-) -> Result<Holds, Error<C::Error>> {
-    let mut search = Search::new(header, raw);
+pub fn holds<C: Card>(a: &mut Archive<C>, header: Header) -> Result<Holds, Error<C::Error>> {
+    let mut search = Search::new(header);
     loop {
         if let Some(held) = block_on(a.holds_step(&mut search))? {
             return Ok(held);
@@ -141,7 +137,7 @@ pub fn holds<C: Card>(
 
 /// Keeps a workout as the watch does: once, whatever a cut left of it.
 pub fn keep<C: Card>(a: &mut Archive<C>, new: New, bytes: &[u8]) -> Result<u32, Error<C::Error>> {
-    match holds(a, new.header, new.raw)? {
+    match holds(a, new.header)? {
         Holds::Record(r) => Ok(r.seq),
         Holds::Unread(seq) => match confirm(a, seq, new, bytes) {
             Err(Error::Differs) => append(a, new, bytes),
@@ -221,9 +217,15 @@ pub fn superblock(area: [u8; 16], place: u32, sectors: u32, slots: u32) -> Secto
     sector(1, area, 0, &[place, sectors, slots], &[])
 }
 
-/// Activity `seq`'s, a row in the zone five hours behind.
+/// A row's of nonce `seq`, or of the last nonce if `seq` is past it, in the zone five hours behind.
 pub fn intent(area: [u8; 16], seq: u32, run: (u32, u32), tail: u32) -> Sector {
-    sector(2, area, seq, &[run.0, run.1, tail, seq, 1_798_057_805], &[1, 0, 15, 14, 0xEC])
+    sector(
+        2,
+        area,
+        seq,
+        &[run.0, run.1, tail, seq.min(u32::MAX - 1), 1_798_057_805],
+        &[1, 0, 15, 14, 0xEC],
+    )
 }
 
 pub fn commit(

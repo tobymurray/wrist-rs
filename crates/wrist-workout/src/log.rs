@@ -9,6 +9,7 @@ use crate::format::{
     Channels, Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
     QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
 };
+use crate::name::{Nonce, WorkoutId};
 use crate::read::{
     self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
     Walker,
@@ -38,7 +39,7 @@ pub enum Error<E> {
     TooManyPages,
     /// No room: the activity fills every page. Stop it; the stop always fits.
     Full,
-    /// No activity has that number.
+    /// No activity has that name.
     NoSuchActivity,
     /// No activity is being recorded.
     NotRecording,
@@ -85,7 +86,7 @@ pub struct Durable {
 
 #[derive(Clone, Copy, Debug)]
 struct Recording {
-    id: u32,
+    id: WorkoutId,
     first_page: u16,
     channels: Channels,
     frame_len: u8,
@@ -96,14 +97,11 @@ struct Recording {
     frames: u8,
     durable: Durable,
     laps: u16,
-    /// Quad-words its entries take.
-    quads: u32,
 }
 
 impl Recording {
-    /// Stands for an activity recovery is closing, `quads` in size, so that taking a page
-    /// spares its start.
-    const fn guard(id: u32, first_page: u16, quads: u32) -> Self {
+    /// Stands for an activity recovery is closing, so that taking a page spares its start.
+    const fn guard(id: WorkoutId, first_page: u16) -> Self {
         Self {
             id,
             first_page,
@@ -116,7 +114,6 @@ impl Recording {
             frames: 0,
             durable: Durable { samples: 0, end: 0 },
             laps: 0,
-            quads,
         }
     }
 }
@@ -130,7 +127,6 @@ pub struct Log<F: Flash> {
     head: Option<(u16, u32)>,
     /// The next quad-word to program in the head page.
     pos: u16,
-    next_id: u32,
     rec: Option<Recording>,
     dropped: u32,
     /// Activities not archived with their header on each page, as a walk of the page counts
@@ -149,7 +145,7 @@ pub struct Scan {
     walker: Walker,
     lister: Lister,
     taken: u32,
-    recording: Option<u32>,
+    recording: Option<WorkoutId>,
 }
 
 /// How far a [`Scan`] got.
@@ -201,7 +197,6 @@ impl<F: Flash> Log<F> {
             n,
             head,
             pos,
-            next_id: recovery.next_id,
             rec: None,
             dropped: 0,
             unarchived,
@@ -211,11 +206,11 @@ impl<F: Flash> Log<F> {
         if let Some(open) = recovery.last.filter(|s| s.ending == Ending::Open) {
             // Placed as the activity's own entry would be: where `recovery.close` says, or on
             // the next page if the head is full, unless that page holds the activity's start.
-            log.rec = Some(Recording::guard(open.header.id, open.at.page, open.bytes / 16));
+            log.rec = Some(Recording::guard(open.header.id(), open.at.page));
             let closed = Entry::Marker { marker: Marker::Closed, elapsed: open.duration };
             // Failing leaves it reading as ending at its last sample all the same.
             recovery.close = match (log.place(closed, false, 1), log.head) {
-                (Ok(()), Some((page, _))) => {
+                (Ok(_), Some((page, _))) => {
                     Some((Loc { page, quad: log.pos.saturating_sub(1) }, closed.encode()))
                 }
                 _ => None,
@@ -293,7 +288,7 @@ impl<F: Flash> Log<F> {
     ///
     /// As [`Log::mark_archived_at`]'s.
     #[cfg(any(test, feature = "std"))]
-    pub fn mark_archived(&mut self, id: u32) -> Result<(), Error<F::Error>> {
+    pub fn mark_archived(&mut self, id: WorkoutId) -> Result<(), Error<F::Error>> {
         if self.recording() == Some(id) {
             return Err(Error::Recording);
         }
@@ -315,8 +310,7 @@ impl<F: Flash> Log<F> {
     /// likely still unmarked, and a second try fails the same way, as does one after a reset
     /// that cut the mark short before it changed a bit.
     pub fn mark_archived_at(&mut self, s: &Summary) -> Result<(), Error<F::Error>> {
-        let id = s.header.id;
-        if self.recording() == Some(id) {
+        if self.recording() == Some(s.header.id()) {
             return Err(Error::Recording);
         }
         if !read::is_there(&mut self.f, s) {
@@ -329,7 +323,8 @@ impl<F: Flash> Log<F> {
         if marked(&mut self.f) {
             return Ok(());
         }
-        let r = self.f.program(at.page, at.quad, &Entry::Archived { id }.encode());
+        let r =
+            self.f.program(at.page, at.quad, &Entry::Archived { nonce: s.header.nonce }.encode());
         if marked(&mut self.f) {
             self.set_unarchived_on(at.page, self.unarchived_on(at.page).saturating_sub(1));
         }
@@ -341,9 +336,9 @@ impl<F: Flash> Log<F> {
         self.f
     }
 
-    /// The activity being recorded, by number.
+    /// The activity being recorded.
     #[must_use]
-    pub fn recording(&self) -> Option<u32> {
+    pub fn recording(&self) -> Option<WorkoutId> {
         self.rec.map(|r| r.id)
     }
 
@@ -369,12 +364,12 @@ impl<F: Flash> Log<F> {
         self.scan_step(&mut scan, u16::MAX, &mut found);
     }
 
-    /// The activity numbered `id`, in one go: it reads every page.
+    /// The activity named `id`, in one go: it reads every page.
     #[cfg(any(test, feature = "std"))]
-    pub fn find(&mut self, id: u32) -> Option<Summary> {
+    pub fn find(&mut self, id: WorkoutId) -> Option<Summary> {
         let mut hit = None;
         self.activities(|s| {
-            if s.header.id == id {
+            if s.header.id() == id {
                 hit = Some(*s);
             }
         });
@@ -408,7 +403,7 @@ impl<F: Flash> Log<F> {
         }
         let recording = scan.recording;
         let mut hand = |mut s: Summary| {
-            s.recording = Some(s.header.id) == recording;
+            s.recording = Some(s.header.id()) == recording;
             found(&s);
         };
         for _ in 0..steps {
@@ -435,13 +430,14 @@ impl<F: Flash> Log<F> {
         &mut self.f
     }
 
-    /// Starts an activity at elapsed time 0, its timer running. Returns its number.
+    /// Starts an activity at elapsed time 0, its timer running, under `nonce`, which no other start
+    /// may be given, or another if the flash fails that one. Returns its name.
     ///
     /// # Errors
     ///
     /// [`Error::Recording`] if one is being recorded, [`Error::Unsupported`] for channels this
     /// crate cannot record or a sport FIT cannot hold, or the flash's.
-    pub fn start(&mut self, start: Start) -> Result<u32, Error<F::Error>> {
+    pub fn start(&mut self, nonce: Nonce, start: Start) -> Result<WorkoutId, Error<F::Error>> {
         if self.rec.is_some() {
             return Err(Error::Recording);
         }
@@ -455,9 +451,8 @@ impl<F: Flash> Log<F> {
         {
             return Err(Error::Unsupported);
         }
-        let id = self.next_id;
         let header = Header {
-            id,
+            nonce,
             start_utc: start.utc,
             sport: start.sport,
             sub_sport: start.sub_sport,
@@ -465,10 +460,12 @@ impl<F: Flash> Log<F> {
             zone_quarters: start.zone_quarters,
         };
         // Its mark goes in the quad-word after it.
-        self.place(Entry::Activity(header), true, 2)?;
+        let Entry::Activity(header) = self.place(Entry::Activity(header), true, 2)? else {
+            return Err(Error::Unsupported);
+        };
         let first_page = self.head.map_or(0, |(p, _)| p);
         self.set_unarchived_on(first_page, self.unarchived_on(first_page).saturating_add(1));
-        self.next_id = read::next_id(Some(id));
+        let id = header.id();
         self.rec = Some(Recording {
             id,
             first_page,
@@ -481,8 +478,6 @@ impl<F: Flash> Log<F> {
             frames: 0,
             durable: Durable::default(),
             laps: 0,
-            // The header and its mark's place.
-            quads: 2,
         });
         Ok(id)
     }
@@ -698,7 +693,7 @@ impl<F: Flash> Log<F> {
         let placed = self.place(Entry::Marker { marker: Marker::Stop, elapsed }, false, 1);
         self.ended(elapsed);
         match (flushed, placed) {
-            (_, Ok(())) => Ok(()),
+            (_, Ok(_)) => Ok(()),
             // Out of room only because the flash failed.
             (Err(Error::Flash(e)), Err(Error::Full)) => Err(Error::Flash(e)),
             (_, Err(e)) => Err(e),
@@ -724,9 +719,15 @@ impl<F: Flash> Log<F> {
 
     /// Programs `entry` in the next free quad-word, then leaves `span` quad-words from there
     /// to it, taking a new page when the head has no room for them. With `reserve`, it leaves
-    /// room for a partial quad-word of samples and a stop after them.
-    fn place(&mut self, entry: Entry, reserve: bool, span: u16) -> Result<(), Error<F::Error>> {
-        let q = entry.encode();
+    /// room for a partial quad-word of samples and a stop after them. Returns the entry as
+    /// programmed: an activity has another nonce after each failure, for the header that failed may
+    /// read whole later.
+    fn place(
+        &mut self,
+        mut entry: Entry,
+        reserve: bool,
+        span: u16,
+    ) -> Result<Entry, Error<F::Error>> {
         let mut failures = 0u8;
         let mut failed = None;
         // Out of room after a failed program: the flash's error says more.
@@ -749,13 +750,17 @@ impl<F: Flash> Log<F> {
             }
             let quad = self.pos;
             self.pos = quad.saturating_add(1);
-            match self.f.program(page, quad, &q) {
+            let q = entry.encode();
+            // Read back after an error: an entry that is there all the same is not written again,
+            // or the log would hold an empty activity before this one.
+            let programmed = match self.f.program(page, quad, &q) {
+                Err(_) if self.f.read(page, quad) == Ok(q) => Ok(()),
+                r => r,
+            };
+            match programmed {
                 Ok(()) => {
                     self.pos = quad.saturating_add(span);
-                    if let Some(r) = self.rec.as_mut() {
-                        r.quads = r.quads.saturating_add(u32::from(span));
-                    }
-                    return Ok(());
+                    return Ok(entry);
                 }
                 Err(e) => {
                     failures = failures.saturating_add(1);
@@ -763,6 +768,9 @@ impl<F: Flash> Log<F> {
                         return Err(Error::Flash(e));
                     }
                     failed = Some(e);
+                    if let Entry::Activity(h) = &mut entry {
+                        h.nonce = Nonce::from_seed(&h.nonce.get().to_le_bytes());
+                    }
                 }
             }
         }
@@ -807,13 +815,41 @@ impl<F: Flash> Log<F> {
             self.recent.forget(next);
         }
         erased.map_err(Error::Flash)?;
-        let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id), ring: self.n }.encode();
+        let header =
+            Entry::Page { seq, continuing: self.rec.map(|r| r.id.nonce), ring: self.n }.encode();
         self.f.program(next, HEADER_QUAD, &header).map_err(Error::Flash)?;
         // The first copy makes the page; the second only guards it.
         let _ = self.f.program(next, HEADER_COPY_QUAD, &header);
         self.head = Some((next, seq));
         self.pos = FIRST_ENTRY;
         Ok(())
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Log<crate::fake::FakeFlash> {
+    /// [`Log::start`] under the number after the highest the flash holds, or 1: for tests, which
+    /// can then tell activities by the order they started in.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Log::start`].
+    pub fn begin(&mut self, start: Start) -> Result<WorkoutId, Error<crate::fake::FakeError>> {
+        let mut f = self.f.clone();
+        let mut highest = 0;
+        for page in 0..self.n {
+            for quad in HEADER_QUAD..=LAST_ENTRY {
+                if let Quad::Entry(
+                    Entry::Activity(Header { nonce, .. })
+                    | Entry::Page { continuing: Some(nonce), .. },
+                ) = read_quad(&mut f, page, quad)
+                {
+                    highest = highest.max(nonce.get());
+                }
+            }
+        }
+        let nonce = Nonce::new(highest.saturating_add(1)).ok_or(Error::Unsupported)?;
+        self.start(nonce, start)
     }
 }
 

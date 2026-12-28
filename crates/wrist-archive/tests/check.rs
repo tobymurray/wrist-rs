@@ -12,7 +12,7 @@ use wrist_archive::{
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 const SLOTS: u32 = 16;
@@ -42,7 +42,7 @@ fn bytes(len: usize) -> Vec<u8> {
 /// Its FIT file takes the data's first three units, and its quad-words the next two.
 fn workout(a: &mut Archive<FakeCard>, id: u32) -> Record {
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_798_057_805,
         zone_quarters: None,
         sport: 10,

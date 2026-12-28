@@ -24,7 +24,7 @@ fn cardio_and_rowing_share_one_log_and_export_after_remount() {
     let mut ids = Vec::new();
     for (i, kind) in kinds.iter().enumerate() {
         let id = log
-            .start(
+            .begin(
                 Plan::from(*kind).start(1_764_590_400 + u32::try_from(i).unwrap() * 60, Some(-20)),
             )
             .unwrap();
@@ -35,8 +35,10 @@ fn cardio_and_rowing_share_one_log_and_export_after_remount() {
         previous_room = log.headroom();
         ids.push(id);
     }
-    assert_eq!(ids, [1, 2, 3]);
     let (mut log, _) = Log::mount(log.into_inner()).unwrap();
+    let mut listed = Vec::new();
+    log.activities(|s| listed.push(s.header.id()));
+    assert_eq!(listed, ids);
     for (id, expected) in ids.into_iter().zip(["training", "rowing", "training"]) {
         let bytes = write_fit(
             log.flash(),
@@ -127,7 +129,7 @@ impl Sink for Bytes {
 #[test]
 fn a_rowing_activity_survives_remount_and_exports_as_indoor_rowing() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
-    let id = log.start(Plan::from(Kind::Rowing).start(1_764_590_400, Some(-20))).unwrap();
+    let id = log.begin(Plan::from(Kind::Rowing).start(1_764_590_400, Some(-20))).unwrap();
     let moving = Rower {
         distance_cm: Some(11780),
         speed_mm_s: Some(3614),

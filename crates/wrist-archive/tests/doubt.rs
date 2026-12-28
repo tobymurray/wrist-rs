@@ -17,7 +17,7 @@ use wrist_archive::{
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -93,7 +93,7 @@ fn made(id: u32) -> Made {
     };
     let (fit, raw) = (bytes(5000, 0), bytes(160, 0x55));
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_790_000_000 + id,
         zone_quarters: None,
         sport: 10,
@@ -122,7 +122,7 @@ fn append<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> 
 
 fn holds<C: Card>(a: &mut Archive<C>, id: u32) -> Result<Holds, Error<C::Error>> {
     let new = made(id).new;
-    common::holds(a, new.header, new.raw)
+    common::holds(a, new.header)
 }
 
 fn keep<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> {
@@ -134,15 +134,15 @@ fn keep<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> {
 fn ids<C: Card<Error = Fault>>(a: &mut Archive<C>) -> Vec<u32> {
     let all = list(a).0;
     for r in &all {
-        let m = made(r.header().id);
+        let m = made(r.header().nonce.get());
         for (raw, bytes) in [(false, &m.fit), (true, &m.raw)] {
             let mut out = vec![Sector::ZERO; bytes.len().div_ceil(SECTOR)];
             block_on(a.read(r, raw, 0, &mut out)).unwrap();
             let read: Vec<u8> = out.iter().flat_map(|s| s.0).take(bytes.len()).collect();
-            assert!(read == *bytes, "record {} is workout {}'s", r.seq, r.header().id);
+            assert!(read == *bytes, "record {} is workout {}'s", r.seq, r.header().nonce.get());
         }
     }
-    all.iter().map(|r| r.header().id).collect()
+    all.iter().map(|r| r.header().nonce.get()).collect()
 }
 
 /// A card holding workouts 1 to `n`.
@@ -351,7 +351,8 @@ fn a_cut_append_whose_intent_then_dies_stops_nothing_and_leaves_only_whole_recor
     }
 }
 
-/// Another activity with the same quad-words is not the one held, whether or not that one reads.
+/// An activity of the same nonce and another start is not the one held, whether or not that one
+/// reads.
 #[test]
 fn a_workout_is_held_by_its_identity() {
     let reads = Rc::<RefCell<Reads>>::default();
@@ -363,7 +364,7 @@ fn a_workout_is_held_by_its_identity() {
         let mut a = mount(card, &reads).unwrap();
         let mut new = made(2).new;
         new.header.start_utc += 1;
-        let held = common::holds(&mut a, new.header, new.raw);
+        let held = common::holds(&mut a, new.header);
         assert!(matches!(held, Ok(Holds::No)), "{held:?}");
     }
 }
@@ -473,11 +474,8 @@ fn a_held_intent_lost_twice_stops_nothing() {
             assert_eq!(list(&mut a).1, [seq], "{what}");
             assert_eq!(holds(&mut a, seq), whole, "{what}");
             let mut new = made(seq).new;
-            new.header.id += 100;
-            let other = common::holds(&mut a, new.header, new.raw);
-            assert_eq!(other, Ok(Holds::No), "{what}");
-            new = made(seq).new;
-            let other = common::holds(&mut a, new.header, Raw { crc: !new.raw.crc, ..new.raw });
+            new.header.nonce = Nonce::new(100 + seq).unwrap();
+            let other = common::holds(&mut a, new.header);
             assert_eq!(other, Ok(Holds::No), "{what}");
             for id in n + 1..=n + 10 {
                 assert_eq!(keep(&mut a, id), Ok(id), "{what}, {id}");
@@ -944,7 +942,7 @@ fn a_sector_that_never_holds_a_write_stops_nothing() {
                         a = mount(a.into_inner().card, &reads).unwrap();
                     }
                     let held = list(&mut a).0;
-                    assert_eq!(held.last().map(|r| r.header().id), Some(id), "{what}");
+                    assert_eq!(held.last().map(|r| r.header().nonce.get()), Some(id), "{what}");
                 }
                 *reads.borrow_mut() = Reads::default();
                 let mut a = mount(a.into_inner().card, &reads).unwrap();

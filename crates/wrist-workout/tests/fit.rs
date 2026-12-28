@@ -12,7 +12,7 @@ use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{software_version, write_fit, Anchor, Creator, FitOptions, RenderError};
 use wrist_workout::record::{Kind, Plan};
-use wrist_workout::{Channels, Error, Flash, Log, Start, Summary};
+use wrist_workout::{Channels, Error, Flash, Log, Nonce, Start, Summary, WorkoutId};
 
 const START_UTC: u32 = 1_764_590_400;
 const PRODUCT: u16 = 1;
@@ -48,14 +48,14 @@ impl Sink for VecSink {
     }
 }
 
-fn render(log: &mut Log<FakeFlash>, id: u32, o: &FitOptions<'_>) -> Vec<u8> {
+fn render(log: &mut Log<FakeFlash>, id: WorkoutId, o: &FitOptions<'_>) -> Vec<u8> {
     let sink = write_fit(log.flash(), id, o, VecSink::default()).unwrap();
     assert_eq!(sink.announced, Some(sink.bytes.len() as u32), "the length told is the file's");
     sink.bytes
 }
 
 /// Why activity `id` does not render, before the sink is told a length.
-fn refused(log: &mut Log<FakeFlash>, id: u32, o: &FitOptions<'_>) -> RenderError {
+fn refused(log: &mut Log<FakeFlash>, id: WorkoutId, o: &FitOptions<'_>) -> RenderError {
     let mut sink = VecSink::default();
     let r = write_fit(log.flash(), id, o, &mut sink).map(|_| ());
     assert_eq!((sink.announced, sink.bytes.len()), (None, 0));
@@ -78,8 +78,8 @@ struct Want {
 
 /// Records at 1 Hz with readings missing and a strap's zeros, two laps, a pause, a clock step
 /// and a gap.
-fn record(log: &mut Log<FakeFlash>, zone: Option<i8>) -> (u32, Want) {
-    let id = log.start(start(zone)).unwrap();
+fn record(log: &mut Log<FakeFlash>, zone: Option<i8>) -> (WorkoutId, Want) {
+    let id = log.begin(start(zone)).unwrap();
     let mut w = Want { events: vec![(0, 0)], ..Want::default() };
     let mut t = 0;
     let run = |log: &mut Log<FakeFlash>, t: &mut u32, n: u32, w: &mut Want| {
@@ -132,7 +132,7 @@ fn of_kind<'a>(recs: &'a [FitDataRecord], kind: &str) -> Vec<BTreeMap<String, &'
 #[test]
 fn a_volleyball_recording_has_a_volleyball_fit_session() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
-    let id = log.start(Plan::from(Kind::Volleyball).start(START_UTC, None)).unwrap();
+    let id = log.begin(Plan::from(Kind::Volleyball).start(START_UTC, None)).unwrap();
     log.heart_rate(0, Some(125)).unwrap();
     log.stop(1).unwrap();
 
@@ -269,7 +269,7 @@ fn a_stored_workout_renders_and_reads_back() {
 #[test]
 fn a_workout_closed_after_a_reset_renders() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
-    let id = log.start(start(None)).unwrap();
+    let id = log.begin(start(None)).unwrap();
     for t in 0..100 {
         log.heart_rate(t, Some(120)).unwrap();
     }
@@ -292,7 +292,7 @@ fn a_workout_closed_after_a_reset_renders() {
 #[test]
 fn a_full_quad_word_after_a_lost_resume_renders_whole() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
-    let id = log.start(start(None)).unwrap();
+    let id = log.begin(start(None)).unwrap();
     for t in 0..11 {
         log.heart_rate(t, Some(120)).unwrap();
     }
@@ -312,8 +312,9 @@ fn a_full_quad_word_after_a_lost_resume_renders_whole() {
 fn refusals() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
-    assert_eq!(refused(&mut log, 1, &o), RenderError::NotFound);
-    let id = log.start(Start { utc: 0, ..start(None) }).unwrap();
+    let nobody = WorkoutId { start_utc: 0, nonce: Nonce::new(1).unwrap() };
+    assert_eq!(refused(&mut log, nobody, &o), RenderError::NotFound);
+    let id = log.begin(Start { utc: 0, ..start(None) }).unwrap();
     log.stop(0).unwrap();
     assert_eq!(refused(&mut log, id, &o), RenderError::NoDate, "the clock was unset");
     assert_eq!(RenderError::NoDate.to_string(), "the activity's times are not dates");
@@ -325,7 +326,7 @@ fn refusals() {
 #[test]
 fn laps_stop_where_one_session_can_hold_them() {
     let mut log = Log::mount(FakeFlash::new(10, 1)).unwrap().0;
-    let id = log.start(start(None)).unwrap();
+    let id = log.begin(start(None)).unwrap();
     let last = u32::from(LAPS_MAX - 1);
     for t in 1..=last {
         log.lap(t).unwrap();
@@ -345,7 +346,7 @@ fn laps_stop_where_one_session_can_hold_them() {
 fn times_stop_where_fit_durations_do() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
-    let id = log.start(start(None)).unwrap();
+    let id = log.begin(start(None)).unwrap();
     log.heart_rate(0, Some(90)).unwrap();
     log.lap(DURATION_SECONDS_MAX).unwrap();
     assert_eq!(log.pause(DURATION_SECONDS_MAX + 1), Err(Error::Unsupported));
@@ -361,7 +362,7 @@ fn times_stop_where_fit_durations_do() {
     let session = &of_kind(&recs, "session")[0];
     assert!((secs(session["total_elapsed_time"]) - f64::from(DURATION_SECONDS_MAX)).abs() < 1e-3);
 
-    let id = log.start(start(None)).unwrap();
+    let id = log.begin(start(None)).unwrap();
     log.stop(u32::MAX).unwrap();
     assert_eq!(log.find(id).unwrap().duration, DURATION_SECONDS_MAX);
     let recs = fitparser::from_bytes(&render(&mut log, id, &o)).unwrap();
@@ -378,7 +379,7 @@ proptest! {
         steps in prop::collection::vec((0u8..6, 0u16..400, any::<u8>()), 1..40),
     ) {
         let mut log = Log::mount(FakeFlash::new(3, 1)).unwrap().0;
-        let id = log.start(start(Some(4))).unwrap();
+        let id = log.begin(start(Some(4))).unwrap();
         let (mut t, mut running, mut records) = (0u32, true, Vec::new());
         for (op, n, bpm) in steps {
             match op {
@@ -424,7 +425,7 @@ fn unknown_channels_are_not_rendered() {
     use wrist_workout::format::Entry;
     let mut f = FakeFlash::new(2, 1);
     let header = wrist_workout::Header {
-        id: 1,
+        nonce: Nonce::new(1).unwrap(),
         start_utc: START_UTC,
         sport: 4,
         sub_sport: 26,
@@ -437,10 +438,13 @@ fn unknown_channels_are_not_rendered() {
     // Quad-word 2 is the mark's.
     *f.raw(0, 3).unwrap() = Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();
     let mut log = Log::mount(f).unwrap().0;
-    let s = log.find(1).unwrap();
+    let s = log.find(header.id()).unwrap();
     assert!(!s.readable());
     assert_eq!(s.duration, 4, "its seconds still count");
-    assert_eq!(refused(&mut log, 1, &FitOptions::new(CREATOR)), RenderError::Unreadable);
+    assert_eq!(
+        refused(&mut log, s.header.id(), &FitOptions::new(CREATOR)),
+        RenderError::Unreadable
+    );
 }
 
 #[test]
@@ -466,7 +470,7 @@ fn a_version_hundredths_cannot_hold_is_not_taken_for_another() {
 #[test]
 fn a_file_without_a_version_decodes() {
     let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
-    let id = log.start(start(None)).unwrap();
+    let id = log.begin(start(None)).unwrap();
     log.stop(5).unwrap();
     let options = FitOptions::new(Creator::una_watch(None));
     let recs = fitparser::from_bytes(&render(&mut log, id, &options)).unwrap();

@@ -7,14 +7,14 @@ use wrist_workout::dump::{Parsed, Tally};
 use wrist_workout::fit::{self, write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::{local_start, Kind};
-use wrist_workout::{Flash, Summary, Unreadable, MAX_PAGES};
+use wrist_workout::{Flash, Nonce, Summary, Unreadable, MAX_PAGES};
 
 /// The log's pages as dumped, as many as the end line says: erased where the dump has nothing;
 /// and the activity the watch was recording.
 pub struct Dump {
     pages: u16,
     quads: Vec<Option<[u8; QUAD]>>,
-    recording: Option<u32>,
+    recording: Option<Nonce>,
 }
 
 impl Flash for Dump {
@@ -62,7 +62,7 @@ pub fn parse(text: &str) -> Result<Dump, String> {
 
 type Line<'a> = (u16, u16, Result<[u8; QUAD], Unreadable>, &'a str);
 
-fn log(lines: &[Line], count: u32, crc: u32, recording: Option<u32>, pages: u16) -> Result<Dump, String> {
+fn log(lines: &[Line], count: u32, crc: u32, recording: Option<Nonce>, pages: u16) -> Result<Dump, String> {
     if !(2..=MAX_PAGES).contains(&pages) {
         return Err(format!("a log of {pages} pages"));
     }
@@ -84,19 +84,25 @@ fn log(lines: &[Line], count: u32, crc: u32, recording: Option<u32>, pages: u16)
     Ok(Dump { pages, quads, recording })
 }
 
-/// Activity `id`'s FIT file as a watch running `software_version` (in hundredths) writes it,
+/// Activity `nonce`'s FIT file as a watch running `software_version` (in hundredths) writes it,
 /// and its summary.
 ///
 /// # Errors
 ///
 /// No such activity, the one the watch was recording, or one that does not render.
-pub fn render(dump: &mut Dump, id: u32, software_version: u16) -> Result<(Vec<u8>, Summary), String> {
-    if dump.recording == Some(id) {
-        return Err(format!("activity {id} is being recorded: stop it first"));
+pub fn render(dump: &mut Dump, nonce: Nonce, software_version: u16) -> Result<(Vec<u8>, Summary), String> {
+    if dump.recording == Some(nonce) {
+        return Err(format!("activity {nonce} is being recorded: stop it first"));
     }
-    let summary = wrist_workout::read::find(dump, id).ok_or_else(|| format!("no activity {id} in the log"))?;
+    let mut summary = None;
+    wrist_workout::read::list(dump, |s| {
+        if s.header.nonce == nonce {
+            summary = Some(*s);
+        }
+    });
+    let summary = summary.ok_or_else(|| format!("no activity {nonce} in the log"))?;
     let o = FitOptions::new(Creator::una_watch(Some(software_version)));
-    let VecSink(bytes) = write_fit(dump, id, &o, VecSink::default()).map_err(|e| format!("activity {id} did not render: {e:?}"))?;
+    let VecSink(bytes) = write_fit(dump, summary.header.id(), &o, VecSink::default()).map_err(|e| format!("activity {nonce} did not render: {e:?}"))?;
     Ok((bytes, summary))
 }
 
@@ -108,10 +114,10 @@ pub fn software_version(reported: &str) -> Option<u16> {
     fit::software_version(rest.split(|c: char| c != '.' && !c.is_ascii_digit()).next()?)
 }
 
-/// `2026-12-10-1720-cardio-4.fit`: the activity's local start, its sport and its number.
+/// `2026-12-10-1720-cardio-4.fit`: the activity's local start, its sport and its nonce.
 #[must_use]
 pub fn file_name(s: &Summary) -> String {
     let c = civil_of_seconds(local_start(s.header.start_utc, s.header.zone_quarters));
     let sport = Kind::label(&s.header);
-    format!("{:04}-{:02}-{:02}-{:02}{:02}-{sport}-{}.fit", c.year, c.month, c.day, c.hour, c.minute, s.header.id)
+    format!("{:04}-{:02}-{:02}-{:02}{:02}-{sport}-{}.fit", c.year, c.month, c.day, c.hour, c.minute, s.header.nonce)
 }
