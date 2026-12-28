@@ -641,6 +641,8 @@ class GateScript(unittest.TestCase):
         sram3_on = report.replace('00FF1670', '00001670').replace('0FFF7DFF', '0FFF01FF')
         self.assertEqual([w for ok, w in gate.park_checks(sram3_on) if not ok],
                          ['PWR_CR2 holds the SRAM bits', 'PWR_CR4 holds the SRAM bits'])
+        staging_on = report.replace('0FFF7DFF', '0FFF7C3F')
+        self.assertEqual([w for ok, w in gate.park_checks(staging_on) if not ok], ['PWR_CR4 holds the SRAM bits'])
 
     def test_presses(self):
         log = ('[button] short press Down: face lit for 3 s\n[page] battery\n'

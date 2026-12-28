@@ -10,6 +10,8 @@ pub const PAGE: u32 = 64 * 1024;
 
 pub const PWR_CR2_SRAM3: u32 = 0xFF << 16;
 pub const PWR_CR4_SRAM3: u32 = 0b1_1111 << 10;
+/// The pages of SRAM1 that [`crate::staging::TAIL`] is in; `tools/gate.py` reads it.
+pub const PWR_CR4_SRAM1_STAGING: u32 = 0b111 << 6;
 
 /// `PWR_CR2`'s and `PWR_CR4`'s bits, each powering a page down in Stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

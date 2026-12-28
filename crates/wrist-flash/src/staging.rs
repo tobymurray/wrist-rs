@@ -2,7 +2,7 @@
 //! head is all of SRAM3, the tail the top of SRAM1.
 
 use crate::plan::PAGE_SIZE;
-use crate::sram::SRAM3;
+use crate::sram::{StopBits, PAGE, PWR_CR4_SRAM1_STAGING, SRAM1, SRAM3};
 use crate::vectors::Target;
 
 pub const SIZE: usize = Target::Application.size() as usize;
@@ -11,6 +11,11 @@ pub const HEAD: usize = (SRAM3.end - SRAM3.start) as usize;
 pub const TAIL: usize = SIZE - HEAD;
 /// No flash page is in both parts.
 const _: () = assert!(HEAD.is_multiple_of(PAGE_SIZE) && TAIL.is_multiple_of(PAGE_SIZE));
+const _: () = {
+    let tail = Target::Application.size() - (SRAM3.end - SRAM3.start);
+    let bits = StopBits::sram1_from(SRAM1.end - tail.next_multiple_of(PAGE));
+    assert!(bits.cr2 == 0 && bits.cr4 == PWR_CR4_SRAM1_STAGING);
+};
 
 /// Bytes staged, the tail's after the head's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +114,6 @@ impl<'a> Staging<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sram::{PAGE, SRAM1};
 
     fn counted(len: usize) -> Vec<u8> {
         (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect()
