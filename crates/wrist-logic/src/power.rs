@@ -228,7 +228,7 @@ impl InputSampling {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatteryRun {
-    start_ms: u64,
+    pub(crate) start_ms: u64,
     last_ms: u64,
     sum_ua: i64,
     samples: u32,
@@ -240,6 +240,10 @@ pub struct BatteryRun {
     /// Readings that knew whether the gauge was in hibernate, and those that found it there.
     pub hib_known: u32,
     pub hibernating: u32,
+    label: Maybe<Stretch>,
+    /// Its first current is left out of the mean, the gauge's average then still reaching back
+    /// into the stretch before a mark made once the cable's settling was over.
+    pub(crate) after_mark: bool,
 }
 
 impl BatteryRun {
@@ -255,7 +259,15 @@ impl BatteryRun {
             last_tte_s: None,
             hib_known: 0,
             hibernating: 0,
+            label: Maybe::Empty,
+            after_mark: false,
         }
+    }
+
+    /// What a profile marked the stretch for, if one did.
+    #[must_use]
+    pub fn label(&self) -> Option<Stretch> {
+        self.label.get()
     }
 
     /// A `None` is left out, not counted as zero.
@@ -266,8 +278,10 @@ impl BatteryRun {
             self.hibernating += u32::from(h);
         }
         if let Some(ua) = avg_ua {
-            self.sum_ua += i64::from(ua);
-            self.samples += 1;
+            if !core::mem::take(&mut self.after_mark) {
+                self.sum_ua += i64::from(ua);
+                self.samples += 1;
+            }
         }
         if soc_x10.is_some() {
             self.first_soc_x10 = self.first_soc_x10.or(soc_x10);
@@ -310,6 +324,51 @@ impl BatteryRun {
     pub const fn mean(&self) -> impl fmt::Display + '_ {
         Mean(self)
     }
+
+    /// Its length, label, mean current, charge, time to empty and hibernation, in one line.
+    #[must_use]
+    pub const fn summary(&self) -> impl fmt::Display + '_ {
+        Summary(self)
+    }
+}
+
+struct Summary<'a>(&'a BatteryRun);
+
+impl fmt::Display for Summary<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let run = self.0;
+        write!(f, "{}", Span(run.seconds()))?;
+        if let Some(stretch) = run.label() {
+            write!(f, " ({})", stretch.word())?;
+        }
+        write!(f, ", mean {}", run.mean())?;
+        if let (Some(a), Some(b)) = (run.first_soc_x10, run.last_soc_x10) {
+            write!(f, ", charge {} % to {} %", Tenths(a.into()), Tenths(b.into()))?;
+        }
+        f.write_str(", the gauge's time to empty ")?;
+        match run.last_tte_s {
+            Some(t) => write!(f, "{}", Span(t.into()))?,
+            None => f.write_str("unknown")?,
+        }
+        write!(f, ", the gauge hibernating at {} of {} readings", run.hibernating, run.hib_known)
+    }
+}
+
+/// Seconds in their two largest units, down to minutes: `2 d 3 h`, `1 h 5 min`, `7 min`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span(pub u64);
+
+impl fmt::Display for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (days, hours, minutes) = (self.0 / 86_400, self.0 / 3600 % 24, self.0 / 60 % 60);
+        if days > 0 {
+            write!(f, "{days} d {hours} h")
+        } else if hours > 0 {
+            write!(f, "{hours} h {minutes} min")
+        } else {
+            write!(f, "{minutes} min")
+        }
+    }
 }
 
 struct Mean<'a>(&'a BatteryRun);
@@ -347,8 +406,8 @@ impl Charge {
     pub const UNKNOWN: Self = Self { soc_x10: None, mv: None };
 }
 
-/// Stretches on battery kept by [`BatteryRuns`] once finished.
-pub const RUNS_KEPT: usize = 3;
+/// Stretches on battery kept by [`BatteryRuns`] once finished, room for a whole profile's.
+pub const RUNS_KEPT: usize = 6;
 
 /// A reading counts toward a stretch from this long after the cable comes out: until then the
 /// watch is still leaving USB and the gauge's average still holds what flowed before.
@@ -370,43 +429,61 @@ pub struct BatteryRuns {
 impl BatteryRuns {
     pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0, settled_ms: 0 };
 
-    /// The input is battery, or not, from `now_ms`.
-    pub fn input(&mut self, on_battery: bool, now_ms: u64) {
+    /// The input is battery, or not, from `now_ms`: the stretch this finished, if it kept one.
+    pub fn input(&mut self, on_battery: bool, now_ms: u64) -> Option<BatteryRun> {
         if !on_battery {
-            if let Some(run) = self.now.take() {
-                self.finish(run, now_ms);
-            }
-        } else if self.now.as_ref().is_none() {
+            return self.now.take().and_then(|run| self.finish(run, now_ms));
+        }
+        if self.now.as_ref().is_none() {
             self.now = Maybe::Full(BatteryRun::new(now_ms));
             self.settled_ms = now_ms + STRETCH_SETTLE_MS;
         }
+        None
     }
 
-    /// Ends the stretch in progress at `now_ms` and starts another; false off battery.
-    pub fn mark(&mut self, now_ms: u64) -> bool {
-        let Some(run) = self.now.take() else { return false };
-        self.finish(run, now_ms);
-        self.now = Maybe::Full(BatteryRun::new(now_ms));
-        true
+    /// Ends the stretch in progress at `now_ms` and starts another, for `label`: the stretch
+    /// this finished, if it kept one.
+    ///
+    /// # Errors
+    ///
+    /// [`OffBattery`] when no stretch is in progress.
+    pub fn mark(&mut self, now_ms: u64, label: Option<Stretch>) -> Result<Option<BatteryRun>, OffBattery> {
+        let mut next = self.run_from(now_ms);
+        let Some(run) = self.now.take() else { return Err(OffBattery) };
+        let finished = self.finish(run, now_ms);
+        next.label = label.map_or(Maybe::Empty, Maybe::Full);
+        self.now = Maybe::Full(next);
+        Ok(finished)
     }
 
-    fn finish(&mut self, mut run: BatteryRun, now_ms: u64) {
+    /// A run starting at `now_ms`, its first current left out when that falls within a stretch
+    /// on battery past its settling.
+    #[must_use]
+    pub fn run_from(&self, now_ms: u64) -> BatteryRun {
+        let mut run = BatteryRun::new(now_ms);
+        run.after_mark = self.now.as_ref().is_some() && now_ms >= self.settled_ms;
+        run
+    }
+
+    fn finish(&mut self, mut run: BatteryRun, now_ms: u64) -> Option<BatteryRun> {
         // A stretch without a reading would push out one that has readings.
         if run.samples() == 0 {
-            return;
+            return None;
         }
         run.end(now_ms);
         self.finished.copy_within(..RUNS_KEPT - 1, 1);
         self.finished[0] = run;
         self.kept = (self.kept + 1).min(RUNS_KEPT);
+        Some(run)
     }
 
-    /// A gauge reading, for the stretch in progress; whether it counts as one on battery.
-    pub fn reading(&mut self, now_ms: u64, avg_ua: Option<i32>, soc_x10: Option<u16>, tte_s: Option<u32>, hib: Option<bool>) -> bool {
+    /// A gauge reading, for the stretch in progress; when that stretch settled, if the reading
+    /// counts as one on battery.
+    pub fn reading(&mut self, now_ms: u64, avg_ua: Option<i32>, soc_x10: Option<u16>, tte_s: Option<u32>, hib: Option<bool>) -> Option<u64> {
         let settled = now_ms >= self.settled_ms;
-        let Some(run) = self.now.as_mut().filter(|_| settled) else { return false };
+        let run = self.now.as_mut().filter(|_| settled)?;
         run.reading(now_ms, avg_ua, soc_x10, tte_s, hib);
-        true
+        Some(self.settled_ms)
     }
 
     /// The stretch in progress, brought up to `now_ms`.
@@ -422,6 +499,250 @@ impl BatteryRuns {
     #[must_use]
     pub fn finished(&self) -> &[BatteryRun] {
         &self.finished[..self.kept]
+    }
+}
+
+/// [`BatteryRuns::mark`] off battery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OffBattery;
+
+/// What a profile runs a stretch on battery for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stretch {
+    Idle,
+    /// A cardio workout recording without a route.
+    Workout,
+    /// A cardio workout recording a route.
+    Gps,
+}
+
+impl Stretch {
+    /// The stretch's name wherever it is printed.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Workout => "workout",
+            Self::Gps => "gps workout",
+        }
+    }
+
+    /// The route its workout records, or `None` for no workout.
+    const fn route(self) -> Option<bool> {
+        match self {
+            Self::Idle => None,
+            Self::Workout => Some(false),
+            Self::Gps => Some(true),
+        }
+    }
+}
+
+/// The workout recording, as a [`Profile`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub id: u32,
+    pub route: bool,
+}
+
+/// What a [`Profile`] asks the image to do, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileAct {
+    /// [`BatteryRuns::mark`] with this label.
+    Mark(Option<Stretch>),
+    /// The face up, so the stretch carries no page that redraws by itself.
+    Face,
+    /// A cardio workout, recording a route if `gps`; [`Profile::started`] learns its id.
+    Start { gps: bool },
+    /// Stop the workout with this id, one the profile started.
+    Stop(u32),
+}
+
+/// A [`Profile`]'s acts for one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileActs {
+    acts: [ProfileAct; 4],
+    len: usize,
+}
+
+impl ProfileActs {
+    const NONE: Self = Self { acts: [ProfileAct::Face; 4], len: 0 };
+
+    fn push(mut self, act: ProfileAct) -> Self {
+        self.acts[self.len] = act;
+        self.len += 1;
+        self
+    }
+}
+
+impl core::ops::Deref for ProfileActs {
+    type Target = [ProfileAct];
+
+    fn deref(&self) -> &[ProfileAct] {
+        &self.acts[..self.len]
+    }
+}
+
+/// Why a [`Profile`] ended early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancel {
+    /// The input became external power.
+    Cable,
+    /// Neither chip told the input.
+    InputLost,
+    /// `power profile stop`.
+    Command,
+    /// A workout the profile did not start was recording.
+    Recording,
+    /// The workout the stretch needs did not start.
+    NotStarted,
+    /// The profile's workout ended before its stretch did.
+    Ended,
+    /// The profile's workout records a route the stretch does not name, or none where it does.
+    Route,
+}
+
+/// Where a [`Profile`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileState {
+    /// Waiting for the input to be battery.
+    Armed,
+    /// `workout` is the one the profile started for the stretch, once [`Profile::started`] says.
+    Running { stretch: Stretch, since_ms: u64, workout: Option<u32> },
+    Done,
+    /// Ended early, during `during` if it had started.
+    Cancelled { cause: Cancel, during: Option<Stretch> },
+}
+
+/// The minutes a [`Profile`] stretch may take, enough that one read once a minute keeps a counted
+/// reading even when the clock is set back.
+pub const PROFILE_MINUTES: core::ops::RangeInclusive<u32> = 3..=600;
+
+/// Idle, a workout and a GPS workout on battery, `minutes` each, from the cable coming out, each
+/// its own marked stretch, and each cancelled once what runs is not what its label names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    minutes: u32,
+    state: ProfileState,
+}
+
+impl Profile {
+    #[must_use]
+    pub const fn new(minutes: u32) -> Self {
+        Self { minutes, state: ProfileState::Armed }
+    }
+
+    #[must_use]
+    pub const fn minutes(&self) -> u32 {
+        self.minutes
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> ProfileState {
+        self.state
+    }
+
+    /// Armed or running.
+    #[must_use]
+    pub const fn active(&self) -> bool {
+        matches!(self.state, ProfileState::Armed | ProfileState::Running { .. })
+    }
+
+    /// When the stretch running ends.
+    #[must_use]
+    pub fn due_ms(&self) -> Option<u64> {
+        match self.state {
+            ProfileState::Running { since_ms, .. } => Some(since_ms + u64::from(self.minutes) * 60_000),
+            _ => None,
+        }
+    }
+
+    /// The workout its last [`ProfileAct::Start`] started, `None` if it was refused.
+    pub fn started(&mut self, id: Option<u32>) {
+        if let ProfileState::Running { workout, .. } = &mut self.state {
+            *workout = id;
+        }
+    }
+
+    /// What is due at `now_ms`, with the input on battery or not as `on_battery` says (`None`
+    /// when unknown) and `recording` the workout recording, if one is.
+    pub fn step(&mut self, now_ms: u64, on_battery: Option<bool>, recording: Option<Recorded>) -> ProfileActs {
+        use ProfileAct::{Face, Mark, Start, Stop};
+        let acts = ProfileActs::NONE;
+        match self.state {
+            ProfileState::Armed if on_battery == Some(true) => {
+                if recording.is_some() {
+                    self.state = ProfileState::Cancelled { cause: Cancel::Recording, during: None };
+                    return acts;
+                }
+                self.state = ProfileState::Running { stretch: Stretch::Idle, since_ms: now_ms, workout: None };
+                acts.push(Face).push(Mark(Some(Stretch::Idle)))
+            }
+            ProfileState::Running { stretch, workout, .. } => {
+                let cause = match on_battery {
+                    Some(false) => Some(Cancel::Cable),
+                    None => Some(Cancel::InputLost),
+                    Some(true) => mismatch(stretch, workout, recording),
+                };
+                if let Some(cause) = cause {
+                    return self.cancel(cause, recording);
+                }
+                if self.due_ms().is_none_or(|due| now_ms < due) {
+                    return acts;
+                }
+                let acts = match workout {
+                    Some(id) => acts.push(Stop(id)),
+                    None => acts,
+                };
+                let next = match stretch {
+                    Stretch::Idle => Some(Stretch::Workout),
+                    Stretch::Workout => Some(Stretch::Gps),
+                    Stretch::Gps => None,
+                };
+                let Some(next) = next else {
+                    self.state = ProfileState::Done;
+                    return acts.push(Mark(None));
+                };
+                self.state = ProfileState::Running { stretch: next, since_ms: now_ms, workout: None };
+                acts.push(Face).push(Mark(Some(next))).push(Start { gps: next == Stretch::Gps })
+            }
+            _ => acts,
+        }
+    }
+
+    /// Ends it early, asked to, with `recording` the workout recording, if one is.
+    pub fn stop(&mut self, recording: Option<Recorded>) -> ProfileActs {
+        match self.state {
+            ProfileState::Armed => {
+                self.state = ProfileState::Cancelled { cause: Cancel::Command, during: None };
+                ProfileActs::NONE
+            }
+            ProfileState::Running { .. } => self.cancel(Cancel::Command, recording),
+            _ => ProfileActs::NONE,
+        }
+    }
+
+    /// Ends the stretch running for `cause`, stopping the profile's workout only if it is the one
+    /// `recording`.
+    fn cancel(&mut self, cause: Cancel, recording: Option<Recorded>) -> ProfileActs {
+        let ProfileState::Running { stretch, workout, .. } = self.state else { return ProfileActs::NONE };
+        self.state = ProfileState::Cancelled { cause, during: Some(stretch) };
+        let acts = match (workout, recording) {
+            (Some(id), Some(r)) if r.id == id => ProfileActs::NONE.push(ProfileAct::Stop(id)),
+            _ => ProfileActs::NONE,
+        };
+        acts.push(ProfileAct::Mark(None))
+    }
+}
+
+/// Why `recording` is not what `stretch` names, given `workout` the profile started for it.
+fn mismatch(stretch: Stretch, workout: Option<u32>, recording: Option<Recorded>) -> Option<Cancel> {
+    match (stretch.route(), workout, recording) {
+        (None, _, Some(_)) => Some(Cancel::Recording),
+        (Some(_), None, _) => Some(Cancel::NotStarted),
+        (Some(_), Some(_), None) => Some(Cancel::Ended),
+        (Some(_), Some(id), Some(r)) if r.id != id => Some(Cancel::Ended),
+        (Some(route), Some(_), Some(r)) if r.route != route => Some(Cancel::Route),
+        (None, _, None) | (Some(_), Some(_), Some(_)) => None,
     }
 }
 

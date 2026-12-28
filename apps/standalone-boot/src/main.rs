@@ -480,6 +480,7 @@ fn main() -> ! {
             tasks.archive.spawn(keep::run().unwrap());
             keep::wake();
         }
+        tasks.profile.spawn(power::profile().unwrap());
         tasks.gnss.spawn(gnss::run(gnss::Pins {
             usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,

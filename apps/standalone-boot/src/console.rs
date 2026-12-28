@@ -593,7 +593,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");

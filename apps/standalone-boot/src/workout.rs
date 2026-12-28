@@ -82,6 +82,11 @@ fn selected(kind: Kind) -> Plan {
     Plan::new(kind, offers_route(kind) && GPS_SELECTED.load(Ordering::Relaxed))
 }
 
+/// The recording's id and whether it records a route, if one is recording.
+pub fn recorded() -> Option<(u32, bool)> {
+    with(|w| w.session.as_ref().map(|s| (s.id, s.plan.gps()))).flatten()
+}
+
 /// Whether the workout being recorded records a route.
 pub fn recording_route() -> bool {
     with(|w| w.session.as_ref().is_some_and(|s| s.plan.gps())).unwrap_or(false)
@@ -93,6 +98,7 @@ fn changed() {
     #[cfg(feature = "emmc-write")]
     crate::keep::wake();
     crate::gnss::wake();
+    crate::power::workout_changed();
 }
 
 /// How many of the newest activities `workout list` shows.
@@ -320,10 +326,10 @@ fn strap() -> Strap {
 }
 
 /// A gauge reading, for the workout being recorded.
-pub fn reading(avg_ua: Option<i32>, charge: Charge, on_battery: bool) {
+pub fn reading(avg_ua: Option<i32>, charge: Charge, settled: Option<u64>) {
     with(|w| {
         if let (Some(_), Some((_, d))) = (&w.session, w.debrief.as_mut()) {
-            d.reading(avg_ua, charge, on_battery);
+            d.reading(avg_ua, charge, settled);
         }
     });
 }
@@ -359,7 +365,9 @@ pub async fn record() -> ! {
             }
         };
         match select4(tick, CHANGED.wait(), ASKED.receive(), STOPPING.wait()).await {
-            Either4::Third((Act::Start, plan)) => start(uart, plan).await,
+            Either4::Third((Act::Start, plan)) => {
+                start(uart, plan).await;
+            }
             Either4::Third((Act::Lap, _)) => lap(uart).await,
             Either4::Third((Act::Stop(id), _)) | Either4::Fourth(id) => stop(uart, Some(id)).await,
             Either4::First(()) | Either4::Second(()) | Either4::Third((Act::Route | Act::RetryRower, _)) => {}
@@ -490,9 +498,12 @@ fn write_debrief(uart: Uart, id: u32, d: &Debrief) {
 pub async fn command(args: &[u8], uart: Uart) {
     match args.trim_ascii() {
         b"" => status(uart).await,
-        b"start" => start(uart, Kind::Cardio.into()).await,
-        b"start gps" if !crate::gnss::available() => uart.write_line("[workout] not started: no GPS module"),
-        b"start gps" => start(uart, Plan::new(Kind::Cardio, true)).await,
+        b"start" => {
+            start(uart, Kind::Cardio.into()).await;
+        }
+        b"start gps" => {
+            start_cardio(uart, true).await;
+        }
         b"stop" => stop(uart, None).await,
         b"lap" => lap(uart).await,
         b"list" => list(uart).await,
@@ -500,7 +511,9 @@ pub async fn command(args: &[u8], uart: Uart) {
         rest => {
             let kind = rest.strip_prefix(b"start ").and_then(|word| Kind::from_word(word.trim_ascii()));
             match (kind, rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok())) {
-                (Some(kind), _) => start(uart, kind.into()).await,
+                (Some(kind), _) => {
+                    start(uart, kind.into()).await;
+                }
                 (_, Some(id)) => mark(uart, id).await,
                 _ => write_usage(uart),
             }
@@ -571,23 +584,34 @@ async fn status(uart: Uart) {
     }
 }
 
-/// Starts a workout of `plan`, or says why not; a workout page, if up, shows why.
-async fn start(uart: Uart, plan: Plan) {
-    let refused = try_start(uart, plan).await;
-    if crate::page_up().records() {
-        on_page(|p, id| p.tried(id, refused));
+/// Starts a cardio workout, recording a route if `gps`: its id, or `None` if it did not start.
+pub async fn start_cardio(uart: Uart, gps: bool) -> Option<u32> {
+    if gps && !crate::gnss::available() {
+        uart.write_line("[workout] not started: no GPS module");
+        return None;
     }
-    crate::wake_display();
+    start(uart, Plan::new(Kind::Cardio, gps)).await
 }
 
-async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
+/// Starts a workout of `plan`, or says why not; a workout page, if up, shows why.
+async fn start(uart: Uart, plan: Plan) -> Option<u32> {
+    let started = try_start(uart, plan).await;
+    if crate::page_up().records() {
+        on_page(|p, id| p.tried(id, started.err().flatten()));
+    }
+    crate::wake_display();
+    started.ok()
+}
+
+/// The id started, or why not, `None` when another is recording.
+async fn try_start(uart: Uart, plan: Plan) -> Result<u32, Option<Refusal>> {
     let mounted = match room(plan) {
         None => false,
         Some(Err(id)) => {
             uart.write_str("[workout] not started: recording ");
             uart.write_u32(id);
             uart.write_line(" already");
-            return None;
+            return Err(None);
         }
         Some(Ok(_)) => true,
     };
@@ -601,7 +625,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
     let row = rowing(now);
     let rower = plan.kind().records_rower().then(|| shown_rower().fresh(row.is_some()));
     let (true, Some((local, utc, start_utc)), None) = (mounted, clock, rower.and_then(RowerState::refusal)) else {
-        return refused(uart, mounted, clock.is_some(), rower);
+        return Err(refused(uart, mounted, clock.is_some(), rower));
     };
     let started = with(|w| {
         let id = w.log.start(plan.start(start_utc, zone.and_then(zone_quarters)))?;
@@ -617,18 +641,18 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
             laps: 0,
             fixes: Taker::default(),
         });
-        w.debrief = Maybe::Full((id, Debrief::new(now, crate::power::charge())));
+        w.debrief = Maybe::Full((id, Debrief::new(crate::power::run_from(now), crate::power::charge())));
         Ok(id)
     });
     match started {
         None => {
             not_mounted(uart);
-            Some(Refusal::Log)
+            Err(Some(Refusal::Log))
         }
         Some(Err(e)) => {
             write_error(uart, "[workout] not started", e);
             uart.write_line("");
-            Some(Refusal::Log)
+            Err(Some(Refusal::Log))
         }
         Some(Ok(id)) => {
             changed();
@@ -648,7 +672,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
                 None => uart.write_str(", zone unknown: taken as UTC"),
             }
             uart.write_line("");
-            None
+            Ok(id)
         }
     }
 }
@@ -671,6 +695,11 @@ fn refused(uart: Uart, mounted: bool, clock_set: bool, rower: Option<RowerState>
 async fn catch_up(uart: Uart) {
     sample(uart);
     embassy_futures::yield_now().await;
+}
+
+/// Stops recording `id`, if it still is.
+pub async fn stop_recording(uart: Uart, id: u32) {
+    stop(uart, Some(id)).await;
 }
 
 /// Stops the recording, or only recording `only`.
