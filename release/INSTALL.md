@@ -109,10 +109,10 @@ version. After it, the new version is kept once it has run a while with the comp
 connected; a restart before then brings the previous one back. Check `boot` and `version`
 before trying again, rather than restarting a new version repeatedly.
 
-A version that lays the watch's flash out differently can't be sent this way, and the watch
-refuses it: install its `.ota` instead ([Installing an `.ota`](#installing-an-ota)). 0.7.0 is one,
-from any earlier version. 0.6.0 and earlier restart after about 3 seconds of the hold, with no
-countdown.
+A version that lays the watch's flash out differently, or is longer than the running one has room
+for, can't be sent this way, and the watch refuses it: install its `.ota` instead
+([Installing an `.ota`](#installing-an-ota)). 0.7.0 and 0.8.0 are two, from any earlier version.
+0.6.0 and earlier restart after about 3 seconds of the hold, with no countdown.
 
 To go back to the version the last update replaced, once the new one is kept:
 `.venv/bin/python tools/wrist-update.py --revert`, or `tools/wrist-ble.py --revert` over

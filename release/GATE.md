@@ -28,7 +28,6 @@ the sections in the order below: A, C, D when it runs, E, F, then B.
    Note `build_id`, `image_crc32` and `round_trip_fingerprint` from `manifest.json`.
 2. Download a stock `.ota` and check it as INSTALL.md says. Charge the watch above 50 %, and set its clock with
    `.venv/bin/python tools/wrist-time.py`, so step 5 can tell it survived the updates.
-   Download the previous release's zip, for step 26.
 3. Build a second copy of the image that names itself `gate-test` in place of the build
    ID, for step 12, with the release's features, `app_features` in
    [`toolchain.json`](toolchain.json):
@@ -189,11 +188,8 @@ installed, on a computer with Bluetooth on.
 25. `cmd "drive on"`: a read-only drive, `WRIST-RS`, whose `ACTIVITY` folder has the workout's
     FIT file, whole. Unmount it (eject it on macOS), then `cmd "drive off"`: `cmd drive` reads
     `off`.
-26. `cmd "archive list"`, then `.venv/bin/python tools/wrist-update.py` with the previous release's
-    `app.bin`: `state boot`. Then the candidate's `app.bin` again: `state boot` and the build.
-    `cmd "archive list"` lists the same records, and `cmd --follow "archive check"` ends
-    `[archive] checked: … whole, 0 not`, as many whole as listed, which may take a minute or more;
-    Ctrl-C then.
+26. `cmd --follow "archive check"` ends `[archive] checked: … whole, 0 not`, as many whole as
+    `cmd "archive list"` lists, which may take a minute or more; Ctrl-C then.
 
 ### B. On battery, last
 

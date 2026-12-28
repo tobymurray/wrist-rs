@@ -228,14 +228,8 @@ class Packaging(unittest.TestCase):
         self.assertEqual(set(r.re.findall(r'tools/([\w.-]+)', guide)) - set(r.PACKAGED_TOOLS), set())
 
     def test_maximum_layout(self):
-        l, a = raw(LOADER, LOADER_SIZE), raw(APP, min(APP_SIZE, r.STAGED_BY_0_7))
+        l, a = raw(LOADER, LOADER_SIZE), raw(APP, APP_SIZE)
         r.validate_image(l, a, l+a)
-
-    def test_an_app_0_7_cannot_stage_is_not_released(self):
-        self.assertLess(r.STAGED_BY_0_7, APP_SIZE)
-        l, a = raw(LOADER, LOADER_SIZE), raw(APP, r.STAGED_BY_0_7 + 8192)
-        with self.assertRaises(ValueError):
-            r.validate_image(l, a, l+a)
 
     def test_the_tools_use_the_linker_layout(self):
         self.assertEqual(tool_constant('wrist-update.py', 'LOADER'), (LOADER, LOADER_SIZE))
@@ -777,19 +771,6 @@ class GateScript(unittest.TestCase):
             candidate.write_bytes(b'ota')
             self.assertIn('is not a stock .ota', gate.ota_problem(candidate))
 
-    def test_previous_problem(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.assertIn('pass --previous', gate.previous_problem(None, 'b'))
-            path = Path(d)/'wrist-rs-1.2.3.zip'
-            self.assertIn('--previous', gate.previous_problem(path, 'b'))
-            with zipfile.ZipFile(path, 'w') as z:
-                z.writestr('manifest.json', '{"build_id": "a"}')
-            self.assertIn('app.bin', gate.previous_problem(path, 'b'))
-            with zipfile.ZipFile(path, 'a') as z:
-                z.writestr('app.bin', 'app')
-            self.assertIsNone(gate.previous_problem(path, 'b'))
-            self.assertIn('is the candidate', gate.previous_problem(path, 'a'))
-
     FIT = bytes([12, 0x20, 0, 0, 3, 0, 0, 0]) + b'.FIT' + b'abc'
 
     def test_a_cut_or_changed_fit_file_is_not_whole(self):
@@ -812,17 +793,15 @@ class GateScript(unittest.TestCase):
     def archive_gate(self, d, listed, check='[archive] checked: 2 whole, 0 not\r\n', stop=KEPT):
         """A Gate whose watch answers `archive list` with each of `listed` in turn, and `archive check`
         with `check`; the failed checks."""
-        g = gate.Gate(argparse.Namespace(previous=Path(d)/'previous.zip'))
-        with zipfile.ZipFile(g.a.previous, 'w') as z:
-            z.writestr('app.bin', 'app')
-        g.m, g.out, g.pkg = {'build_id': 'b'}, Path(d), Path(d)
+        g = gate.Gate(argparse.Namespace())
+        g.out = Path(d)
         listed, failed = iter(listed), []
         answers = {'archive claim': '[archive] claimed', 'workout stop': stop,
                    'workout start': '[workout] 4 (cardio) started at 2026-12-28 10:30:00',
                    'archive check': check, 'drive': '[drive] off'}
         g.cmd = lambda text, *a, **k: next(listed) if text == 'archive list' else answers.get(text, '')
-        g.log = g.save = g.installed = g.unmount = lambda *a: None
-        g.booted, g.update, g.version_is, g.ask = lambda: '', lambda *a: True, lambda *a: True, lambda *a: True
+        g.log = g.save = g.unmount = lambda *a: None
+        g.booted, g.ask = lambda: '', lambda *a: True
         g.check = lambda step, ok, what: ok or failed.append(what)
         return g, failed
 
@@ -861,20 +840,19 @@ class GateScript(unittest.TestCase):
             g.step25()
             self.assertEqual(failed, ['the drive WRIST-RS mounted'])
 
-    def test_step_26_wants_the_same_records(self):
-        with tempfile.TemporaryDirectory() as d:
-            for after, wrong in [(self.LISTED, []), (self.LISTED.replace('500', '400'), ['the same records as before'])]:
-                g, failed = self.archive_gate(d, [self.LISTED, after])
-                g.step26()
-                self.assertEqual(failed, wrong)
-
     def test_step_26_wants_every_record_whole(self):
         with tempfile.TemporaryDirectory() as d:
+            g, failed = self.archive_gate(d, [self.LISTED])
+            g.step26()
+            self.assertEqual(failed, [])
+            g, failed = self.archive_gate(d, ['[archive] empty'], '[archive] checked: 0 whole, 0 not')
+            g.step26()
+            self.assertEqual(len(failed), 1)
             for check, wrong in [('[archive] 8: does not read\n[archive] checked: 1 whole, 1 not', '1 whole, 1 not'),
                                  ('[archive] checked: 0 whole, 10 not', '0 whole, 10 not'),
                                  ('[archive] checked: 1 whole, 0 not', '1 whole, 0 not'),
                                  ('[archive] failed: Card(NotReady)', 'ended with its count')]:
-                g, failed = self.archive_gate(d, [self.LISTED] * 2, check)
+                g, failed = self.archive_gate(d, [self.LISTED], check)
                 g.step26()
                 [found] = failed
                 self.assertIn(wrong, found)
@@ -951,7 +929,7 @@ class GateScript(unittest.TestCase):
     def test_step_21_waits_for_the_longest_image_over_the_air(self):
         update = next(o for o in self.step21()[0] if '--update' in o)
         # At a Mac's 3500 bytes a second, then what wrist-ble.py waits for the write and the restart.
-        self.assertGreater(update[-1]['timeout'], r.staging_size() / 3500 + 90 + 120)
+        self.assertGreater(update[-1]['timeout'], APP_SIZE / 3500 + 90 + 120)
 
     def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
         order, logged = self.step21()

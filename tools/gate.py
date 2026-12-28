@@ -2,7 +2,7 @@
 """Walk release/GATE.md against one candidate: the console and drive work done here, checks
 read from the watch's output, and a prompt for every press, hold and unplug.
 
-    tools/gate.py CANDIDATE_DIR [--previous wrist-rs-VERSION.zip] [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P]
+    tools/gate.py CANDIDATE_DIR [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P]
 
 CANDIDATE_DIR holds wrist-rs-VERSION.zip and SHA256SUMS, as CI's artifact unpacks. Run it
 from a checkout at the candidate's commit. Every step's output goes under
@@ -246,20 +246,6 @@ def ota_problem(ota):
         return f'{ota.name} is not an .ota'
     if not ota.name.startswith('UnaWatch-Kernel_'):
         return f'{ota.name} is not a stock .ota, UnaWatch-Kernel_VERSION.ota'
-    return None
-
-
-def previous_problem(previous, build_id):
-    """Why `--previous` cannot serve step 26 of the candidate `build_id`, or None."""
-    if previous is None:
-        return 'step 26 runs: pass --previous with the previous release\'s zip'
-    try:
-        with zipfile.ZipFile(previous) as z:
-            z.getinfo('app.bin')
-            if json.loads(z.read('manifest.json'))['build_id'] == build_id:
-                return f'--previous {previous} is the candidate'
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
-        return f'--previous {previous}: {e}'
     return None
 
 
@@ -672,8 +658,6 @@ class Gate:
                 sys.exit(problem)
             self.log(f'  {a.ota.name}: SHA-256 {hashlib.sha256(a.ota.read_bytes()).hexdigest()}')
             self.ask(2, 'is that the SHA-256 UNA\'s release page shows for it?')
-        if 26 in chosen and (problem := previous_problem(a.previous, manifest['build_id'])):
-            sys.exit(problem)
         pct = wrist_pwr.charge(self.cmd('', 12, until='soc ')) if wrist_port.find(a.port) else None
         if pct is None:
             self.ask(2, 'is the watch charged above 50 %?')
@@ -1250,21 +1234,11 @@ class Gate:
             self.do(step, f'unmount {path}')
 
     def step26(self):
-        before = self.cmd('archive list', 10)
-        previous = self.out / 'previous-app.bin'
-        with zipfile.ZipFile(self.a.previous) as z:
-            previous.write_bytes(z.read('app.bin'))
-        ok = self.check(26, self.update(26, previous), f'{self.a.previous.name}: state boot')
-        self.installed(26, 'the previous release over the archive', ok)
-        ok = self.check(26, self.update(26, self.pkg / 'app.bin'), 'the candidate again: state boot')
-        self.installed(26, 'the candidate after the previous release', ok)
-        self.version_is(26, self.m['build_id'])
-        after = self.cmd('archive list', 10)
+        listed = self.cmd('archive list', 10)
         verified = self.cmd('archive check', 600, until='[archive] checked: ', then=1)
-        self.save('step26-archive.txt', '\n'.join([before, '--- after the previous release ---', after, verified]))
-        self.check(26, bool(records(before)) and records(before) == records(after), 'the same records as before')
+        self.save('step26-archive.txt', '\n'.join([listed, verified]))
         found = checked(verified)
-        self.check(26, found == (len(records(after)), 0),
+        self.check(26, bool(records(listed)) and found == (len(records(listed)), 0),
                    f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
 
     def summary(self):
@@ -1312,7 +1286,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('candidate', type=Path, help="the directory holding the candidate's zips and SHA256SUMS")
     ap.add_argument('--ota', type=Path, help='the stock .ota, for section D')
-    ap.add_argument('--previous', type=Path, help="the previous release's wrist-rs-VERSION.zip, for step 26")
     ap.add_argument('--steps', default='4-26', help='which steps, as 4-8,11; 1 to 3 always run')
     ap.add_argument('--round-trip', action='store_true', help='run section D even when it carries over')
     ap.add_argument('--port')
