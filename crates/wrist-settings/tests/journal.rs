@@ -23,6 +23,7 @@ fn preference(n: u16) -> Preferences {
         strap: Some(Strap { addr: [n.to_le_bytes()[0], n.to_le_bytes()[1], 3, 4, 5, 6], random: true }),
         wear: WearOrientation::LeftWrist,
         band: Band::Dual,
+        table: u32::from(n) << 16 | 0xA5,
     }
 }
 
@@ -173,7 +174,7 @@ fn invalid_fields_with_valid_crc_are_rejected() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 2), (26, 1), (31, 1)] {
+    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 2), (30, 1), (31, 1)] {
         let mut bad = f.clone();
         rewrite(&mut bad, 0, 0, |b| b[offset] = byte);
         assert_eq!(recover(&mut bad).damaged(), 1, "byte {offset}");
@@ -219,6 +220,15 @@ fn a_record_without_the_band_reads_as_both_bands() {
     assert_eq!(f.raw(0, 1).unwrap()[9], 1);
     rewrite(&mut f, 0, 0, |b| b[25] = 0);
     assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn the_gatt_table_told_survives_a_restart() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    let p = Preferences { table: 0xDEAD_BEEF, ..Preferences::default() };
+    save(&mut s, &mut f, p).unwrap();
+    assert_eq!(recover(&mut f).value(), p);
 }
 
 #[test]

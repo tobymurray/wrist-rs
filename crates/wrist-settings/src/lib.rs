@@ -32,6 +32,8 @@ pub struct Preferences {
     pub strap: Option<Strap>,
     pub wear: WearOrientation,
     pub band: Band,
+    /// The GATT table every bond was last told of, as `wrist_bluenrg2::gatt::fingerprint` gives it.
+    pub table: u32,
 }
 
 fn payload(p: Preferences) -> [u8; PAYLOAD] {
@@ -43,6 +45,7 @@ fn payload(p: Preferences) -> [u8; PAYLOAD] {
     }
     b[8] = p.wear.to_u8();
     b[9] = p.band.to_u8();
+    b[10..14].copy_from_slice(&p.table.to_le_bytes());
     b
 }
 
@@ -56,6 +59,7 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
         strap,
         wear: WearOrientation::from_u8(b[8]),
         band: Band::from_u8(b[9]),
+        table: u32::from_le_bytes(b[10..14].try_into().ok()?),
     };
     // Only the canonical encoding of a value is a record.
     (payload(p) == *b).then_some(p)

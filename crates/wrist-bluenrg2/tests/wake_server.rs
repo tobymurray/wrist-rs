@@ -8,9 +8,11 @@ use wrist_bluenrg2::shadow::Shadow;
 use gatt_values::battery::Level;
 use wrist_bluenrg2::gatt::{Handles, FIRST_HANDLE};
 use gatt_values::current_time::{CurrentTime, DateTime, Invalid};
-use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, time_set, Battery, Subscription, TimeSet, BATTERY, BATTERY_LEVEL, CONSOLE, CURRENT_TIME_VALUE, LOCAL_TIME, RX, TX};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, time_set, Battery, Changed, Subscription, TimeSet, BATTERY, BATTERY_LEVEL, CONSOLE, CURRENT_TIME_VALUE, LOCAL_TIME, RX, TX};
 use wrist_bluenrg2::wake::ble::Transfer;
+use wrist_bluenrg2::bonds::Listing;
 use wrist_bluenrg2::INFO;
+use bluenrg2::{AddrKind, Address, BdAddr};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
 static SERVICES: [ServiceDecl; 5] = services(&DIS);
@@ -280,4 +282,60 @@ fn a_zone_written_is_its_offset_with_daylight_saving_if_both_are_known() {
     assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[0, 0xFF]), Some(Err(Invalid::Unknown)));
     assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[56, 4]), Some(Ok(TimeSet::Offset(900))), "UTC+15:00, which no zone is");
     assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[56, 0]), Some(Ok(TimeSet::Offset(840))));
+}
+
+fn bonds(addrs: &[u8]) -> Listing {
+    let mut params = vec![u8::try_from(addrs.len()).unwrap()];
+    for &a in addrs {
+        params.extend([0, a, 0, 0, 0, 0, 0]);
+    }
+    Listing::new(&params)
+}
+
+fn bond(a: u8) -> Address {
+    Address { kind: AddrKind::PUBLIC, addr: BdAddr([a, 0, 0, 0, 0, 0]) }
+}
+
+#[test]
+fn service_changed_is_owed_only_for_a_table_other_than_the_one_stored() {
+    let mut s = up();
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(Changed::new(7, 7).due(s.state()), None);
+    assert_eq!(Changed::new(0, 7).due(s.state()), Some(ConnHandle::new(0x0801)));
+}
+
+#[test]
+fn service_changed_goes_once_to_each_encrypted_link() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    s.event(Instant(200), &connected(0x01));
+    assert_eq!(changed.due(s.state()), None, "not before encryption");
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(changed.due(s.state()), Some(first));
+    assert_eq!(changed.due(s.state()), None);
+    s.event(Instant(400), &connected(0x02));
+    s.event(Instant(500), &encrypted(0x02));
+    assert_eq!(changed.due(s.state()), Some(second));
+    s.event(Instant(600), &disconnected(0x01));
+    s.event(Instant(700), &connected(0x01));
+    s.event(Instant(800), &encrypted(0x01));
+    assert_eq!(changed.due(s.state()), Some(first), "the same handle again is another link");
+}
+
+#[test]
+fn service_changed_is_owed_until_every_bond_is_told() {
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let listed = bonds(&[1, 2]);
+    assert!(!changed.told(Some(bond(1)), Some(&listed)));
+    assert!(!changed.told(Some(bond(1)), Some(&listed)), "the same bond twice");
+    assert!(!changed.told(None, Some(&listed)), "a central whose bond is not known");
+    assert!(!changed.told(Some(bond(2)), None), "the bonds unread");
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    assert!(changed.due(s.state()).is_some());
+    assert!(changed.told(Some(bond(2)), Some(&listed)));
+    s.event(Instant(400), &connected(0x02));
+    s.event(Instant(500), &encrypted(0x02));
+    assert_eq!(changed.due(s.state()), None, "told: the table is stored");
 }

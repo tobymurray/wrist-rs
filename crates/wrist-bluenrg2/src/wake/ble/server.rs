@@ -4,11 +4,12 @@
 use gatt_values::current_time::{self, CurrentTime, Invalid, LocalTimeInformation};
 use gatt_values::battery;
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
-use wrist_ble::policy::phone::{PhoneLink, Security};
+use wrist_ble::policy::phone::{PhoneLink, Security, MAX_PHONES};
 use wrist_ble::policy::State;
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl, Write, WriteAt, Writes};
 
 use super::Transfer;
+use crate::bonds::{Listing, MOST};
 use crate::commands::Command;
 use crate::gatt::Handles;
 
@@ -263,4 +264,47 @@ impl Subscription {
 
 fn encrypted(state: &State) -> bool {
     matches!(state.phones.first(), Some(PhoneLink { security: Security::Secure, .. }))
+}
+
+/// Service Changed for each encrypted link while the table differs from the one every bond was
+/// last told of: the chip's own indication goes once, before encryption (HARDWARE.md), and a
+/// phone can miss it. Until all are told, each boot tells them again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    owed: bool,
+    /// The links indicated, as the core gave them.
+    asked: [Option<(ConnHandle, Instant)>; MAX_PHONES],
+    told: [Option<bluenrg2::Address>; MOST as usize],
+}
+
+impl Changed {
+    #[must_use]
+    pub fn new(stored: u32, table: u32) -> Self {
+        Self { owed: stored != table, ..Self::default() }
+    }
+
+    /// The encrypted link to indicate now, once each.
+    pub fn due(&mut self, state: &State) -> Option<ConnHandle> {
+        if !self.owed {
+            return None;
+        }
+        let held = |a: &Option<(ConnHandle, Instant)>| a.is_some_and(|(link, since)| state.phones.held(link).is_some_and(|l| l.since == since));
+        let l = state.phones.links().find(|l| l.security == Security::Secure && !self.asked.contains(&Some((l.link, l.since))))?;
+        let slot = self.asked.iter_mut().find(|a| !held(a))?;
+        *slot = Some((l.link, l.since));
+        Some(l.link)
+    }
+
+    /// The central on an indicated link was told, `bond` if known; whether every bond in `bonds`
+    /// now has been, so the table is stored.
+    pub fn told(&mut self, bond: Option<bluenrg2::Address>, bonds: Option<&Listing>) -> bool {
+        if let Some(b) = bond.filter(|b| !self.told.contains(&Some(*b))) {
+            if let Some(slot) = self.told.iter_mut().find(|t| t.is_none()) {
+                *slot = Some(b);
+            }
+        }
+        let all = bonds.is_some_and(|l| bluenrg2::bonded_devices(l.params()).all(|b| self.told.contains(&Some(b))));
+        self.owed &= !all;
+        all
+    }
 }

@@ -2,9 +2,9 @@
 //! when it built each command by hand.
 
 use bluenrg2::{evt_mask, permission, props};
-use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Permission, Props, ServerAttr, ServiceDecl, Write, WriteAnswer, Writes, ATT_MAX_VALUE};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Permission, Props, ServerAttr, ServerTable, ServiceDecl, Write, WriteAnswer, Writes, ATT_MAX_VALUE};
 use bluenrg2::hal::LinkStatus;
-use wrist_bluenrg2::gatt::{add_char, add_service, answer_write, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
+use wrist_bluenrg2::gatt::{add_char, add_service, answer_write, config_read, fingerprint, initial, read_config, records, service_changed, set_value, Handles, Part, MAX_CHARS};
 use wrist_bluenrg2::wake::ble::server::{device_information, services, BATTERY_LEVEL, CONSOLE, CONTROL, CURRENT_TIME_VALUE, EVENTS, LOCAL_TIME, RX, TX};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789abcdef0123456789abcdef-dirty");
@@ -233,4 +233,29 @@ fn the_handles_hold_what_fits() {
     assert!(!h.push(1, 0x100, &c));
     assert_eq!(h.find(0x100 + 1), None);
     assert_eq!(h.find(1), None);
+}
+
+#[test]
+fn service_changed_indicates_every_handle_to_the_one_link() {
+    let c = service_changed(ConnHandle::new(0x0802)).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFD2C, &[0x02, 0x08, 0x01, 0x00, 0x02, 0x00, 0x02, 4, 0, 0, 0, 4, 0x01, 0x00, 0xFF, 0xFF][..]));
+}
+
+static OTHER_DIS: [CharDecl; 3] = device_information(b"another build");
+
+fn table(services: &[ServiceDecl]) -> u32 {
+    fingerprint(&ServerTable { services: services.to_vec().leak() })
+}
+
+#[test]
+fn the_fingerprint_follows_what_a_central_discovers_and_not_the_values() {
+    assert_eq!(table(&SERVER), table(&services(&OTHER_DIS)), "a value");
+    let mut fewer = SERVER;
+    fewer[4].chars = &SERVER[4].chars[1..];
+    assert_ne!(table(&fewer), table(&SERVER), "a characteristic gone");
+    assert_ne!(table(&SERVER[..4]), table(&SERVER), "a service gone");
+    assert_ne!(table(&[SERVER[1], SERVER[0]]), table(&[SERVER[0], SERVER[1]]), "the order");
+    let mut chars = CONSOLE.chars.to_vec();
+    chars[1].props = Props::INDICATE;
+    assert_ne!(table(&[ServiceDecl { chars: chars.leak(), ..CONSOLE }]), table(&[CONSOLE]), "a property");
 }
