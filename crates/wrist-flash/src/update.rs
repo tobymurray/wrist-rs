@@ -59,8 +59,10 @@ macro_rules! refused {
 
 refused! {
     Length = "length out of range for this target",
+    // Read from older images; this one never says the next two.
     LongerThanStaging = "longer than the staging buffer",
-    Busy = "a transfer is already in progress",
+    TransferUnderWay = "a transfer is already in progress",
+    Busy = "the staging buffer is in use",
     NotBooted = "this image is not marked booted yet; wait for [boot] marked, then retry",
     StateUnreadable = "state partition unreadable",
     OtherLayout = "the loader is of another flash layout; install the .ota",

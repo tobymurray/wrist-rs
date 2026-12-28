@@ -130,7 +130,7 @@ const SRAM5_TOP_PAGE: u32 = 0x2026_0000;
 /// `D`'s list and sources, in SRAM2, which neither the CPU nor `E` touches during a frame.
 const SRAM2_D_AT: u32 = 0x200C_0000;
 const SRAM2_TABLE_AT: u32 = 0x200C_C400;
-const SRAM2_END: u32 = 0x200D_0000;
+const SRAM2_END: u32 = wrist_flash::sram::SRAM3.start;
 const SRAM2EN: u32 = 1 << 30;
 const _: () = assert!(4 * dma::D_WORDS <= (SRAM2_TABLE_AT - SRAM2_D_AT) as usize);
 const _: () = assert!(2 * dma::TABLE_HALFWORDS <= (SRAM2_END - SRAM2_TABLE_AT) as usize);

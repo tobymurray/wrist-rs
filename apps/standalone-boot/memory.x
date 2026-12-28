@@ -5,9 +5,17 @@ MEMORY
   FLASH            : ORIGIN = 0x08068000, LENGTH = 1016K
   DFU              : ORIGIN = 0x08260000, LENGTH = 1024K
   BOOTLOADER_STATE : ORIGIN = 0x08166000, LENGTH = 8K
-  /* SRAM1. SRAM3 stages updates (src/update.rs), and SRAM5's top page holds the stack. */
-  RAM              : ORIGIN = 0x20000000, LENGTH = 768K
+  /* SRAM1 below STAGING. SRAM5's top page holds the stack. */
+  RAM              : ORIGIN = 0x20000000, LENGTH = 576K
+  /* What of an update SRAM3 has no room for (src/update.rs). */
+  STAGING          : ORIGIN = 0x20090000, LENGTH = 192K
 }
+
+__staging_tail = ORIGIN(STAGING);
+ASSERT(ORIGIN(RAM) + LENGTH(RAM) <= ORIGIN(STAGING), "RAM runs into the staged update");
+/* RAM and STAGING are powered down in Stop separately, by the page. */
+ASSERT(ORIGIN(STAGING) % 64K == 0, "the staged update shares a page of SRAM1");
+ASSERT(LENGTH(FLASH) <= 832K + LENGTH(STAGING), "the slot holds more than can be staged");
 
 __bootloader_state_start = ORIGIN(BOOTLOADER_STATE) - 0x08000000;
 __bootloader_state_end   = ORIGIN(BOOTLOADER_STATE) + LENGTH(BOOTLOADER_STATE) - 0x08000000;

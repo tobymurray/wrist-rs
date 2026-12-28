@@ -245,11 +245,7 @@ pub const PWR_CR2_SRAM4: u32 = 1 << 6;
 pub const PWR_CR2_DC1RAM: u32 = 1 << 9;
 pub const PWR_CR2_DMA2DRAM: u32 = 1 << 10;
 pub const PWR_CR2_PKARAM: u32 = 1 << 12;
-pub const PWR_CR2_SRAM3_1_TO_8: u32 = 0xFF << 16;
-pub const PWR_CR4_SRAM3_9_TO_13: u32 = 0b1_1111 << 10;
 pub const PWR_CR4_SRAM5_1_TO_12: u32 = 0xFFF << 16;
-pub const SRAM1_BASE: u32 = 0x2000_0000;
-pub const SRAM_PAGE: u32 = 64 * 1024;
 
 // --- ICACHE (RM0456 8.7) -----------------------------------------------------
 

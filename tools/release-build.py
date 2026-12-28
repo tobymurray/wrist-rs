@@ -116,18 +116,15 @@ def validate_raw(data, address, limit):
     require(reset & 1 and address <= reset - 1 < address + len(data), 'invalid reset/load address')
 
 
-def staging_size(root=ROOT):
-    """The longest image the watch takes over the console or the air: it stages the whole image in
-    RAM first (apps/standalone-boot/src/update.rs)."""
-    text = (root / 'apps/standalone-boot/src/update.rs').read_text()
-    return eval(re.search(r'const STAGING_SIZE: usize = ([^;]+);', text)[1], {'__builtins__': {}})
+# The longest image 0.7.0 takes over the console or the air: the running image stages the next.
+STAGED_BY_0_7 = 832 * 1024
 
 
 def validate_image(loader, app, image):
     lreg, areg = layout()
     validate_raw(loader, *lreg)
     validate_raw(app, *areg)
-    require(len(app) <= staging_size(), f'app is {len(app)} bytes, longer than the watch stages for an update')
+    require(len(app) <= STAGED_BY_0_7, f'app is {len(app)} bytes, longer than a watch on 0.7.0 stages for an update')
     expected = loader + b'\xff' * (lreg[1] - len(loader)) + app
     require(image == expected, 'combined image/padding/components mismatch')
     return f'{zlib.crc32(image):08X}'

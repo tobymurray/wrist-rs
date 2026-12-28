@@ -50,9 +50,10 @@ def page_cycle(features, root=ROOT):
     return [name.lower() for name in re.findall(r'Self::(\w+)', listed)]
 
 
-def mmio_bits(root=ROOT):
-    """The bit constants in the image's mmio.rs, by name: `1 << 27`, `0b11 << 4` and the like."""
-    text = (root / 'apps/standalone-boot/src/mmio.rs').read_text()
+def register_bits(root=ROOT):
+    """The bit constants in the image's mmio.rs and wrist-flash's sram.rs, by name: `1 << 27`,
+    `0b11 << 4` and the like."""
+    text = ''.join((root / p).read_text() for p in ('apps/standalone-boot/src/mmio.rs', 'crates/wrist-flash/src/sram.rs'))
     bits = {}
     for name, value in re.findall(r'pub const (\w+): u32 = ([0-9a-fA-FxXbB_ <|]+);', text):
         a, _, b = value.replace('_', '').partition('<<')
@@ -67,12 +68,12 @@ def register(text, name):
 
 def park_checks(report, bits=None):
     """GATE.md step 6's clocks and SRAM bits, from `report`."""
-    bits = mmio_bits() if bits is None else bits
+    bits = register_bits() if bits is None else bits
     want = lambda prefix: sum(v for k, v in bits.items() if k.startswith(prefix))
     has = lambda name, mask: (v := register(report, name)) is not None and v & mask == mask
     clear = lambda name, bit: (v := register(report, name)) is not None and not v & bits[f'{name}_{bit}']
-    return [(has('PWR_CR2', want('PWR_CR2_')), 'PWR_CR2 holds mmio.rs\'s SRAM bits'),
-            (has('PWR_CR4', want('PWR_CR4_')), 'PWR_CR4 holds mmio.rs\'s SRAM bits'),
+    return [(has('PWR_CR2', want('PWR_CR2_')), 'PWR_CR2 holds the SRAM bits'),
+            (has('PWR_CR4', want('PWR_CR4_')), 'PWR_CR4 holds the SRAM bits'),
             (has('ICACHE_CR', bits['ICACHE_CR_EN']), 'ICACHE_CR_EN set'),
             (clear('RCC_AHB1ENR', 'BKPSRAMEN'), 'RCC_AHB1ENR_BKPSRAMEN clear'),
             (clear('RCC_AHB2ENR1', 'SDMMC1EN'), 'RCC_AHB2ENR1_SDMMC1EN clear')]

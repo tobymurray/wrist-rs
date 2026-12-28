@@ -746,9 +746,10 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs),
   once the executor runs.
 - **SRAM the image does not use**, powered down in the Stop modes through `PWR_CR2` and
   `PWR_CR4`: SRAM1 above the pages `.data` and `.bss` fill, SRAM2, SRAM3, SRAM4, SRAM5
-  below its top page, and the DCACHE1, DMA2D and PKA RAMs. The linker's RAM is SRAM1; the
-  stack shares SRAM5's top page with the loader's mailbox and the failure record. An update
-  is staged in SRAM3, kept through Stop only while a transfer holds it.
+  below its top page, and the DCACHE1, DMA2D and PKA RAMs. The linker's RAM is SRAM1's
+  first nine pages; the stack shares SRAM5's top page with the loader's mailbox and the failure
+  record. An update as long as the slot is staged in SRAM3 and then SRAM1's last three pages,
+  kept through Stop only while a transfer holds them.
   The image first selects the SMPS (`REGSEL`, which a system reset clears) and keeps every
   SRAM on if `REGS` does not follow: on the LDO, a watchdog, `NRST` or BOR reset in Stop 2
   with any SRAM down can hold the part at tens of mA until a power-on (ES0553 2.2.10).

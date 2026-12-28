@@ -224,14 +224,12 @@ class Packaging(unittest.TestCase):
                     self.assertIn(link, packaged, f'{src}: {link}')
 
     def test_maximum_layout(self):
-        l, a = raw(LOADER, LOADER_SIZE), raw(APP, min(APP_SIZE, r.staging_size()))
+        l, a = raw(LOADER, LOADER_SIZE), raw(APP, min(APP_SIZE, r.STAGED_BY_0_7))
         r.validate_image(l, a, l+a)
 
-    def test_an_app_the_watch_cannot_stage_is_not_released(self):
-        """INSTALL.md's update path stages the whole image in RAM first (update.rs, STAGING_SIZE)."""
-        staging = r.staging_size()
-        self.assertLess(staging, APP_SIZE)
-        l, a = raw(LOADER, LOADER_SIZE), raw(APP, staging + 8192)
+    def test_an_app_0_7_cannot_stage_is_not_released(self):
+        self.assertLess(r.STAGED_BY_0_7, APP_SIZE)
+        l, a = raw(LOADER, LOADER_SIZE), raw(APP, r.STAGED_BY_0_7 + 8192)
         with self.assertRaises(ValueError):
             r.validate_image(l, a, l+a)
 
@@ -629,7 +627,7 @@ class GateScript(unittest.TestCase):
         self.assertIsNone(gate.wake_rate('[power] no stretch on battery finished since boot', 'stop2_wakes=0'))
 
     def test_park_bits(self):
-        bits = gate.mmio_bits()
+        bits = gate.register_bits()
         self.assertEqual(bits['RCC_AHB2ENR1_SDMMC1EN'], 1 << 27)
         report = ('PWR_CR2 = 0x00FF1670\nPWR_CR4 = 0x0FFF7DFF\nICACHE_CR   = 0x00000005\n'
                   'RCC_AHB1ENR = 0xC0201101\nRCC_AHB2ENR1= 0xC000C3FF\n')
@@ -639,7 +637,12 @@ class GateScript(unittest.TestCase):
         self.assertEqual([w for ok, w in gate.park_checks(report.replace('C0201101', 'D0201101')) if not ok],
                          ['RCC_AHB1ENR_BKPSRAMEN clear'])
         self.assertEqual([w for ok, w in gate.park_checks(report.replace('00FF1670', '00FF1600')) if not ok],
-                         ["PWR_CR2 holds mmio.rs's SRAM bits"])
+                         ['PWR_CR2 holds the SRAM bits'])
+        sram3_on = report.replace('00FF1670', '00001670').replace('0FFF7DFF', '0FFF01FF')
+        self.assertEqual([w for ok, w in gate.park_checks(sram3_on) if not ok],
+                         ['PWR_CR2 holds the SRAM bits', 'PWR_CR4 holds the SRAM bits'])
+        staging_on = report.replace('0FFF7DFF', '0FFF7C3F')
+        self.assertEqual([w for ok, w in gate.park_checks(staging_on) if not ok], ['PWR_CR4 holds the SRAM bits'])
 
     def test_presses(self):
         log = ('[button] short press Down: face lit for 3 s\n[page] battery\n'
