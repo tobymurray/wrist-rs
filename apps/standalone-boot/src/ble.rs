@@ -1164,6 +1164,7 @@ struct Link<'d> {
     centrals: [Option<Central>; MAX_PHONES],
     line: Line,
     subscription: server::Subscription,
+    changed: server::Changed,
     /// The interval of the advertising in turns ([`Shadow::takes_turns`]) the console was told of.
     in_turns: Option<AdvInterval>,
     /// The console's link as this driver last followed it: the phone link held longest.
@@ -1228,6 +1229,7 @@ impl<'d> Link<'d> {
             centrals: [None; MAX_PHONES],
             line: ([0; 192], 0),
             subscription: server::Subscription::default(),
+            changed: server::Changed::new(crate::settings::table(), gatt::fingerprint(&SERVER)),
             in_turns: None,
             console: None,
             transfer: None,
@@ -1380,7 +1382,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || (self.sync.asking(self.shadow.state()) && !files::ASKED.is_full()),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || { let mut c = self.changed; c.due(self.shadow.state(), |l| bond_of(&self.centrals, l)).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || (self.sync.asking(self.shadow.state()) && !files::ASKED.is_full()),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Paced { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
@@ -1409,7 +1411,7 @@ impl Link<'_> {
             Request::Status => write_status_line(self.uart, &self.shadow.status(now_ms())),
             Request::Selftest => self.selftest().await,
             Request::Forget => {
-                if self.command(ACI_GAP_CLEAR_SECURITY_DB, &[]).await.is_ok() {
+                if self.command(ACI_GAP_CLEAR_SECURITY_DB, &[]).await.is_ok_and(|r| r.status.is_success()) {
                     BONDED.store(0, Ordering::Relaxed);
                     self.bonds = Some(Listing::EMPTY);
                     self.tell_bonds(Listing::EMPTY);
@@ -1418,6 +1420,8 @@ impl Link<'_> {
                     for link in self.centrals.map(|c| c.map(|c| c.link)).into_iter().flatten() {
                         self.end_forgotten_link(link).await;
                     }
+                } else {
+                    self.uart.write_line("[ble] the bond database was not cleared");
                 }
             }
             Request::ForgetOne(addr) => self.forget_one(addr).await,
@@ -1534,6 +1538,9 @@ impl Link<'_> {
         if let Some(link) = self.subscription.due(self.shadow.state()) {
             self.read_subscription(link).await;
         }
+        if let Some(link) = self.changed.due(self.shadow.state(), |l| bond_of(&self.centrals, l)) {
+            self.tell_changed(link).await;
+        }
         if self.shadow.bonds_due() {
             self.list_bonds(Listed::Asked).await;
         }
@@ -1542,6 +1549,9 @@ impl Link<'_> {
         }
         if core::mem::take(&mut self.check_bonds) {
             self.list_bonds(Listed::Disconnected).await;
+        }
+        if self.changed.settled(self.bonds.as_ref()) {
+            crate::settings::told(gatt::fingerprint(&SERVER));
         }
         if let Some(link) = self.shadow.state().phones.wants_passkey().map(|l| l.link) {
             self.answer_passkey(link).await;
@@ -2043,6 +2053,7 @@ impl Link<'_> {
         let params = &r.params[..r.len.min(r.params.len())];
         let now = Listing::new(params);
         let listed_before = self.bonds.replace(now);
+        self.changed.listed(listed_before.as_ref(), &now);
         BONDED.store(params[0], Ordering::Relaxed);
         BONDED_READ.store(true, Ordering::Relaxed);
         self.tell_bonds(now);
@@ -2113,6 +2124,15 @@ impl Link<'_> {
         }
         self.subscription.read(self.shadow.state(), link, read.ok());
         self.set_mirror();
+    }
+
+    async fn tell_changed(&mut self, link: ConnHandle) {
+        let Some(c) = gatt::service_changed(link) else { return };
+        if !self.command(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
+            return self.uart.write_line("[ble] Service Changed not indicated");
+        }
+        self.changed.sent(self.shadow.state(), link);
+        self.uart.write_line("[ble] Service Changed indicated: a new GATT table");
     }
 
     /// `link`'s part of TX's configuration descriptor, found among the chip's links.
@@ -3070,6 +3090,10 @@ impl Link<'_> {
                 }
             }
             VendorEvent::GapProcComplete { procedure, status, .. } => self.scanner.gap_proc_complete(procedure, status, self.uart),
+            VendorEvent::ServerConfirmation { handle, .. } => {
+                self.uart.write_line("[ble] an indication confirmed");
+                self.changed.confirmed(self.shadow.state(), handle);
+            }
             e => {
                 let broken = client::broken(&e).is_some();
                 if !broken {
@@ -3090,6 +3114,10 @@ impl Link<'_> {
             }
         }
     }
+}
+
+fn bond_of(centrals: &[Option<Central>], link: ConnHandle) -> Option<bluenrg2::Address> {
+    centrals.iter().flatten().find(|c| c.link == link).and_then(|c| c.identity.known())
 }
 
 fn set_state(state: u8) {

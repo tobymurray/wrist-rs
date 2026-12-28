@@ -4,11 +4,12 @@
 use gatt_values::current_time::{self, CurrentTime, Invalid, LocalTimeInformation};
 use gatt_values::battery;
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
-use wrist_ble::policy::phone::{PhoneLink, Security};
+use wrist_ble::policy::phone::{PhoneLink, Security, MAX_PHONES};
 use wrist_ble::policy::State;
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl, Write, WriteAt, Writes};
 
 use super::Transfer;
+use crate::bonds::Listing;
 use crate::commands::Command;
 use crate::gatt::Handles;
 
@@ -263,4 +264,81 @@ impl Subscription {
 
 fn encrypted(state: &State) -> bool {
     matches!(state.phones.first(), Some(PhoneLink { security: Security::Secure, .. }))
+}
+
+/// Service Changed over each encrypted link until every bond has confirmed it or paired since; the
+/// chip's own goes only before encryption, once (HARDWARE.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    owed: bool,
+    asked: [Option<Asked>; MAX_PHONES],
+    told: [Option<bluenrg2::Address>; Listing::CAPACITY],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    link: ConnHandle,
+    since: Instant,
+    bond: Option<bluenrg2::Address>,
+    sent: bool,
+}
+
+impl Changed {
+    #[must_use]
+    pub fn new(stored: u32, table: u32) -> Self {
+        Self { owed: stored != table, ..Self::default() }
+    }
+
+    /// The encrypted link to indicate now, once each, `bond` naming each link's bond if known; none
+    /// whose bond is told.
+    pub fn due(&mut self, state: &State, bond: impl Fn(ConnHandle) -> Option<bluenrg2::Address>) -> Option<ConnHandle> {
+        if !self.owed {
+            return None;
+        }
+        let l = state.phones.links().find(|l| l.security == Security::Secure && self.asked(state, l.link).is_none() && bond(l.link).is_none_or(|b| !self.told.contains(&Some(b))))?;
+        let slot = self.asked.iter_mut().find(|a| !a.is_some_and(|a| state.phones.held(a.link).is_some_and(|h| (h.link, h.since) == (a.link, a.since))))?;
+        *slot = Some(Asked { link: l.link, since: l.since, bond: bond(l.link), sent: false });
+        Some(l.link)
+    }
+
+    pub fn sent(&mut self, state: &State, link: ConnHandle) {
+        if let Some(a) = self.asked(state, link) {
+            a.sent = true;
+        }
+    }
+
+    /// The central on `link` confirmed an indication, ours if the chip took it.
+    pub fn confirmed(&mut self, state: &State, link: ConnHandle) {
+        if let Some(b) = self.asked(state, link).filter(|a| a.sent).and_then(|a| a.bond) {
+            self.tell(b);
+        }
+    }
+
+    /// The chip lists `now`, having listed `before`: a bond made since has discovered the table.
+    pub fn listed(&mut self, before: Option<&Listing>, now: &Listing) {
+        let Some(before) = before else { return };
+        for b in bluenrg2::bonded_devices(now.params()).filter(|b| !bluenrg2::bonded_devices(before.params()).any(|o| o == *b)) {
+            self.tell(b);
+        }
+    }
+
+    /// Whether every bond in `bonds` has now been told, once, so the table is stored.
+    pub fn settled(&mut self, bonds: Option<&Listing>) -> bool {
+        let all = self.owed && bonds.is_some_and(|l| bluenrg2::bonded_devices(l.params()).all(|b| self.told.contains(&Some(b))));
+        self.owed &= !all;
+        all
+    }
+
+    fn asked(&mut self, state: &State, link: ConnHandle) -> Option<&mut Asked> {
+        let since = state.phones.held(link)?.since;
+        self.asked.iter_mut().flatten().find(|a| (a.link, a.since) == (link, since))
+    }
+
+    fn tell(&mut self, b: bluenrg2::Address) {
+        if !self.told.contains(&Some(b)) {
+            if let Some(slot) = self.told.iter_mut().find(|t| t.is_none()) {
+                *slot = Some(b);
+            }
+        }
+    }
 }

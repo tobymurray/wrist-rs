@@ -1,6 +1,6 @@
 //! Durable preferences.
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::mutex::Mutex;
@@ -41,6 +41,7 @@ pub fn mount(uart: Uart) {
     crate::rtc::note_radio(store.value().radio);
     apply(store.value().wear);
     BAND.store(store.value().band.to_u8(), Ordering::Relaxed);
+    TABLE.store(store.value().table, Ordering::Relaxed);
     STORE.lock(|s| s.replace(Maybe::Full(store)));
 }
 
@@ -100,8 +101,22 @@ pub fn failure(uart: Uart, what: &str, e: Error<crate::bank2::Fault>) {
 static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
 /// The receiver's band for its next power-on, set only through [`choose_band`] and at mount.
 static BAND: AtomicU8 = AtomicU8::new(Band::Dual.to_u8());
-/// The wear or the band changed.
+/// The wear, the band or the table told changed.
 static CHANGED: Signal<ThreadModeRawMutex, ()> = Signal::new();
+static TABLE: AtomicU32 = AtomicU32::new(0);
+
+/// The GATT table every bond was last told of.
+#[must_use]
+pub fn table() -> u32 {
+    TABLE.load(Ordering::Relaxed)
+}
+
+/// Every bond has been told of `t`; [`saves`] stores it.
+#[cfg(feature = "ble")]
+pub fn told(t: u32) {
+    TABLE.store(t, Ordering::Relaxed);
+    CHANGED.signal(());
+}
 
 #[must_use]
 pub fn worn() -> WearOrientation {
@@ -141,6 +156,7 @@ pub async fn saves() -> ! {
             |p| {
                 p.wear = worn();
                 p.band = band();
+                p.table = table();
             },
             uart,
         )

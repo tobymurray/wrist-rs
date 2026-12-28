@@ -98,11 +98,46 @@ pub const NOTIFY_MAX_VALUE: usize = MAX_PARAMS - 12;
 /// value longer than [`NOTIFY_MAX_VALUE`].
 #[must_use]
 pub fn notify(link: ConnHandle, service: u16, char: u16, value: &[u8]) -> Option<Command> {
+    update_ext(link, update_type::NOTIFICATION, service, char, value)
+}
+
+fn update_ext(link: ConnHandle, kind: u8, service: u16, char: u16, value: &[u8]) -> Option<Command> {
     let len = u8::try_from(value.len()).ok().filter(|&l| usize::from(l) <= NOTIFY_MAX_VALUE)?;
     Command::new(
         opcode::ACI_GATT_UPDATE_CHAR_VALUE_EXT,
-        &[&link.raw().to_le_bytes(), &service.to_le_bytes(), &char.to_le_bytes(), &[update_type::NOTIFICATION], &u16::from(len).to_le_bytes(), &[0, 0, len], value],
+        &[&link.raw().to_le_bytes(), &service.to_le_bytes(), &char.to_le_bytes(), &[kind], &u16::from(len).to_le_bytes(), &[0, 0, len], value],
     )
+}
+
+/// GATT's own service and its Service Changed declaration, as `ACI_GATT_INIT` adds them (PM0257,
+/// the default services).
+const GATT_SERVICE: u16 = 0x0001;
+const SERVICE_CHANGED: u16 = 0x0002;
+
+/// Service Changed for every handle, indicated to `link` alone.
+#[must_use]
+pub fn service_changed(link: ConnHandle) -> Option<Command> {
+    update_ext(link, update_type::INDICATION, GATT_SERVICE, SERVICE_CHANGED, &[0x01, 0x00, 0xFF, 0xFF])
+}
+
+/// What a central keeps of `server`, hashed (FNV-1a): the UUIDs and properties, from which the
+/// handles follow.
+#[must_use]
+pub fn fingerprint(server: &ServerTable) -> u32 {
+    let mut h = 0x811C_9DC5_u32;
+    let mut add = |head: &[u8], u: &BluetoothUuid| {
+        let (_, bytes, n) = uuid(u);
+        for &b in head.iter().chain(&bytes[..n]) {
+            h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+    };
+    for s in server.services {
+        add(&[0], &s.uuid);
+        for c in s.chars {
+            add(&[1, c.properties()], &c.uuid);
+        }
+    }
+    h
 }
 
 /// `ACI_GATT_WRITE_RESP`: `link`'s write of `data` into the value at handle `value` taken or

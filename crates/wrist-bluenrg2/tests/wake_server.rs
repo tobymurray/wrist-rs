@@ -8,9 +8,11 @@ use wrist_bluenrg2::shadow::Shadow;
 use gatt_values::battery::Level;
 use wrist_bluenrg2::gatt::{Handles, FIRST_HANDLE};
 use gatt_values::current_time::{CurrentTime, DateTime, Invalid};
-use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, time_set, Battery, Subscription, TimeSet, BATTERY, BATTERY_LEVEL, CONSOLE, CURRENT_TIME_VALUE, LOCAL_TIME, RX, TX};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, time_set, Battery, Changed, Subscription, TimeSet, BATTERY, BATTERY_LEVEL, CONSOLE, CURRENT_TIME_VALUE, LOCAL_TIME, RX, TX};
 use wrist_bluenrg2::wake::ble::Transfer;
+use wrist_bluenrg2::bonds::Listing;
 use wrist_bluenrg2::INFO;
+use bluenrg2::{AddrKind, Address, BdAddr};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
 static SERVICES: [ServiceDecl; 5] = services(&DIS);
@@ -280,4 +282,152 @@ fn a_zone_written_is_its_offset_with_daylight_saving_if_both_are_known() {
     assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[0, 0xFF]), Some(Err(Invalid::Unknown)));
     assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[56, 4]), Some(Ok(TimeSet::Offset(900))), "UTC+15:00, which no zone is");
     assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[56, 0]), Some(Ok(TimeSet::Offset(840))));
+}
+
+fn bonds(addrs: &[u8]) -> Listing {
+    let mut params = vec![u8::try_from(addrs.len()).unwrap()];
+    for &a in addrs {
+        params.extend([0, a, 0, 0, 0, 0, 0]);
+    }
+    Listing::new(&params)
+}
+
+fn bond(a: u8) -> Address {
+    Address { kind: AddrKind::PUBLIC, addr: BdAddr([a, 0, 0, 0, 0, 0]) }
+}
+
+fn unknown(_: ConnHandle) -> Option<Address> {
+    None
+}
+
+/// A link up and encrypted.
+fn secure(s: &mut Shadow<()>, at: u64, handle: u8) {
+    s.event(Instant(at), &connected(handle));
+    s.event(Instant(at + 100), &encrypted(handle));
+}
+
+/// `link` indicated, taken by the chip and confirmed.
+fn confirm(changed: &mut Changed, s: &Shadow<()>, link: ConnHandle) {
+    changed.sent(s.state(), link);
+    changed.confirmed(s.state(), link);
+}
+
+#[test]
+fn service_changed_is_owed_only_for_a_table_other_than_the_one_stored() {
+    let mut s = up();
+    secure(&mut s, 200, 0x01);
+    assert_eq!(Changed::new(7, 7).due(s.state(), unknown), None);
+    assert_eq!(Changed::new(0, 7).due(s.state(), unknown), Some(ConnHandle::new(0x0801)));
+}
+
+#[test]
+fn service_changed_goes_once_to_each_encrypted_link() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    s.event(Instant(200), &connected(0x01));
+    assert_eq!(changed.due(s.state(), unknown), None, "not before encryption");
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), unknown), Some(first));
+    assert_eq!(changed.due(s.state(), unknown), None);
+    secure(&mut s, 400, 0x02);
+    assert_eq!(changed.due(s.state(), unknown), Some(second));
+    confirm(&mut changed, &s, second);
+    assert_eq!(changed.due(s.state(), unknown), None, "confirmed, the link is not indicated again");
+    s.event(Instant(600), &disconnected(0x01));
+    secure(&mut s, 700, 0x01);
+    assert_eq!(changed.due(s.state(), unknown), Some(first), "the same handle again is another link");
+}
+
+#[test]
+fn a_bond_that_confirmed_is_not_indicated_again() {
+    let link = ConnHandle::new(0x0801);
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let pixel = |_: ConnHandle| Some(bond(1));
+    secure(&mut s, 200, 0x01);
+    assert_eq!(changed.due(s.state(), pixel), Some(link));
+    s.event(Instant(400), &disconnected(0x01));
+    secure(&mut s, 500, 0x01);
+    assert_eq!(changed.due(s.state(), pixel), Some(link), "not confirmed");
+    confirm(&mut changed, &s, link);
+    assert!(!changed.settled(Some(&bonds(&[1, 2]))));
+    s.event(Instant(700), &disconnected(0x01));
+    secure(&mut s, 800, 0x01);
+    assert_eq!(changed.due(s.state(), pixel), None, "confirmed, though another bond is yet to");
+}
+
+#[test]
+fn only_a_confirmation_of_an_indication_the_chip_took_counts() {
+    let link = ConnHandle::new(0x0801);
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let listed = bonds(&[1]);
+    let pixel = |_: ConnHandle| Some(bond(1));
+    s.event(Instant(200), &connected(0x01));
+    changed.confirmed(s.state(), link);
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), pixel), Some(link));
+    changed.confirmed(s.state(), link);
+    assert!(!changed.settled(Some(&listed)), "the chip's own, ours refused");
+    s.event(Instant(400), &disconnected(0x01));
+    secure(&mut s, 500, 0x01);
+    assert_eq!(changed.due(s.state(), pixel), Some(link));
+    s.event(Instant(700), &disconnected(0x01));
+    s.event(Instant(800), &connected(0x01));
+    confirm(&mut changed, &s, link);
+    assert!(!changed.settled(Some(&listed)), "another link on the same handle");
+    s.event(Instant(900), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), pixel), Some(link));
+    confirm(&mut changed, &s, link);
+    assert!(changed.settled(Some(&listed)));
+}
+
+#[test]
+fn service_changed_is_owed_until_every_bond_is_told() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let listed = bonds(&[1, 2]);
+    let of = |l: ConnHandle| Some(bond(if l == first { 1 } else { 2 }));
+    assert!(!changed.settled(None), "the bonds unread");
+    secure(&mut s, 200, 0x01);
+    assert_eq!(changed.due(s.state(), of), Some(first));
+    confirm(&mut changed, &s, first);
+    confirm(&mut changed, &s, first);
+    assert!(!changed.settled(Some(&listed)), "the same bond twice");
+    secure(&mut s, 400, 0x02);
+    assert_eq!(changed.due(s.state(), of), Some(second));
+    confirm(&mut changed, &s, second);
+    assert!(!changed.settled(None), "the bonds unread");
+    assert!(changed.settled(Some(&listed)));
+    assert!(!changed.settled(Some(&listed)), "stored once");
+    s.event(Instant(600), &disconnected(0x01));
+    secure(&mut s, 700, 0x03);
+    assert_eq!(changed.due(s.state(), unknown), None, "told: the table is stored");
+}
+
+#[test]
+fn a_bond_forgotten_or_made_since_needs_no_telling() {
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let link = ConnHandle::new(0x0801);
+    secure(&mut s, 200, 0x01);
+    assert_eq!(changed.due(s.state(), |_| Some(bond(1))), Some(link));
+    confirm(&mut changed, &s, link);
+    assert!(!changed.settled(Some(&bonds(&[1, 9]))));
+    changed.listed(None, &bonds(&[1, 9]));
+    assert!(!changed.settled(Some(&bonds(&[1, 9]))), "listed first: made before");
+    changed.listed(Some(&bonds(&[1, 9])), &bonds(&[1, 9, 3]));
+    assert!(!changed.settled(Some(&bonds(&[1, 9, 3]))));
+    assert!(changed.settled(Some(&bonds(&[1, 3]))), "9 forgotten, 3 paired since");
+}
+
+#[test]
+fn every_bond_the_chip_lists_can_be_told() {
+    let mut changed = Changed::new(0, 7);
+    let all: Vec<u8> = (1..=12).collect();
+    changed.listed(Some(&bonds(&[])), &bonds(&all));
+    assert!(changed.settled(Some(&bonds(&all))));
+}
+
+#[test]
+fn nothing_owed_needs_no_store() {
+    assert!(!Changed::new(7, 7).settled(Some(&bonds(&[]))));
+    assert!(Changed::new(0, 7).settled(Some(&bonds(&[]))), "no bond holds a table");
 }
