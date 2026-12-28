@@ -1382,7 +1382,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || { let mut c = self.changed; c.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || (self.sync.asking(self.shadow.state()) && !files::ASKED.is_full()),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || { let mut c = self.changed; c.due(self.shadow.state(), |l| bond_of(&self.centrals, l)).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || (self.sync.asking(self.shadow.state()) && !files::ASKED.is_full()),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Paced { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
@@ -1536,7 +1536,7 @@ impl Link<'_> {
         if let Some(link) = self.subscription.due(self.shadow.state()) {
             self.read_subscription(link).await;
         }
-        if let Some(link) = self.changed.due(self.shadow.state()) {
+        if let Some(link) = self.changed.due(self.shadow.state(), |l| bond_of(&self.centrals, l)) {
             self.tell_changed(link).await;
         }
         if self.shadow.bonds_due() {
@@ -2120,15 +2120,18 @@ impl Link<'_> {
         self.set_mirror();
     }
 
-    /// Service Changed to the central on `link`; the table is stored once every bond is told.
     async fn tell_changed(&mut self, link: ConnHandle) {
         let Some(c) = gatt::service_changed(link) else { return };
         if !self.command(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
             return self.uart.write_line("[ble] Service Changed not indicated");
         }
         self.uart.write_line("[ble] Service Changed indicated: a new GATT table");
-        let bond = self.central(link).and_then(|c| c.identity.known());
-        if self.changed.told(bond, self.bonds.as_ref()) {
+    }
+
+    /// The table is stored once every bond has confirmed Service Changed.
+    fn confirmed(&mut self, link: ConnHandle) {
+        self.uart.write_line("[ble] Service Changed confirmed");
+        if self.changed.confirmed(self.shadow.state(), link, self.bonds.as_ref()) {
             crate::settings::told(gatt::fingerprint(&SERVER));
         }
     }
@@ -3088,6 +3091,7 @@ impl Link<'_> {
                 }
             }
             VendorEvent::GapProcComplete { procedure, status, .. } => self.scanner.gap_proc_complete(procedure, status, self.uart),
+            VendorEvent::ServerConfirmation { handle, .. } => self.confirmed(handle),
             e => {
                 let broken = client::broken(&e).is_some();
                 if !broken {
@@ -3108,6 +3112,10 @@ impl Link<'_> {
             }
         }
     }
+}
+
+fn bond_of(centrals: &[Option<Central>], link: ConnHandle) -> Option<bluenrg2::Address> {
+    centrals.iter().flatten().find(|c| c.link == link).and_then(|c| c.identity.known())
 }
 
 fn set_state(state: u8) {

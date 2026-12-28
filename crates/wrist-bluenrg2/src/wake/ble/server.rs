@@ -266,14 +266,21 @@ fn encrypted(state: &State) -> bool {
     matches!(state.phones.first(), Some(PhoneLink { security: Security::Secure, .. }))
 }
 
-/// Service Changed over each encrypted link until every bond is told of the table; the chip's own
-/// goes only before encryption, once (HARDWARE.md).
+/// Service Changed over each encrypted link until every bond has confirmed it; the chip's own goes
+/// only before encryption, once (HARDWARE.md).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
     owed: bool,
-    /// The links indicated, as the core gave them.
-    asked: [Option<(ConnHandle, Instant)>; MAX_PHONES],
+    /// The links indicated, each with its bond if known.
+    asked: [Option<Asked>; MAX_PHONES],
     told: [Option<bluenrg2::Address>; MOST as usize],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    link: ConnHandle,
+    since: Instant,
+    bond: Option<bluenrg2::Address>,
 }
 
 impl Changed {
@@ -282,27 +289,34 @@ impl Changed {
         Self { owed: stored != table, ..Self::default() }
     }
 
-    /// The encrypted link to indicate now, once each.
-    pub fn due(&mut self, state: &State) -> Option<ConnHandle> {
+    /// The encrypted link to indicate now, once each, `bond` naming each link's bond if known; none
+    /// whose bond has confirmed.
+    pub fn due(&mut self, state: &State, bond: impl Fn(ConnHandle) -> Option<bluenrg2::Address>) -> Option<ConnHandle> {
         if !self.owed {
             return None;
         }
-        let held = |a: &Option<(ConnHandle, Instant)>| a.is_some_and(|(link, since)| state.phones.held(link).is_some_and(|l| l.since == since));
-        let l = state.phones.links().find(|l| l.security == Security::Secure && !self.asked.contains(&Some((l.link, l.since))))?;
-        let slot = self.asked.iter_mut().find(|a| !held(a))?;
-        *slot = Some((l.link, l.since));
+        let asked = |a: &Asked, link: ConnHandle, since: Instant| (a.link, a.since) == (link, since);
+        let l = state.phones.links().find(|l| {
+            l.security == Security::Secure
+                && !self.asked.iter().flatten().any(|a| asked(a, l.link, l.since))
+                && bond(l.link).is_none_or(|b| !self.told.contains(&Some(b)))
+        })?;
+        let slot = self.asked.iter_mut().find(|a| !a.is_some_and(|a| state.phones.held(a.link).is_some_and(|h| asked(&a, h.link, h.since))))?;
+        *slot = Some(Asked { link: l.link, since: l.since, bond: bond(l.link) });
         Some(l.link)
     }
 
-    /// The central on an indicated link was told, `bond` if known; whether every bond in `bonds`
-    /// now has been, so the table is stored.
-    pub fn told(&mut self, bond: Option<bluenrg2::Address>, bonds: Option<&Listing>) -> bool {
-        if let Some(b) = bond.filter(|b| !self.told.contains(&Some(*b))) {
+    /// The central on `link` confirmed the indication; whether every bond in `bonds` now has, so
+    /// the table is stored.
+    pub fn confirmed(&mut self, state: &State, link: ConnHandle, bonds: Option<&Listing>) -> bool {
+        let Some(since) = state.phones.held(link).map(|l| l.since) else { return false };
+        let Some(a) = self.asked.iter().flatten().find(|a| (a.link, a.since) == (link, since)) else { return false };
+        if let Some(b) = a.bond.filter(|b| !self.told.contains(&Some(*b))) {
             if let Some(slot) = self.told.iter_mut().find(|t| t.is_none()) {
                 *slot = Some(b);
             }
         }
-        let all = bonds.is_some_and(|l| bluenrg2::bonded_devices(l.params()).all(|b| self.told.contains(&Some(b))));
+        let all = self.owed && bonds.is_some_and(|l| bluenrg2::bonded_devices(l.params()).all(|b| self.told.contains(&Some(b))));
         self.owed &= !all;
         all
     }

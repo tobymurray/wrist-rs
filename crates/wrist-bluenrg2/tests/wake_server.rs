@@ -296,13 +296,17 @@ fn bond(a: u8) -> Address {
     Address { kind: AddrKind::PUBLIC, addr: BdAddr([a, 0, 0, 0, 0, 0]) }
 }
 
+fn unknown(_: ConnHandle) -> Option<Address> {
+    None
+}
+
 #[test]
 fn service_changed_is_owed_only_for_a_table_other_than_the_one_stored() {
     let mut s = up();
     s.event(Instant(200), &connected(0x01));
     s.event(Instant(300), &encrypted(0x01));
-    assert_eq!(Changed::new(7, 7).due(s.state()), None);
-    assert_eq!(Changed::new(0, 7).due(s.state()), Some(ConnHandle::new(0x0801)));
+    assert_eq!(Changed::new(7, 7).due(s.state(), unknown), None);
+    assert_eq!(Changed::new(0, 7).due(s.state(), unknown), Some(ConnHandle::new(0x0801)));
 }
 
 #[test]
@@ -310,32 +314,75 @@ fn service_changed_goes_once_to_each_encrypted_link() {
     let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
     let (mut s, mut changed) = (up(), Changed::new(0, 7));
     s.event(Instant(200), &connected(0x01));
-    assert_eq!(changed.due(s.state()), None, "not before encryption");
+    assert_eq!(changed.due(s.state(), unknown), None, "not before encryption");
     s.event(Instant(300), &encrypted(0x01));
-    assert_eq!(changed.due(s.state()), Some(first));
-    assert_eq!(changed.due(s.state()), None);
+    assert_eq!(changed.due(s.state(), unknown), Some(first));
+    assert_eq!(changed.due(s.state(), unknown), None);
     s.event(Instant(400), &connected(0x02));
     s.event(Instant(500), &encrypted(0x02));
-    assert_eq!(changed.due(s.state()), Some(second));
+    assert_eq!(changed.due(s.state(), unknown), Some(second));
+    assert!(!changed.confirmed(s.state(), second, Some(&bonds(&[1]))), "a central whose bond is not known");
+    assert_eq!(changed.due(s.state(), unknown), None, "confirmed, the link is not indicated again");
     s.event(Instant(600), &disconnected(0x01));
     s.event(Instant(700), &connected(0x01));
     s.event(Instant(800), &encrypted(0x01));
-    assert_eq!(changed.due(s.state()), Some(first), "the same handle again is another link");
+    assert_eq!(changed.due(s.state(), unknown), Some(first), "the same handle again is another link");
 }
 
 #[test]
-fn service_changed_is_owed_until_every_bond_is_told() {
+fn a_bond_that_confirmed_is_not_indicated_again() {
+    let link = ConnHandle::new(0x0801);
     let (mut s, mut changed) = (up(), Changed::new(0, 7));
-    let listed = bonds(&[1, 2]);
-    assert!(!changed.told(Some(bond(1)), Some(&listed)));
-    assert!(!changed.told(Some(bond(1)), Some(&listed)), "the same bond twice");
-    assert!(!changed.told(None, Some(&listed)), "a central whose bond is not known");
-    assert!(!changed.told(Some(bond(2)), None), "the bonds unread");
+    let pixel = |_: ConnHandle| Some(bond(1));
     s.event(Instant(200), &connected(0x01));
     s.event(Instant(300), &encrypted(0x01));
-    assert!(changed.due(s.state()).is_some());
-    assert!(changed.told(Some(bond(2)), Some(&listed)));
+    assert_eq!(changed.due(s.state(), pixel), Some(link));
+    s.event(Instant(400), &disconnected(0x01));
+    s.event(Instant(500), &connected(0x01));
+    s.event(Instant(600), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), pixel), Some(link), "not confirmed");
+    assert!(!changed.confirmed(s.state(), link, Some(&bonds(&[1, 2]))));
+    s.event(Instant(700), &disconnected(0x01));
+    s.event(Instant(800), &connected(0x01));
+    s.event(Instant(900), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), pixel), None, "confirmed, though another bond is yet to");
+}
+
+#[test]
+fn only_a_confirmation_on_a_link_indicated_counts() {
+    let link = ConnHandle::new(0x0801);
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let listed = bonds(&[1]);
+    s.event(Instant(200), &connected(0x01));
+    assert!(!changed.confirmed(s.state(), link, Some(&listed)), "the chip's own, before encryption");
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), |_| Some(bond(1))), Some(link));
+    s.event(Instant(400), &disconnected(0x01));
+    s.event(Instant(500), &connected(0x01));
+    assert!(!changed.confirmed(s.state(), link, Some(&listed)), "another link on the same handle");
+    s.event(Instant(600), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), |_| Some(bond(1))), Some(link), "indicated but never confirmed");
+}
+
+#[test]
+fn service_changed_is_owed_until_every_bond_confirms() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut changed) = (up(), Changed::new(0, 7));
+    let listed = bonds(&[1, 2]);
+    let of = |l: ConnHandle| Some(bond(if l == first { 1 } else { 2 }));
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(changed.due(s.state(), of), Some(first));
+    assert!(!changed.confirmed(s.state(), first, Some(&listed)));
+    assert!(!changed.confirmed(s.state(), first, Some(&listed)), "the same bond twice");
     s.event(Instant(400), &connected(0x02));
     s.event(Instant(500), &encrypted(0x02));
-    assert_eq!(changed.due(s.state()), None, "told: the table is stored");
+    assert_eq!(changed.due(s.state(), of), Some(second));
+    assert!(!changed.confirmed(s.state(), second, None), "the bonds unread");
+    assert!(changed.confirmed(s.state(), second, Some(&listed)));
+    assert!(!changed.confirmed(s.state(), second, Some(&listed)), "stored once");
+    s.event(Instant(600), &disconnected(0x01));
+    s.event(Instant(700), &connected(0x03));
+    s.event(Instant(800), &encrypted(0x03));
+    assert_eq!(changed.due(s.state(), unknown), None, "told: the table is stored");
 }
