@@ -178,7 +178,7 @@ fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     let page = |h: &Harness| {
         let phone = status(&h.core.state, h.now).phone;
         let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open }, &EN_GB, &ATKINSON);
-        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask(), Kind::default()))
+        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask(), Kind::default(), false))
     };
     let (asked, press) = page(&h);
     assert!(asked.iter().any(|t| t == "042517") && asked.iter().any(|t| t == "select: it matches"), "{asked:?}");
@@ -233,7 +233,7 @@ impl Pages {
     fn select(&mut self, h: &mut Harness, ms: u64) -> Option<wrist_logic::pages::Action> {
         use wrist_logic::pages::{LogicalButton, Press};
         h.now = Instant(ms);
-        self.nav.pressed(Press { button: LogicalButton::Select, long: false }, ms, ms, Self::pairing(h), None).action
+        self.nav.pressed(Press { button: LogicalButton::Select, long: false }, ms, ms, Self::pairing(h), None, false).action
     }
 
     /// The wearer's yes at `ms` to digits already drawn: the page takes it and the core is given

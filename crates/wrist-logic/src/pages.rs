@@ -72,7 +72,7 @@ pub enum Page {
     Sensor,
     /// A workout: starting one of the sport chosen, or the one being recorded ([`Nav::workout_sport`]).
     Workout,
-    /// How the watch is worn, and the button that changes it.
+    /// How the watch is worn and the receiver's band, and the presses that change them.
     System,
     /// The version and the build ID.
     About,
@@ -208,12 +208,14 @@ pub enum Action {
     LeavePicker,
     /// Wear the watch the next way ([`crate::wear::WearOrientation::next`]).
     NextWear,
+    /// Track the other band ([`crate::gnss::Band::other`]).
+    OtherBand,
 }
 
-/// The action `press` takes on `page` while `pairing`, if any, and the workout page is for `sport`
-/// ([`Nav::workout_sport`]).
+/// The action `press` takes on `page` while `pairing`, if any, the workout page is for `sport`
+/// ([`Nav::workout_sport`]) and the watch has the GPS `receiver` or not.
 #[must_use]
-pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind) -> Option<Action> {
+pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind, receiver: bool) -> Option<Action> {
     match (page, press.button, press.long, pairing) {
         (Page::Workout, LogicalButton::Back, true, _) if sport.records_rower() => Some(Action::OpenPicker(Target::Rower)),
         (Page::Bluetooth, LogicalButton::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
@@ -226,6 +228,7 @@ pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind)
         (Page::Picker(_), LogicalButton::Select, false, _) => Some(Action::Pick),
         (Page::Picker(_), LogicalButton::Back, false, _) => Some(Action::LeavePicker),
         (Page::System, LogicalButton::Select, false, _) => Some(Action::NextWear),
+        (Page::System, LogicalButton::Select, true, _) if receiver => Some(Action::OtherBand),
         _ => None,
     }
 }
@@ -520,7 +523,7 @@ impl Nav {
     /// face goes to the recording rather than the sport picker.
     #[must_use]
     pub const fn next(&self, page: Page, press: Press, recording: Option<Kind>) -> Page {
-        if let Some(Action::OpenPicker(target)) = action(page, press, None, self.workout_sport(recording)) {
+        if let Some(Action::OpenPicker(target)) = action(page, press, None, self.workout_sport(recording), false) {
             return Page::Picker(target);
         }
         if press.long {
@@ -577,13 +580,14 @@ impl Nav {
     /// the face. A comparison takes a yes only from a press made once its digits had been on the
     /// glass for [`READ_MS`], however long it was then held, and one whose pairing is not yet
     /// over and settled leaves the radio's switch and the pairing window alone ([`Nav::withheld`]).
-    pub fn pressed(&mut self, press: Press, made_ms: u64, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>) -> Pressed {
+    /// The band changes only on a watch with the GPS `receiver`.
+    pub fn pressed(&mut self, press: Press, made_ms: u64, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>, receiver: bool) -> Pressed {
         let pairings = pairings.into();
         self.gone(now_ms, pairings);
         let pairing = pairings.ask();
         let before = (self.page, self.sport);
         let left = self.time_out(now_ms, pairing, recording);
-        let action = match action(self.page, press, pairing, self.workout_sport(recording)) {
+        let action = match action(self.page, press, pairing, self.workout_sport(recording), receiver) {
             // Short or held, a Select there may still be meant for the digits.
             Some(_) if self.page == Page::Bluetooth && press.button == LogicalButton::Select && pairing.is_none() && self.withheld(now_ms).is_some() => None,
             Some(Action::Compare(digits, true)) if !self.read(digits, made_ms) => None,
@@ -981,7 +985,7 @@ mod tests {
             assert_eq!(nav.deadline_ms(None, None), Some(3_000 + GLANCE_MS));
             for button in LogicalButton::ALL {
                 assert!(!nav.press(Press { button, long: true }, 3_000, None));
-                assert_eq!(action(Page::SportPicker, short(button), None, Kind::Cardio), None);
+                assert_eq!(action(Page::SportPicker, short(button), None, Kind::Cardio, false), None);
             }
             assert!(nav.press(short(Select), 4_000, None));
             assert_eq!((nav.page(), nav.workout_sport(None)), (Page::Workout, sport));
@@ -1059,12 +1063,12 @@ mod tests {
         let mut nav = Nav::with(&Page::ALL);
         let picker = Page::Picker(Target::HeartRate);
         for (button, does) in [(Up, Action::Move(-1)), (Down, Action::Move(1)), (Select, Action::Pick), (Back, Action::LeavePicker)] {
-            assert_eq!(action(picker, short(button), None, Kind::Cardio), Some(does));
+            assert_eq!(action(picker, short(button), None, Kind::Cardio, false), Some(does));
             let to = if button == Back { Page::Sensor } else { picker };
             assert_eq!(nav.next(picker, short(button), None), to, "{button:?}");
         }
-        assert_eq!(action(Page::Sensor, short(Select), None, Kind::Cardio), Some(Action::OpenPicker(Target::HeartRate)));
-        assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None, Kind::Cardio), None);
+        assert_eq!(action(Page::Sensor, short(Select), None, Kind::Cardio, false), Some(Action::OpenPicker(Target::HeartRate)));
+        assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None, Kind::Cardio, false), None);
         assert!(nav.show(Page::Sensor, 0));
         assert!(nav.press(short(Select), 1_000, None));
         assert_eq!((nav.page(), nav.deadline_ms(None, None)), (picker, Some(1_000 + WORK_MS)));
@@ -1083,17 +1087,17 @@ mod tests {
             let mut nav = Nav::with(&Page::ALL);
             nav.sport = Kind::Rowing;
             assert!(nav.show(Page::Workout, 0));
-            assert_eq!(action(Page::Workout, long_back, None, Kind::Rowing), Some(Action::OpenPicker(Target::Rower)));
+            assert_eq!(action(Page::Workout, long_back, None, Kind::Rowing, false), Some(Action::OpenPicker(Target::Rower)));
             assert!(nav.press(long_back, 1_000, recording));
             assert_eq!((nav.page(), nav.deadline_ms(None, recording)), (rower, Some(1_000 + WORK_MS)));
             assert!(nav.press(short(LogicalButton::Back), 2_000, recording));
             assert_eq!(nav.page(), Page::Workout);
         }
         for sport in Kind::ALL.into_iter().filter(|&k| k != Kind::Rowing) {
-            assert_eq!(action(Page::Workout, long_back, None, sport), None, "{sport:?}");
+            assert_eq!(action(Page::Workout, long_back, None, sport, false), None, "{sport:?}");
         }
         for page in every_page().filter(|&p| p != Page::Workout) {
-            assert_eq!(action(page, long_back, None, Kind::Rowing), None, "{page:?}");
+            assert_eq!(action(page, long_back, None, Kind::Rowing, false), None, "{page:?}");
         }
         assert!(Nav::with(&Page::ALL).show(rower, 0), "shown when Select asks to connect");
         assert!(!Nav::new().show(rower, 0), "no picker without the sensor page");
@@ -1154,44 +1158,55 @@ mod tests {
         let select = short(LogicalButton::Select);
         let held = Press { button: LogicalButton::Select, long: true };
         let compare = Some(COMPARE);
-        assert_eq!(action(Page::Bluetooth, select, None, Kind::Cardio), Some(Action::ToggleBluetooth));
-        assert_eq!(action(Page::Bluetooth, held, None, Kind::Cardio), Some(Action::TogglePairing));
-        assert_eq!(action(Page::Bluetooth, select, compare, Kind::Cardio), Some(Action::Compare(DIGITS, true)));
-        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare, Kind::Cardio), Some(Action::Compare(DIGITS, false)));
-        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), None, Kind::Cardio), None);
+        assert_eq!(action(Page::Bluetooth, select, None, Kind::Cardio, false), Some(Action::ToggleBluetooth));
+        assert_eq!(action(Page::Bluetooth, held, None, Kind::Cardio, false), Some(Action::TogglePairing));
+        assert_eq!(action(Page::Bluetooth, select, compare, Kind::Cardio, false), Some(Action::Compare(DIGITS, true)));
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare, Kind::Cardio, false), Some(Action::Compare(DIGITS, false)));
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), None, Kind::Cardio, false), None);
         for button in LogicalButton::ALL {
-            assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare, Kind::Cardio), None);
+            assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare, Kind::Cardio, false), None);
         }
         for page in [Page::Face, Page::Battery, Page::About] {
             for pairing in [None, compare] {
                 for button in LogicalButton::ALL {
-                    assert_eq!(action(page, short(button), pairing, Kind::Cardio), None);
+                    assert_eq!(action(page, short(button), pairing, Kind::Cardio, false), None);
                 }
-                assert_eq!(action(page, held, pairing, Kind::Cardio), None);
+                assert_eq!(action(page, held, pairing, Kind::Cardio, false), None);
             }
         }
         for button in [LogicalButton::Up, LogicalButton::Down] {
-            assert_eq!(action(Page::Bluetooth, short(button), compare, Kind::Cardio), None);
+            assert_eq!(action(Page::Bluetooth, short(button), compare, Kind::Cardio, false), None);
         }
     }
 
-    /// Select on the system page wears the watch the next way and stays there; no other press acts.
+    /// Select on the system page wears the watch the next way, a long one changes the band on a
+    /// watch with the receiver, and either stays there; no other press acts.
     #[test]
-    fn select_on_the_system_page_changes_the_wear_and_stays() {
+    fn select_on_the_system_page_changes_the_wear_or_the_band_and_stays() {
         for pages in [&Page::WITHOUT_BLUETOOTH[..], &Page::ALL[..]] {
-            let mut nav = Nav::with(pages);
-            assert!(nav.show(Page::System, 1_000));
-            assert!(!nav.press(short(LogicalButton::Select), 2_000, None));
-            assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::System, Some(2_000 + GLANCE_MS)));
+            for long in [false, true] {
+                let mut nav = Nav::with(pages);
+                assert!(nav.show(Page::System, 1_000));
+                assert!(!nav.press(Press { button: LogicalButton::Select, long }, 2_000, None));
+                assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::System, Some(2_000 + GLANCE_MS)));
+            }
         }
-        for pairing in [None, Some(COMPARE)] {
-            assert_eq!(action(Page::System, short(LogicalButton::Select), pairing, Kind::Cardio), Some(Action::NextWear));
+        for (pairing, receiver) in [None, Some(COMPARE)].into_iter().flat_map(|p| [(p, false), (p, true)]) {
+            assert_eq!(action(Page::System, short(LogicalButton::Select), pairing, Kind::Cardio, receiver), Some(Action::NextWear));
+            let held = Press { button: LogicalButton::Select, long: true };
+            assert_eq!(action(Page::System, held, pairing, Kind::Cardio, receiver), receiver.then_some(Action::OtherBand));
             for button in LogicalButton::ALL {
-                assert_eq!(action(Page::System, Press { button, long: true }, pairing, Kind::Cardio), None);
                 if button != LogicalButton::Select {
-                    assert_eq!(action(Page::System, short(button), pairing, Kind::Cardio), None);
+                    assert_eq!(action(Page::System, Press { button, long: true }, pairing, Kind::Cardio, receiver), None);
+                    assert_eq!(action(Page::System, short(button), pairing, Kind::Cardio, receiver), None);
                 }
             }
+        }
+        let mut nav = Nav::with(&Page::ALL);
+        assert!(nav.show(Page::System, 1_000));
+        let held = Press { button: LogicalButton::Select, long: true };
+        for receiver in [false, true] {
+            assert_eq!(nav.pressed(held, 2_000, 2_000, None, None, receiver).action, receiver.then_some(Action::OtherBand));
         }
     }
 
@@ -1204,22 +1219,22 @@ mod tests {
         let due = 1_000 + GLANCE_MS;
         assert_eq!((nav.at(due - 1, None, None), nav.at(due, None, None)), (Page::Bluetooth, Page::Face));
         assert_eq!(nav.at(due, Some(COMPARE), None), Page::Bluetooth);
-        assert_eq!(nav.pressed(short(Select), due - 1, due - 1, None, None), Pressed { left: None, moved: false, action: Some(Action::ToggleBluetooth) });
+        assert_eq!(nav.pressed(short(Select), due - 1, due - 1, None, None, false), Pressed { left: None, moved: false, action: Some(Action::ToggleBluetooth) });
         let due = due - 1 + GLANCE_MS;
         let mut late = nav;
-        assert_eq!(late.pressed(short(Select), due, due, None, None), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
+        assert_eq!(late.pressed(short(Select), due, due, None, None, false), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
         assert_eq!((late.page(), late.deadline_ms(None, None)), (Page::SportPicker, Some(due + GLANCE_MS)));
         let mut late = nav;
-        assert_eq!(late.pressed(short(Down), due, due, None, None), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
+        assert_eq!(late.pressed(short(Down), due, due, None, None, false), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
         assert_eq!(late.page(), Page::Alarms);
         let mut without = Nav::new();
         assert!(without.show(Page::System, 0));
-        assert_eq!(without.pressed(short(Select), GLANCE_MS, GLANCE_MS, None, None), Pressed { left: Some(Page::System), moved: true, action: None });
+        assert_eq!(without.pressed(short(Select), GLANCE_MS, GLANCE_MS, None, None, false), Pressed { left: Some(Page::System), moved: true, action: None });
         assert_eq!(without.page(), Page::Face);
         // A pairing's digits keep their page, and a recording its own, however late the press.
-        assert_eq!(nav.pressed(short(Select), u64::MAX, u64::MAX, Some(COMPARE), None).left, None);
+        assert_eq!(nav.pressed(short(Select), u64::MAX, u64::MAX, Some(COMPARE), None, false).left, None);
         assert!(nav.show(Page::Workout, 0));
-        assert_eq!(nav.pressed(short(Select), u64::MAX, u64::MAX, None, Some(Kind::Cardio)), Pressed { left: None, moved: false, action: None });
+        assert_eq!(nav.pressed(short(Select), u64::MAX, u64::MAX, None, Some(Kind::Cardio), false), Pressed { left: None, moved: false, action: None });
     }
 
     const UNMOVED: Pressed = Pressed { left: None, moved: false, action: None };
@@ -1237,14 +1252,14 @@ mod tests {
     /// As [`compared`], a press that answers nothing having come at 2 s.
     fn attended() -> Nav {
         let mut nav = compared();
-        assert_eq!(nav.pressed(Press { button: LogicalButton::Select, long: true }, 2_000, 2_000, Some(COMPARE), None), UNMOVED);
+        assert_eq!(nav.pressed(Press { button: LogicalButton::Select, long: true }, 2_000, 2_000, Some(COMPARE), None, false), UNMOVED);
         nav
     }
 
     /// The wearer's yes at `at` to the digits of [`compared`], and the pairing then waiting on
     /// the other device, as it does until that one finishes it.
     fn yes(nav: &mut Nav, at: u64) {
-        assert_eq!(nav.pressed(short(LogicalButton::Select), at, at, Some(COMPARE), None).action, Some(Action::Compare(DIGITS, true)));
+        assert_eq!(nav.pressed(short(LogicalButton::Select), at, at, Some(COMPARE), None, false).action, Some(Action::Compare(DIGITS, true)));
         assert_eq!(nav.tick(at + 5, Pairing::Waiting, None), None);
         assert_eq!((nav.withheld(at + 5), nav.settling(at + 5), nav.comparing()), (Some(Withheld::Finishing), false, false));
     }
@@ -1258,12 +1273,12 @@ mod tests {
         assert_eq!(nav.tick(3_000, None, None), None);
         assert!(nav.settling(3_000) && nav.settling(3_000 + SETTLE_MS - 1));
         assert_eq!(nav.withheld(3_000), Some(Withheld::Over));
-        assert_eq!(nav.pressed(select, 3_000, 3_000, None, None), UNMOVED);
-        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS - 1, 3_000 + SETTLE_MS - 1, None, None), UNMOVED);
+        assert_eq!(nav.pressed(select, 3_000, 3_000, None, None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS - 1, 3_000 + SETTLE_MS - 1, None, None, false), UNMOVED);
 
         let mut nav = compared();
-        assert_eq!(nav.pressed(select, 3_000, 3_000, None, None), UNMOVED);
-        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS - 1, 3_000 + SETTLE_MS - 1, None, None), UNMOVED);
+        assert_eq!(nav.pressed(select, 3_000, 3_000, None, None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS - 1, 3_000 + SETTLE_MS - 1, None, None, false), UNMOVED);
     }
 
     /// A held Select meant for a comparison, landing late, opens no pairing window until that
@@ -1273,11 +1288,11 @@ mod tests {
         let held = Press { button: LogicalButton::Select, long: true };
         let mut nav = compared();
         yes(&mut nav, 2_000);
-        assert_eq!(nav.pressed(held, 3_000, 3_000, Pairing::Waiting, None), UNMOVED);
+        assert_eq!(nav.pressed(held, 3_000, 3_000, Pairing::Waiting, None, false), UNMOVED);
         assert_eq!(nav.tick(4_000, None, None), None);
-        assert_eq!(nav.pressed(held, 4_000, 4_000, None, None), UNMOVED);
-        assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS - 1, 4_000 + SETTLE_MS - 1, None, None), UNMOVED);
-        assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS, 4_000 + SETTLE_MS, None, None).action, Some(Action::TogglePairing));
+        assert_eq!(nav.pressed(held, 4_000, 4_000, None, None, false), UNMOVED);
+        assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS - 1, 4_000 + SETTLE_MS - 1, None, None, false), UNMOVED);
+        assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS, 4_000 + SETTLE_MS, None, None, false).action, Some(Action::TogglePairing));
     }
 
     /// Answered, a pairing is the other device's to finish, in seconds or most of a minute: the
@@ -1292,18 +1307,18 @@ mod tests {
                 let ends = 2_005 + gap;
                 assert_eq!(nav.deadline_ms(None, None), Some(2_005 + FINISH_MS));
                 assert_eq!(nav.at(ends - 1, None, None), Page::Bluetooth);
-                assert_eq!(nav.pressed(select, ends - 1, ends - 1, waiting, None), UNMOVED, "{gap}");
+                assert_eq!(nav.pressed(select, ends - 1, ends - 1, waiting, None, false), UNMOVED, "{gap}");
                 assert_eq!(nav.tick(ends - 1, waiting, None), None);
                 assert_eq!(nav.withheld(ends - 1), Some(Withheld::Finishing));
                 let mut pressed = nav;
                 assert_eq!(nav.tick(ends, None, None), None);
-                assert_eq!(pressed.pressed(select, ends, ends, None, None), UNMOVED, "{gap}");
+                assert_eq!(pressed.pressed(select, ends, ends, None, None, false), UNMOVED, "{gap}");
                 for nav in [&mut nav, &mut pressed] {
                     assert_eq!((nav.withheld(ends), nav.withheld(ends + SETTLE_MS - 1)), (Some(Withheld::Over), Some(Withheld::Over)));
-                    assert_eq!(nav.pressed(select, ends + 700, ends + 700, None, None), UNMOVED, "{gap}");
+                    assert_eq!(nav.pressed(select, ends + 700, ends + 700, None, None, false), UNMOVED, "{gap}");
                     assert_eq!(nav.tick(ends + SETTLE_MS, None, None), None);
                     assert_eq!(nav.withheld(ends + SETTLE_MS), None);
-                    assert_eq!(nav.pressed(select, ends + SETTLE_MS, ends + SETTLE_MS, None, None), SWITCHED, "{gap}");
+                    assert_eq!(nav.pressed(select, ends + SETTLE_MS, ends + SETTLE_MS, None, None, false), SWITCHED, "{gap}");
                 }
             }
         }
@@ -1321,11 +1336,11 @@ mod tests {
         assert_eq!(nav.withheld(stale - 1), Some(Withheld::Finishing));
         let mut pressed = nav;
         assert_eq!(nav.tick(stale, Pairing::Waiting, None), None);
-        assert_eq!(pressed.pressed(select, stale, stale, Pairing::Waiting, None), UNMOVED);
+        assert_eq!(pressed.pressed(select, stale, stale, Pairing::Waiting, None, false), UNMOVED);
         for nav in [&mut nav, &mut pressed] {
             assert_eq!((nav.withheld(stale), nav.deadline_ms(None, None)), (Some(Withheld::Over), Some(stale + SETTLE_MS)));
             assert_eq!(nav.tick(stale + SETTLE_MS, Pairing::Waiting, None), None);
-            assert_eq!(nav.pressed(select, stale + SETTLE_MS, stale + SETTLE_MS, Pairing::Waiting, None), SWITCHED);
+            assert_eq!(nav.pressed(select, stale + SETTLE_MS, stale + SETTLE_MS, Pairing::Waiting, None, false), SWITCHED);
         }
     }
 
@@ -1364,10 +1379,10 @@ mod tests {
         let mut nav = attended();
         nav.tick(3_000, None, None);
         assert!(!nav.settling(3_000 + SETTLE_MS));
-        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS, 3_000 + SETTLE_MS, None, None), SWITCHED);
+        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS, 3_000 + SETTLE_MS, None, None, false), SWITCHED);
         let mut nav = compared();
-        assert_eq!(nav.pressed(select, 3_000, 3_000, None, None), UNMOVED);
-        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS, 3_000 + SETTLE_MS, None, None), SWITCHED);
+        assert_eq!(nav.pressed(select, 3_000, 3_000, None, None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS, 3_000 + SETTLE_MS, None, None, false), SWITCHED);
         // Asked again, the wait starts when that one goes.
         let mut nav = compared();
         nav.tick(3_000, None, None);
@@ -1375,8 +1390,8 @@ mod tests {
         assert!(!nav.settling(4_000));
         yes(&mut nav, 4_000 + READ_MS);
         nav.tick(6_400, None, None);
-        assert_eq!(nav.pressed(select, 6_400 + SETTLE_MS - 1, 6_400 + SETTLE_MS - 1, None, None), UNMOVED);
-        assert_eq!(nav.pressed(select, 6_400 + SETTLE_MS, 6_400 + SETTLE_MS, None, None), SWITCHED);
+        assert_eq!(nav.pressed(select, 6_400 + SETTLE_MS - 1, 6_400 + SETTLE_MS - 1, None, None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 6_400 + SETTLE_MS, 6_400 + SETTLE_MS, None, None, false), SWITCHED);
     }
 
     /// Only the switch waits: the other buttons, and the other pages' Select, do as ever.
@@ -1385,13 +1400,13 @@ mod tests {
         for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
             let (mut settling, mut settled) = (compared(), Nav::with(&Page::ALL));
             settled.show(Page::Bluetooth, 0);
-            assert_eq!(settling.pressed(short(button), 3_000, 3_000, None, None), settled.pressed(short(button), 3_000, 3_000, None, None));
+            assert_eq!(settling.pressed(short(button), 3_000, 3_000, None, None, false), settled.pressed(short(button), 3_000, 3_000, None, None, false));
             assert_eq!(settling.page(), settled.page());
         }
         let mut nav = compared();
         nav.tick(3_000, None, None);
         nav.show(Page::System, 3_000);
-        assert_eq!(nav.pressed(short(LogicalButton::Select), 3_100, 3_100, None, None).action, Some(Action::NextWear));
+        assert_eq!(nav.pressed(short(LogicalButton::Select), 3_100, 3_100, None, None, false).action, Some(Action::NextWear));
     }
 
     /// The page is drawn again when its switch comes back, and no sooner than its own wait asks
@@ -1438,12 +1453,12 @@ mod tests {
         let (mut late, mut there) = (nav, nav);
         assert_eq!(nav.tick(gone + SETTLE_MS, None, None), Some(Page::Bluetooth));
         assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::Face, None));
-        assert_eq!(late.pressed(select, gone + SETTLE_MS, gone + SETTLE_MS, None, None), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
+        assert_eq!(late.pressed(select, gone + SETTLE_MS, gone + SETTLE_MS, None, None, false), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
         assert_eq!(late.page(), Page::SportPicker);
         // A press while it says so is someone at the watch: the page waits as from any press.
-        assert_eq!(there.pressed(select, gone + 500, gone + 500, None, None), UNMOVED);
+        assert_eq!(there.pressed(select, gone + 500, gone + 500, None, None, false), UNMOVED);
         assert_eq!(there.tick(gone + SETTLE_MS, None, None), None);
-        assert_eq!(there.pressed(select, gone + SETTLE_MS, gone + SETTLE_MS, None, None), SWITCHED);
+        assert_eq!(there.pressed(select, gone + SETTLE_MS, gone + SETTLE_MS, None, None, false), SWITCHED);
         assert_eq!(there.deadline_ms(None, None), Some(gone + SETTLE_MS + GLANCE_MS));
         // So is its answer.
         let mut nav = compared();
@@ -1453,9 +1468,9 @@ mod tests {
         assert_eq!(nav.tick(3_500 + GLANCE_MS, None, None), Some(Page::Bluetooth));
         // A page the wearer pressed to is theirs, whatever comes and goes on it.
         let mut nav = Nav::with(&Page::ALL);
-        nav.pressed(short(LogicalButton::Down), 100, 100, None, None);
-        nav.pressed(short(LogicalButton::Down), 200, 200, None, None);
-        nav.pressed(short(LogicalButton::Down), 300, 300, None, None);
+        nav.pressed(short(LogicalButton::Down), 100, 100, None, None, false);
+        nav.pressed(short(LogicalButton::Down), 200, 200, None, None, false);
+        nav.pressed(short(LogicalButton::Down), 300, 300, None, None, false);
         assert!(!nav.show(Page::Bluetooth, 1_000));
         nav.tick(1_000, Some(COMPARE), None);
         assert_eq!(nav.tick(3_000, None, None), None);
@@ -1473,46 +1488,46 @@ mod tests {
         let yes = Pressed { action: Some(Action::Compare(DIGITS, true)), ..UNMOVED };
         let no = Pressed { left: None, moved: true, action: Some(Action::Compare(DIGITS, false)) };
         let mut nav = compared();
-        assert_eq!(nav.pressed(select, 1_000, 1_000, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 1_000 + READ_MS - 1, 1_000 + READ_MS - 1, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 1_000 + READ_MS, 1_000 + READ_MS, Some(COMPARE), None), yes);
-        assert_eq!(compared().pressed(back, 1_000, 1_000, Some(COMPARE), None), no);
+        assert_eq!(nav.pressed(select, 1_000, 1_000, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 1_000 + READ_MS - 1, 1_000 + READ_MS - 1, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 1_000 + READ_MS, 1_000 + READ_MS, Some(COMPARE), None, false), yes);
+        assert_eq!(compared().pressed(back, 1_000, 1_000, Some(COMPARE), None, false), no);
         // From when the press was made: one already down as they came is no yes however late
         // it is let go.
         let mut nav = compared();
-        assert_eq!(nav.pressed(select, 900, 1_300 + READ_MS, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 1_000 + READ_MS - 1, 1_400 + READ_MS, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 1_000 + READ_MS, 1_500 + READ_MS, Some(COMPARE), None), yes);
+        assert_eq!(nav.pressed(select, 900, 1_300 + READ_MS, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 1_000 + READ_MS - 1, 1_400 + READ_MS, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 1_000 + READ_MS, 1_500 + READ_MS, Some(COMPARE), None, false), yes);
         // Asked but not yet drawn, however long: a press is no pass of the display.
         let mut nav = Nav::with(&Page::ALL);
         nav.show(Page::Bluetooth, 0);
-        assert_eq!(nav.pressed(select, 500, 500, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 500 + READ_MS, 500 + READ_MS, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(back, 600 + READ_MS, 600 + READ_MS, Some(COMPARE), None), no);
+        assert_eq!(nav.pressed(select, 500, 500, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 500 + READ_MS, 500 + READ_MS, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(back, 600 + READ_MS, 600 + READ_MS, Some(COMPARE), None, false), no);
         // Other digits are another comparison, as is one asked again.
         let other = SixDigits::from_low_digits(2);
         let mut nav = compared();
-        assert_eq!(nav.pressed(select, 5_000, 5_000, Some(Ask::Compare(other)), None), UNMOVED);
+        assert_eq!(nav.pressed(select, 5_000, 5_000, Some(Ask::Compare(other)), None, false), UNMOVED);
         nav.tick(5_000, Some(Ask::Compare(other)), None);
-        assert_eq!(nav.pressed(select, 5_000 + READ_MS - 1, 5_000 + READ_MS - 1, Some(Ask::Compare(other)), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 5_000 + READ_MS, 5_000 + READ_MS, Some(Ask::Compare(other)), None).action, Some(Action::Compare(other, true)));
+        assert_eq!(nav.pressed(select, 5_000 + READ_MS - 1, 5_000 + READ_MS - 1, Some(Ask::Compare(other)), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 5_000 + READ_MS, 5_000 + READ_MS, Some(Ask::Compare(other)), None, false).action, Some(Action::Compare(other, true)));
         nav.tick(8_000, None, None);
         nav.tick(8_100, Some(Ask::Compare(other)), None);
-        assert_eq!(nav.pressed(select, 8_100 + READ_MS - 1, 8_100 + READ_MS - 1, Some(Ask::Compare(other)), None), UNMOVED);
+        assert_eq!(nav.pressed(select, 8_100 + READ_MS - 1, 8_100 + READ_MS - 1, Some(Ask::Compare(other)), None, false), UNMOVED);
         // Since the digits came, not since the glass was last drawn.
         let mut nav = compared();
         nav.tick(1_400, Some(COMPARE), None);
-        assert_eq!(nav.pressed(select, 1_000 + READ_MS, 1_000 + READ_MS, Some(COMPARE), None), yes);
+        assert_eq!(nav.pressed(select, 1_000 + READ_MS, 1_000 + READ_MS, Some(COMPARE), None, false), yes);
         // And since they were on the glass: a ring keeps the face up over a comparison, and the
         // press after the one that stops it finds digits just drawn.
         let mut nav = Nav::with(&Page::ALL);
         nav.tick(1_000, Some(COMPARE), None);
-        nav.pressed(short(LogicalButton::Up), 1_500, 1_500, Some(COMPARE), None);
+        nav.pressed(short(LogicalButton::Up), 1_500, 1_500, Some(COMPARE), None, false);
         nav.tick(9_000, Some(COMPARE), None);
         assert!(nav.show(Page::Bluetooth, 9_000));
         nav.tick(9_000, Some(COMPARE), None);
-        assert_eq!(nav.pressed(select, 9_000 + READ_MS - 1, 9_000 + READ_MS - 1, Some(COMPARE), None), UNMOVED);
-        assert_eq!(nav.pressed(select, 9_000 + READ_MS, 9_000 + READ_MS, Some(COMPARE), None), yes);
+        assert_eq!(nav.pressed(select, 9_000 + READ_MS - 1, 9_000 + READ_MS - 1, Some(COMPARE), None, false), UNMOVED);
+        assert_eq!(nav.pressed(select, 9_000 + READ_MS, 9_000 + READ_MS, Some(COMPARE), None, false), yes);
     }
 
     /// A ring takes the face, and neither brings the switch back while an answered pairing is
@@ -1526,10 +1541,10 @@ mod tests {
         assert_eq!(nav.page(), Page::Face);
         assert!(nav.show(Page::Bluetooth, 7_000));
         assert_eq!(nav.withheld(7_000), Some(Withheld::Finishing));
-        assert_eq!(nav.pressed(select, 7_100, 7_100, Pairing::Waiting, None).action, None);
+        assert_eq!(nav.pressed(select, 7_100, 7_100, Pairing::Waiting, None, false).action, None);
         nav.tick(8_000, Pairing::None, None);
         assert_eq!(nav.withheld(8_000 + SETTLE_MS - 1), Some(Withheld::Over));
-        assert_eq!(nav.pressed(select, 8_000 + SETTLE_MS, 8_000 + SETTLE_MS, Pairing::None, None).action, Some(Action::ToggleBluetooth));
+        assert_eq!(nav.pressed(select, 8_000 + SETTLE_MS, 8_000 + SETTLE_MS, Pairing::None, None, false).action, Some(Action::ToggleBluetooth));
         // Digits the ring took off the glass: answered or lapsed under it, their pairing still
         // withholds the switch; still asked after it, they are read anew.
         let mut rung = compared().to_face();
@@ -1538,7 +1553,7 @@ mod tests {
         assert!(rung.show(Page::Bluetooth, 9_000));
         rung.tick(9_000, Some(COMPARE), None);
         assert!(rung.comparing());
-        assert_eq!(rung.pressed(select, 9_000 + READ_MS - 1, 9_000 + READ_MS - 1, Some(COMPARE), None).action, None);
+        assert_eq!(rung.pressed(select, 9_000 + READ_MS - 1, 9_000 + READ_MS - 1, Some(COMPARE), None, false).action, None);
     }
 
     /// The light is held from the pass that draws a comparison's digits until one sees them
@@ -1550,18 +1565,18 @@ mod tests {
         nav.tick(1_000, Some(COMPARE), None);
         assert!(!nav.comparing(), "its page is not up");
         nav.show(Page::Bluetooth, 1_000);
-        nav.pressed(select, 1_000, 1_000, Some(COMPARE), None);
+        nav.pressed(select, 1_000, 1_000, Some(COMPARE), None, false);
         assert!(!nav.comparing(), "not drawn yet");
         nav.tick(1_000, Some(COMPARE), None);
         assert!(nav.comparing());
-        nav.pressed(Press { button: LogicalButton::Select, long: true }, 2_000, 2_000, Some(COMPARE), None);
-        nav.pressed(select, 3_000, 3_000, Some(COMPARE), None);
+        nav.pressed(Press { button: LogicalButton::Select, long: true }, 2_000, 2_000, Some(COMPARE), None, false);
+        nav.pressed(select, 3_000, 3_000, Some(COMPARE), None, false);
         nav.tick(4_000, Some(Ask::Compare(SixDigits::from_low_digits(2))), None);
         assert!(nav.comparing());
         for after in [None, Some(PASSKEY)] {
             let (mut ticked, mut pressed) = (nav, nav);
             ticked.tick(5_000, after, None);
-            pressed.pressed(short(LogicalButton::Up), 5_000, 5_000, after, None);
+            pressed.pressed(short(LogicalButton::Up), 5_000, 5_000, after, None, false);
             assert!(!ticked.comparing() && !pressed.comparing(), "{after:?}");
         }
         let mut passkey = Nav::with(&Page::ALL);
@@ -1583,7 +1598,7 @@ mod tests {
                         nav.show(page, 0);
                         nav.tick(1_000, first, None);
                         if pressed {
-                            nav.pressed(short(LogicalButton::Select), 1_500, 1_500, first, None);
+                            nav.pressed(short(LogicalButton::Select), 1_500, 1_500, first, None, false);
                         }
                         nav.tick(2_000, second, None);
                         for now in [2_000 + dt, 2_000 + dt + SETTLE_MS] {
@@ -1601,7 +1616,7 @@ mod tests {
 
     #[test]
     fn select_during_passkey_entry_leaves_the_radio_alone() {
-        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY), Kind::Cardio), None);
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY), Kind::Cardio, false), None);
     }
 
     #[test]

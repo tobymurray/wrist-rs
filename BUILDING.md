@@ -177,6 +177,11 @@ workouts. A row takes more room a second in the same log as the other workouts, 
 `tools/wrist-fit.py` names its file `...-rowing-ID.fit`; `--dump-out FILE` also saves the raw
 log.
 
+`gps band [L1+L5|L1]` shows or sets the band the GPS receiver tracks, as a long Select on the
+system page changes it: L1 and L5 by default, or L1 alone for less battery. The choice is saved
+with the settings and taken at the receiver's next power-on, which the `[gps] on:` line names, and
+a workout's receiver line names each band it tracked.
+
 Two commands test the watch without touching it. `press <up|down|back|select> [long]` hands
 the button task a debounced press, as a released button does. It cannot stand in for a hold,
 so holds still need a hand, and `power` counts these presses apart from real ones.

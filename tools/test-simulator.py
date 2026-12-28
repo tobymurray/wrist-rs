@@ -24,7 +24,7 @@ MIDNIGHT = 1792713600    # 2026-10-23, local
 STEPS = 2000
 
 # The example's arguments, and the page and controls that show the same.
-QUIET = {'phone': 'radio off', 'strap': 'none chosen'}
+QUIET = {'phone': 'radio off', 'strap': 'none chosen', 'gps': 'not fitted'}
 EXAMPLES = [
     (['09:11', '2026-10-23', '100'], 'face', QUIET | {'charge': 100}),
     (['23:59', '2026-10-23', '7'], 'face', QUIET | {'charge': 7}),
@@ -39,7 +39,8 @@ EXAMPLES = [
     (['bluetooth', 'pairing', 'compare:042517', '2'], 'bluetooth', {'phone': 'pairing, comparing', 'bonded': 2}),
     (['bluetooth', 'connected', 'compare:042517', '2'], 'bluetooth', {'phone': 'pairing, comparing', 'bonded': 2}),
     (['bluetooth', 'secure', '-', 'old-key'], 'bluetooth', {'phone': 'connected', 'key': 'phone kept an old key'}),
-    (['system', 'mirrored'], 'system', {'wear': 'right wrist'}),
+    (['system', 'mirrored'], 'system', {'wear': 'right wrist', 'gps': 'not fitted'}),
+    (['system', 'left', 'L1+L5'], 'system', {'gps': 'finds a fix'}),
     (['sports', 'cardio'], 'sports', {}),
 ]
 

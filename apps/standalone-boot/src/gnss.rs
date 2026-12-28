@@ -2,9 +2,9 @@
 //! powered while a GPS workout wants it and read as NMEA over USART2.
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{select3, Either3};
 use embassy_stm32::gpio::Output;
 use embassy_stm32::usart::{self, Uart as DmaUart, UartRx, UartTx};
 use embassy_stm32::{bind_interrupts, peripherals, Peri};
@@ -14,9 +14,9 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_logic::debrief::Receiver;
-use wrist_logic::gnss::{Heard, State};
+use wrist_logic::gnss::{Band, Gps, Heard, State};
 use wrist_logic::time::backup::Reference;
-use wrist_nmea::{Aiding, Command, Degrees, Due, Fix, Kind, Lines, Sentence, Taker, Told, Want};
+use wrist_nmea::{Command, Degrees, Due, Fix, Kind, Lines, Next, Note, Sentence, Startup, Taker, Told, Want};
 
 use crate::uart::Uart;
 
@@ -49,6 +49,8 @@ static SENTENCES_OK: AtomicU32 = AtomicU32::new(0);
 static SENTENCES_BAD: AtomicU32 = AtomicU32::new(0);
 static BYTES: AtomicU32 = AtomicU32::new(0);
 static POWERED: AtomicBool = AtomicBool::new(false);
+/// The band tracked since the last power-on ([`Band::tracked`]).
+static POWERED_BAND: AtomicU8 = AtomicU8::new(Band::Dual.to_u8());
 static POWERED_AT_MS: Mutex<CriticalSectionRawMutex, Cell<u64>> = Mutex::new(Cell::new(0));
 static LAST_HEARD_MS: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
 
@@ -62,11 +64,56 @@ pub fn wake() {
     CONTROL_CHANGED.signal(());
 }
 
-/// The status line: power, counts, and the last fix.
-pub fn write_status(uart: Uart) {
+/// The band the receiver tracks, `None` while it is off.
+pub fn band() -> Option<Band> {
+    POWERED.load(Ordering::Relaxed).then(|| Band::from_u8(POWERED_BAND.load(Ordering::Relaxed)))
+}
+
+/// The band chosen and the one tracked, on a watch with the receiver.
+pub fn gps() -> Option<Gps> {
+    available().then(|| Gps { chosen: crate::settings::band(), tracking: band() })
+}
+
+/// `gps [band [L1+L5|L1]]`: the status line, or the band chosen for the next power-on.
+pub fn command(args: &[u8], uart: Uart) {
+    let mut words = core::str::from_utf8(args).unwrap_or("").split_whitespace();
+    match (words.next(), words.next().map(Band::parse), words.next(), available()) {
+        (None, _, _, _) => write_status(uart),
+        (Some("band"), _, _, false) => uart.write_line("[gps] band: no receiver in its slot"),
+        (Some("band"), None, _, true) => write_band(uart),
+        (Some("band"), Some(Some(band)), None, true) => {
+            crate::settings::choose_band(band);
+            write_band(uart);
+        }
+        _ => uart.write_line("[gps] usage: gps [band [L1+L5|L1]]"),
+    }
+}
+
+fn write_band(uart: Uart) {
+    let Some(gps) = gps() else { return };
+    uart.write_str("[gps] band ");
+    uart.write_str(gps.chosen.name());
+    match gps.tracking {
+        Some(on) if gps.later() => {
+            uart.write_str(" from the next power-on; the receiver tracks ");
+            uart.write_str(on.name());
+            uart.write_line(" until then");
+        }
+        _ => uart.write_line(""),
+    }
+}
+
+/// The status line: power and band, counts, and the last fix.
+fn write_status(uart: Uart) {
     let fix = FIX.lock(|c| c.get());
     uart.write_str("[gps] ");
-    uart.write_str(if POWERED.load(Ordering::Relaxed) { "on" } else { "off" });
+    match band() {
+        Some(band) => {
+            uart.write_str("on, band ");
+            uart.write_str(band.name());
+        }
+        None => uart.write_str("off"),
+    }
     uart.write_str(", bytes ");
     uart.write_u32(BYTES.load(Ordering::Relaxed));
     uart.write_str(", sentences ok ");
@@ -116,6 +163,7 @@ pub fn take(taker: &mut Taker) -> Option<Receiver> {
         let fix = FIX.lock(|c| c.get());
         Receiver {
             on_since_ms: POWERED_AT_MS.lock(|c| c.get()),
+            band: Band::from_u8(POWERED_BAND.load(Ordering::Relaxed)),
             taken: taker.take(&fix, now),
             sats: fix.sats,
             hdop_x10: fix.hdop_x10,
@@ -155,12 +203,18 @@ pub async fn run(mut pins: Pins) -> ! {
             count.store(0, Ordering::Relaxed);
         }
         LAST_HEARD_MS.lock(|at| at.set(None));
-        POWERED_AT_MS.lock(|at| at.set(Instant::now().as_millis()));
+        let band = crate::settings::band();
+        let now = Instant::now().as_millis();
+        let startup = Startup::new(band.setup(), now);
+        POWERED_BAND.store(Band::tracked(&startup).to_u8(), Ordering::Relaxed);
+        POWERED_AT_MS.lock(|at| at.set(now));
         POWERED.store(true, Ordering::Relaxed);
         uart.write_str("[gps] on: GNSS_EN high; USART2 DMA-until-idle RX at ");
         uart.write_u32(DEFAULT_BAUD);
-        uart.write_line("");
-        serve(&mut tx, &mut rx).await;
+        uart.write_str("; band ");
+        uart.write_str(band.name());
+        uart.write_line(" chosen");
+        serve(&mut tx, &mut rx, band, startup).await;
         pins.en.set_low();
         pins.wake.set_low();
         POWERED.store(false, Ordering::Relaxed);
@@ -171,24 +225,42 @@ pub async fn run(mut pins: Pins) -> ! {
     }
 }
 
-/// Read and decode until the workout ends, answering the receiver's requests for aiding.
-async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>) {
+/// Read and decode until the workout ends, doing what `startup`, for `band`, has due.
+async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Band, mut startup: Startup) {
     let uart = Uart::best_effort();
     let mut lines = Lines::default();
     let mut chunk = [0u8; 1024];
-    let mut aiding = Aiding::default();
     let mut kept = crate::rtc::reference();
     while crate::workout::recording_route() {
-        match select(CONTROL_CHANGED.wait(), rx.read_until_idle(&mut chunk)).await {
-            Either::First(()) => {}
-            Either::Second(Err(_)) => Timer::after_millis(50).await,
-            Either::Second(Ok(n)) => {
+        // One read lives across the setup's waits, so that a wait running out loses no bytes.
+        let read = {
+            let mut read = core::pin::pin!(rx.read_until_idle(&mut chunk));
+            loop {
+                let given_up_at = startup.until_ms();
+                let timeout = async {
+                    match given_up_at {
+                        Some(at) => Timer::at(Instant::from_millis(at)).await,
+                        None => core::future::pending().await,
+                    }
+                };
+                match select3(CONTROL_CHANGED.wait(), read.as_mut(), timeout).await {
+                    Either3::First(()) if !crate::workout::recording_route() => break None,
+                    Either3::First(()) => {}
+                    Either3::Second(result) => break Some(result),
+                    Either3::Third(()) => send_due(uart, tx, band, &mut startup, kept),
+                }
+            }
+        };
+        match read {
+            None => break,
+            Some(Err(_)) => Timer::after_millis(50).await,
+            Some(Ok(n)) => {
                 let now = Instant::now().as_millis();
                 let before = core::mem::discriminant(&state(now));
                 BYTES.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::Relaxed);
                 for &byte in chunk.get(..n).unwrap_or_default() {
                     if let Some(sentence) = lines.push(byte).and_then(consume) {
-                        take_in(uart, &sentence, &mut aiding, &mut kept);
+                        take_in(uart, &sentence, band, &mut startup, &mut kept);
                     }
                 }
                 // The display wakes itself for the changes time makes, not for those a sentence makes.
@@ -197,28 +269,79 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>) {
                 }
             }
         }
-        while let Some(due) = aiding.due() {
-            match due {
-                Due::Trim => trim(tx),
-                Due::Aid(want) => aid(uart, tx, want, kept),
+        send_due(uart, tx, band, &mut startup, kept);
+    }
+}
+
+/// Writes and logs what `startup` has due now.
+fn send_due(uart: Uart, tx: &mut UartTx<'_, Async>, band: Band, startup: &mut Startup, kept: Option<Reference>) {
+    while let Some(next) = startup.next(Instant::now().as_millis()) {
+        match next {
+            Next::GaveUp { command, sent } => {
+                setup_line(uart, band);
+                if sent {
+                    uart.write_str("PAIR");
+                    uart.write_u32(u32::from(command));
+                    uart.write_line(" not answered in time; going on");
+                } else {
+                    uart.write_line("no power-on answer in time; going on");
+                }
             }
+            Next::Send(command) => {
+                let _ = tx.blocking_write(command.bytes());
+                setup_line(uart, band);
+                uart.write_str("sent ");
+                uart.write_bytes(command.bytes().strip_suffix(b"\r\n").unwrap_or_default());
+                uart.write_line("");
+            }
+            Next::SetupDone => {
+                uart.write_str("[gps] ");
+                uart.write_str(band.name());
+                uart.write_str(" setup done; tracking ");
+                uart.write_line(Band::tracked(startup).name());
+            }
+            Next::Due(Due::Trim) => trim(tx),
+            Next::Due(Due::Aid(want)) => aid(uart, tx, want, kept),
         }
     }
+}
+
+/// `[gps] <band> setup: `, for the rest of the line to follow.
+fn setup_line(uart: Uart, band: Band) {
+    uart.write_str("[gps] ");
+    uart.write_str(band.name());
+    uart.write_str(" setup: ");
 }
 
 /// Notes the receiver's requests and answers, and keeps a fix's position in the backup domain
 /// when it moves to another hundredth of a degree.
 #[inline(never)]
-fn take_in(uart: Uart, sentence: &Sentence, aiding: &mut Aiding, kept: &mut Option<Reference>) {
-    match aiding.note(sentence) {
-        Some(Told::Answer { command, result }) => {
+fn take_in(uart: Uart, sentence: &Sentence, band: Band, startup: &mut Startup, kept: &mut Option<Reference>) {
+    match startup.note(sentence) {
+        Some(Note::Answered { command, result, sent }) => {
+            let now = Band::tracked(startup).to_u8();
+            if POWERED_BAND.swap(now, Ordering::Relaxed) != now {
+                crate::wake_display();
+            }
+            setup_line(uart, band);
+            if sent {
+                uart.write_str("PAIR");
+                uart.write_u32(u32::from(command));
+                uart.write_str(" answered ");
+            } else {
+                uart.write_str("the receiver's power-on answered ");
+            }
+            uart.write_u32(u32::from(result));
+            uart.write_line("");
+        }
+        Some(Note::Told(Told::Answer { command, result })) => {
             uart.write_str("[gps] PAIR");
             uart.write_u32(u32::from(command));
             uart.write_str(" answered ");
             uart.write_u32(u32::from(result));
             uart.write_line("");
         }
-        Some(Told::Trimmed) => uart.write_line("[gps] sentences not read: off"),
+        Some(Note::Told(Told::Trimmed)) => uart.write_line("[gps] sentences not read: off"),
         None => {}
     }
     if let Some((lat, lon)) = match sentence {

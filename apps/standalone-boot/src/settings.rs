@@ -6,6 +6,7 @@ use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
+use wrist_logic::gnss::Band;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::wear::WearOrientation;
 use wrist_settings::{Error, Preferences, Store};
@@ -39,6 +40,7 @@ pub fn mount(uart: Uart) {
     uart.write_line("");
     crate::rtc::note_radio(store.value().radio);
     apply(store.value().wear);
+    BAND.store(store.value().band.to_u8(), Ordering::Relaxed);
     STORE.lock(|s| s.replace(Maybe::Full(store)));
 }
 
@@ -96,7 +98,10 @@ pub fn failure(uart: Uart, what: &str, e: Error<crate::bank2::Fault>) {
 
 /// How the watch is worn now, set only through [`wear`] and at mount.
 static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
-static WEAR_CHANGED: Signal<ThreadModeRawMutex, ()> = Signal::new();
+/// The receiver's band for its next power-on, set only through [`choose_band`] and at mount.
+static BAND: AtomicU8 = AtomicU8::new(Band::Dual.to_u8());
+/// The wear or the band changed.
+static CHANGED: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
 #[must_use]
 pub fn worn() -> WearOrientation {
@@ -112,14 +117,33 @@ fn apply(w: WearOrientation) {
 /// last change is the one kept.
 pub fn wear(w: WearOrientation) {
     apply(w);
-    WEAR_CHANGED.signal(());
+    CHANGED.signal(());
+}
+
+#[must_use]
+pub fn band() -> Band {
+    Band::from_u8(BAND.load(Ordering::Relaxed))
+}
+
+/// Takes `b` at the receiver's next power-on, saved as the wear is.
+pub fn choose_band(b: Band) {
+    BAND.store(b.to_u8(), Ordering::Relaxed);
+    crate::wake_display();
+    CHANGED.signal(());
 }
 
 #[embassy_executor::task]
 pub async fn saves() -> ! {
     let uart = Uart::best_effort();
     loop {
-        WEAR_CHANGED.wait().await;
-        change(|p| p.wear = worn(), uart).await;
+        CHANGED.wait().await;
+        change(
+            |p| {
+                p.wear = worn();
+                p.band = band();
+            },
+            uart,
+        )
+        .await;
     }
 }

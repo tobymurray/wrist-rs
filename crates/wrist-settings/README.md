@@ -20,7 +20,8 @@ Integers are little endian.
 | 17 | 1 | Strap absent/public/random: 0/1/2 |
 | 18 | 6 | Strap address, least significant byte first, zero when absent |
 | 24 | 1 | Wear, `WearOrientation::to_u8`: 0 left wrist, 1 mirrored, 2 inverted |
-| 25 | 7 | Zero |
+| 25 | 1 | GPS band, `Band::to_u8`: 0 L1 and L5, 1 L1 alone |
+| 26 | 6 | Zero |
 | 32 | 8 | `SETDONE!` |
 | 40 | 4 | CRC-32/ISO-HDLC over bytes 0–31 (`wrist_flash::plan::crc32`) |
 | 44 | 4 | Complement of the CRC |
@@ -29,7 +30,7 @@ The last quad-word is programmed last, then the whole record is read back. A rec
 only when its envelope, CRC and every field are canonical. Another version is not a record:
 change `VERSION` with the format, and a watch with the old one starts from what the
 caller gives. A field
-that reads as its default when zero, as the wear does, extends the format without a new
+that reads as its default when zero, as the wear and the band do, extends the format without a new
 version: older records read the same, and older firmware refuses a record that sets it.
 
 ## Recovery and writes

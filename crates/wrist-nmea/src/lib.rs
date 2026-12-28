@@ -512,6 +512,12 @@ impl Lines {
 pub mod pair {
     /// Powers the receiver's GNSS on; its acknowledgement says the receiver takes aiding.
     pub const POWER_ON: u16 = 2;
+    pub const POWER_OFF: u16 = 3;
+    pub const HOT_START: u16 = 4;
+    /// 1 for L1 and L5, 0 for L1 alone.
+    pub const DUAL_BAND: u16 = 104;
+    /// 1 keeps the receiver out of its own sleep.
+    pub const SLEEP_LOCK: u16 = 382;
     pub const RATE: u16 = 62;
     pub const TIME: u16 = 590;
     pub const LOCATION: u16 = 600;
@@ -610,6 +616,150 @@ impl Aiding {
                 Some(Due::Aid(Want::ALL[i]))
             }
         }
+    }
+}
+
+/// A command of a [`Startup`]'s setup, and how long its acknowledgement is waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub command: u16,
+    pub value: Option<u8>,
+    pub wait_ms: u64,
+}
+
+/// How long the receiver's own acknowledgement of its power-on is waited for, as stock's
+/// `AirohaBase::powerOn` does.
+pub const POWER_ON_WAIT_MS: u64 = 1000;
+
+/// Stock's single-band setup (`GpsAiroha::enable`), with the waits of `AirohaAG3335M.cpp`, then the
+/// sleep lock released after power-on as stock's dual-band setup does.
+pub const L1_ONLY: [Step; 6] = [
+    Step { command: pair::SLEEP_LOCK, value: Some(1), wait_ms: 500 },
+    Step { command: pair::POWER_OFF, value: None, wait_ms: 1000 },
+    Step { command: pair::DUAL_BAND, value: Some(0), wait_ms: 500 },
+    Step { command: pair::POWER_ON, value: None, wait_ms: 1000 },
+    Step { command: pair::SLEEP_LOCK, value: Some(0), wait_ms: 500 },
+    Step { command: pair::HOT_START, value: None, wait_ms: 5000 },
+];
+
+/// What [`Startup::note`] finds worth telling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The acknowledgement the setup waited for, or the band command's however late; `sent` false
+    /// for the receiver's own at power-on.
+    Answered { command: u16, result: u8, sent: bool },
+    /// What the aiding found worth telling.
+    Told(Told),
+}
+
+/// What [`Startup::next`] has the watch do or tell now.
+#[derive(Clone, Copy, Debug)]
+pub enum Next {
+    /// The setup's wait ran out with no acknowledgement.
+    GaveUp { command: u16, sent: bool },
+    /// The setup's next command to send.
+    Send(Command),
+    /// Every command of a setup sent and answered or given up on.
+    SetupDone,
+    /// The trim or aiding to send.
+    Due(Due),
+}
+
+/// The acknowledgement a setup waits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wait {
+    command: u16,
+    sent: bool,
+    until_ms: u64,
+}
+
+/// What the receiver is sent once it says it is on: a setup's commands one at a time, each after
+/// the last one's acknowledgement or its wait running out, then the trim and the aiding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Startup {
+    steps: &'static [Step],
+    next: usize,
+    waiting: Option<Wait>,
+    told_done: bool,
+    dual_band: bool,
+    /// The band command sent and not yet answered, whose answer counts however late it comes.
+    band_sent: Option<u8>,
+    aiding: Aiding,
+}
+
+impl Startup {
+    /// Powered on at `now_ms` to send `steps`: the receiver's acknowledgement first, unless there
+    /// is nothing to send.
+    #[must_use]
+    pub const fn new(steps: &'static [Step], now_ms: u64) -> Self {
+        let waiting = if steps.is_empty() {
+            None
+        } else {
+            Some(Wait { command: pair::POWER_ON, sent: false, until_ms: now_ms.saturating_add(POWER_ON_WAIT_MS) })
+        };
+        let aiding = Aiding { stage: Stage::Off, pending: [false; Want::ALL.len()] };
+        Self { steps, next: 0, waiting, told_done: steps.is_empty(), dual_band: true, band_sent: None, aiding }
+    }
+
+    /// `sentence` taken in: an acknowledgement the setup waits on is the setup's, and anything
+    /// else is the aiding's to tell.
+    pub fn note(&mut self, sentence: &Sentence) -> Option<Note> {
+        let told = self.aiding.note(sentence);
+        if let Sentence::Ack { command, result } = *sentence {
+            let band = if command == pair::DUAL_BAND && result != PROCESSING { self.band_sent.take() } else { None };
+            if let Some(value) = band.filter(|_| result == 0) {
+                self.dual_band = value != 0;
+            }
+            if let Some(wait) = self.waiting.filter(|w| w.command == command && result != PROCESSING) {
+                self.waiting = None;
+                return Some(Note::Answered { command, result, sent: wait.sent });
+            }
+            if band.is_some() {
+                return Some(Note::Answered { command, result, sent: true });
+            }
+        }
+        told.map(Note::Told)
+    }
+
+    /// The next thing to do or tell at `now_ms`, once each: nothing while the setup waits, the
+    /// trim and aiding only once it is done.
+    pub fn next(&mut self, now_ms: u64) -> Option<Next> {
+        if let Some(wait) = self.waiting {
+            if now_ms < wait.until_ms {
+                return None;
+            }
+            self.waiting = None;
+            return Some(Next::GaveUp { command: wait.command, sent: wait.sent });
+        }
+        if let Some(step) = self.steps.get(self.next) {
+            self.next += 1;
+            if step.command == pair::DUAL_BAND {
+                self.band_sent = step.value;
+            }
+            self.waiting = Some(Wait { command: step.command, sent: true, until_ms: now_ms.saturating_add(step.wait_ms) });
+            return Some(Next::Send(match step.value {
+                Some(v) => Command::new(step.command, format_args!(",{v}")),
+                None => Command::new(step.command, format_args!("")),
+            }));
+        }
+        if !self.told_done {
+            self.told_done = true;
+            return Some(Next::SetupDone);
+        }
+        self.aiding.due().map(Next::Due)
+    }
+
+    /// When the setup's wait runs out.
+    #[must_use]
+    pub fn until_ms(&self) -> Option<u64> {
+        self.waiting.map(|w| w.until_ms)
+    }
+
+    /// Whether the receiver tracks L1 and L5, as it does until a setup's `PAIR104,0` is
+    /// acknowledged 0.
+    #[must_use]
+    pub const fn dual_band(&self) -> bool {
+        self.dual_band
     }
 }
 

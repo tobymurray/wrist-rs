@@ -9,7 +9,7 @@ use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
     compose, compose_about, compose_alarm_editor, compose_alarms, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
-    ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, Workout,
+    ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, System, Workout,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -27,7 +27,7 @@ use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH}
 use wrist_display::panel::Rotation;
 use wrist_logic::pages::Kind as Sport;
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
-use wrist_logic::gnss::State as Gnss;
+use wrist_logic::gnss::{Band, Gps, State as Gnss};
 use wrist_logic::workout::Refusal;
 
 const W: usize = WIDTH as usize;
@@ -195,9 +195,7 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     for (name, a) in abouts {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
     }
-    for wear in WearOrientation::ALL {
-        all.push((format!("system-{}", wear.name()), compose_system(wear, &EN_GB, faces)));
-    }
+    all.extend(system_pages(faces));
     for sport in Sport::ALL {
         all.push((format!("sports-{}", sport.word()), compose_sports(sport, &EN_GB, faces)));
     }
@@ -275,6 +273,23 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
 
 /// The longest recording the pages are drawn for.
 const LONGEST_S: u32 = 99 * 3600 + 59 * 60 + 59;
+
+/// The system page for every wear, without the receiver and with each band, chosen or to come.
+fn system_pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
+    let gps = Band::ALL.into_iter().flat_map(|chosen| [None, Some(chosen.other())].map(|tracking| Some(Gps { chosen, tracking })));
+    let gps = [None].into_iter().chain(gps);
+    let mut all = Vec::new();
+    for wear in WearOrientation::ALL {
+        for gps in gps.clone() {
+            let name = match gps {
+                None => format!("system-{}", wear.name()),
+                Some(g) => format!("system-{}-{}{}", wear.name(), g.chosen.name(), if g.later() { "-next" } else { "" }),
+            };
+            all.push((name, compose_system(&System { wear, gps }, &EN_GB, faces)));
+        }
+    }
+    all
+}
 
 /// Each receiver state at its narrowest and widest, its times widest under an hour and at the
 /// longest recording.
@@ -545,10 +560,24 @@ fn the_pages_read_right() {
             (WearOrientation::RightWristMirrored, "right wrist", "top-left"),
             (WearOrientation::Inverted180, "upside down", "top-right"),
         ] {
-            let (glass, short) = compose_system(wear, &EN_GB, faces);
+            let (glass, short) = compose_system(&System { wear, gps: None }, &EN_GB, faces);
             let hint = texts(&glass)[2..].join(" ");
             assert_eq!((&texts(&glass)[..2], hint.as_str()), (&["SYSTEM", words][..], format!("press {corner} to change").as_str()), "{wear:?}");
             assert_eq!(short, 0, "{wear:?}");
+            for (band, tracking, said, tint) in [
+                (Band::Dual, None, "GPS L1+L5, hold Select for L1", Tint::Ink),
+                (Band::L1, Some(Band::L1), "GPS L1, hold Select for L1+L5", Tint::Ink),
+                (Band::Dual, Some(Band::L1), "GPS L1+L5 from next start", Tint::Amber),
+                (Band::L1, Some(Band::Dual), "GPS L1 from next start", Tint::Amber),
+            ] {
+                let (glass, short) = compose_system(&System { wear, gps: Some(Gps { chosen: band, tracking }) }, &EN_GB, faces);
+                let lines = texts(&glass);
+                let gps = lines.iter().position(|l| l.starts_with("GPS")).unwrap();
+                assert_eq!(lines[2..gps].join(" "), format!("press {corner} to change"), "{wear:?} {band:?}");
+                assert_eq!(lines[gps..].join(" "), said, "{wear:?} {band:?}");
+                assert!(glass.lines().skip(gps).all(|l| l.glyphs().all(|g| g.tint == tint)), "{wear:?} {band:?}");
+                assert_eq!(short, 0, "{wear:?} {band:?}");
+            }
         }
         for (sport, rows) in [
             (Sport::Cardio, ["INDOOR ROWING", "> WORKOUT", "SQUASH"]),

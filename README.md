@@ -74,6 +74,9 @@ Installing replaces the watch's kernel, at your own risk.
   Select to start. A hollow pin means searching and a solid pin means the watch has a fix.
   GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.
   From the console, use `workout start gps` to opt in and `gps` to check the receiver.
+  The receiver tracks L1 and L5 unless a long Select on the system page, or the console's
+  `gps band L1`, chooses L1 alone, which uses less battery. The choice is saved and taken at the
+  receiver's next start.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away.
 

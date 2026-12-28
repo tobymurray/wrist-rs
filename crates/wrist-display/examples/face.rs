@@ -6,6 +6,7 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording gps:fix:8 face.raw
 //!     cargo run -p wrist-display --example face -- battery 100 usb battery.raw
 //!     cargo run -p wrist-display --example face -- system mirrored system.raw
+//!     cargo run -p wrist-display --example face -- system left L1 next system.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
@@ -32,7 +33,7 @@
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
-    Recording, Restart, Status, Workout, EN_GB, FACES,
+    Recording, Restart, Status, System, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::symbols::{Mark, Shape, Symbol};
@@ -41,7 +42,7 @@ use wrist_display::l10n::Msg;
 use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
-use wrist_logic::gnss::State as Gnss;
+use wrist_logic::gnss::{Band, Gps, State as Gnss};
 use wrist_logic::pages::Kind;
 use wrist_logic::power::ChargeNow;
 use wrist_logic::wear::WearOrientation;
@@ -203,8 +204,14 @@ fn main() {
             let sport = Kind::from_word(sport.as_bytes()).expect("cardio, squash or volleyball");
             compose_sports(sport, &EN_GB, FACES)
         }
-        [page, wear, _] if page == "system" => {
-            compose_system(WearOrientation::parse(wear).expect("left, mirrored or inverted"), &EN_GB, FACES)
+        [page, wear, band @ .., _] if page == "system" && band.len() <= 2 => {
+            let wear = WearOrientation::parse(wear).expect("left, mirrored or inverted");
+            let later = band.get(1).is_some_and(|n| n == "next");
+            let gps = band.first().map(|b| {
+                let chosen = Band::parse(b).expect("L1+L5 or L1");
+                Gps { chosen, tracking: later.then(|| chosen.other()) }
+            });
+            compose_system(&System { wear, gps }, &EN_GB, FACES)
         }
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
         [page, link, prompt, bonded, _] if page == "bluetooth" => bluetooth(link, prompt, bonded),
