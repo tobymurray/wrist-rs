@@ -19,8 +19,8 @@ use fit_encoder::VecSink;
 use tasks::{drop_after, run, slow, Slow, Task, Watch};
 use wrist_archive::fake::{Fault, Tear};
 use wrist_archive::{
-    keep, next, room, Archive, Capture, End, Error, File, Listed, Lock, NotKept, Reader, Record,
-    Sector, Shared, Then, Unit, Volume, What,
+    check, keep, next, room, Archive, Capture, End, Error, File, Listed, Lock, NotKept, Reader,
+    Record, Sector, Shared, Then, Unit, Volume, What,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::fake::FakeFlash;
@@ -548,6 +548,17 @@ fn a_recorder_is_held_up_by_no_walk() {
                 loop {
                     room(&archive).await.unwrap();
                 }
+            }),
+            Box::pin(async {
+                let mut last = 0;
+                while let Some(listed) = next(&archive, last).await.unwrap() {
+                    let Listed::Record(r) = listed else { panic!("{listed:?}") };
+                    last = r.seq;
+                    if let Some(c) = check(&archive, &r, &mut { EMPTY }).await.unwrap() {
+                        assert!(c.is_whole(), "{r:?}");
+                    }
+                }
+                std::future::pending::<()>().await;
             }),
             Box::pin(async {
                 loop {

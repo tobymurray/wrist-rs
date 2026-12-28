@@ -5,8 +5,12 @@ use core::ops::{ControlFlow, DerefMut};
 
 use embassy_futures::yield_now;
 
-use crate::archive::{Archive, Error, Record, Room};
-use crate::card::Card;
+use wrist_flash::plan::crc32_continue;
+
+use crate::archive::{Archive, Error, Record, Room, What};
+use crate::card::{Card, Sector, Unit};
+use crate::sector::Raw;
+use crate::shape::UNIT_SECTORS;
 use crate::turns::Turns;
 
 /// An archive many use, who take it first come, first served, as a [`Lock`](crate::Lock) gives it.
@@ -77,4 +81,75 @@ pub async fn room<S: Shared>(archive: &S) -> Result<Room, ErrorOf<S>> {
         }
         yield_now().await;
     }
+}
+
+/// How a part of a record reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Its CRC is the one kept with it.
+    Whole,
+    Differs,
+    /// Not all of it reads, on a card that does.
+    Unread,
+}
+
+/// How a record reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub file: State,
+    /// Of a workout's quad-words.
+    pub raw: Option<State>,
+}
+
+impl Checked {
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.file == State::Whole && self.raw.is_none_or(|raw| raw == State::Whole)
+    }
+}
+
+/// Reads all of `record` through `unit` and compares its CRCs, or `None` for one let go meanwhile.
+///
+/// # Errors
+///
+/// The card's, if it no longer answers.
+pub async fn check<S: Shared>(
+    archive: &S,
+    record: &Record,
+    unit: &mut Unit,
+) -> Result<Option<Checked>, ErrorOf<S>> {
+    let raw = match record.what {
+        What::Workout { raw, .. } => Some(raw),
+        What::Capture { .. } => None,
+    };
+    let mut checked = Checked { file: State::Whole, raw: raw.map(|_| State::Whole) };
+    let file = Raw { len: record.len, crc: record.crc };
+    let parts = [(Some(file), Some(&mut checked.file)), (raw, checked.raw.as_mut())];
+    for (is_raw, part) in [false, true].into_iter().zip(parts) {
+        let (Some(want), Some(state)) = part else { continue };
+        let (mut crc, mut left, mut at) = (u32::MAX, want.len, 0u32);
+        while left > 0 {
+            let mut held = archive.hold().await?;
+            match held.read(record, is_raw, at, unit).await {
+                Ok(()) => {}
+                Err(Error::NoSuchRecord) => return Ok(None),
+                Err(Error::Card(_)) if held.answers().await => {
+                    *state = State::Unread;
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+            drop(held);
+            let bytes = Sector::bytes_of(unit);
+            let n = usize::try_from(left).unwrap_or(bytes.len()).min(bytes.len());
+            crc = crc32_continue(crc, bytes.get(..n).unwrap_or_default());
+            left = left.saturating_sub(u32::try_from(n).unwrap_or(u32::MAX));
+            at = at.saturating_add(UNIT_SECTORS);
+            yield_now().await;
+        }
+        if left == 0 && !crc != want.crc {
+            *state = State::Differs;
+        }
+    }
+    Ok(Some(checked))
 }

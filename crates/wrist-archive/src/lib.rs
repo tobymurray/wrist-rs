@@ -78,7 +78,7 @@ pub use card::{Card, Sector, Unit, SECTOR};
 pub use lock::{Lock, Locked};
 pub use sector::{AreaId, Capture, Facts, Raw};
 pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};
-pub use shared::{next, room, ErrorOf, Listed, Shared};
+pub use shared::{check, next, room, Checked, ErrorOf, Listed, Shared, State};
 pub use turns::{Pin, Reader, Turn, Turns};
 pub use volume::{File, Volume, LABEL};
 pub use workout::{keep, pass, Again, NotKept, Then};
