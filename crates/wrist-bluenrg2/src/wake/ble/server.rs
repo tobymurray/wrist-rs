@@ -266,9 +266,8 @@ fn encrypted(state: &State) -> bool {
     matches!(state.phones.first(), Some(PhoneLink { security: Security::Secure, .. }))
 }
 
-/// Service Changed for each encrypted link while the table differs from the one every bond was
-/// last told of: the chip's own indication goes once, before encryption (HARDWARE.md), and a
-/// phone can miss it. Until all are told, each boot tells them again.
+/// Service Changed over each encrypted link until every bond is told of the table; the chip's own
+/// goes only before encryption, once (HARDWARE.md).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
     owed: bool,

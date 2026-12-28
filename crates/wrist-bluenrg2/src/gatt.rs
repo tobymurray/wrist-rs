@@ -114,14 +114,14 @@ fn update_ext(link: ConnHandle, kind: u8, service: u16, char: u16, value: &[u8])
 const GATT_SERVICE: u16 = 0x0001;
 const SERVICE_CHANGED: u16 = 0x0002;
 
-/// Service Changed, every handle, indicated to `link` alone if it subscribed.
+/// Service Changed for every handle, indicated to `link` alone.
 #[must_use]
 pub fn service_changed(link: ConnHandle) -> Option<Command> {
     update_ext(link, update_type::INDICATION, GATT_SERVICE, SERVICE_CHANGED, &[0x01, 0x00, 0xFF, 0xFF])
 }
 
-/// What a central keeps of `server` between connections: the UUIDs and each characteristic's
-/// properties, from which the handles follow, hashed (FNV-1a); values aside.
+/// What a central keeps of `server`, hashed (FNV-1a): the UUIDs and properties, from which the
+/// handles follow.
 #[must_use]
 pub fn fingerprint(server: &ServerTable) -> u32 {
     let mut h = 0x811C_9DC5_u32;
