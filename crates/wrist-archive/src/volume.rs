@@ -6,8 +6,10 @@ use core::fmt::Write as _;
 
 use embassy_futures::yield_now;
 use wrist_flash::plan::crc32;
+use wrist_logic::file_name::{FitName, Stamp};
 use wrist_logic::time::civil_of_seconds;
-use wrist_workout::record::{local_start, Kind};
+use wrist_workout::record::local_start;
+use wrist_workout::Nonce;
 
 use crate::archive::{Archive, Error, Record, What};
 use crate::card::{Card, Sector};
@@ -50,31 +52,50 @@ pub struct File {
     /// The unit it starts at.
     start: u32,
     len: u32,
-    /// Its start by the clock where it was, as Unix seconds.
-    local: i64,
-    /// Its sport and sub-sport, or `None` for a capture.
-    sport: Option<(u8, u8)>,
+    start_utc: u32,
+    /// A workout's, or `None` for a capture.
+    nonce: Option<Nonce>,
+    zone_quarters: Option<i8>,
+    /// A workout's sport and sub-sport.
+    sport: (u8, u8),
 }
 
 impl File {
     /// A place in a table.
-    pub const EMPTY: Self = Self { seq: 0, start: 0, len: 0, local: 0, sport: None };
+    pub const EMPTY: Self = Self {
+        seq: 0,
+        start: 0,
+        len: 0,
+        start_utc: 0,
+        nonce: None,
+        zone_quarters: None,
+        sport: (0, 0),
+    };
 
     fn of(r: &Record) -> Self {
-        let (start_utc, zone, sport) = match r.what {
+        let (start_utc, nonce, zone_quarters, sport) = match r.what {
             What::Workout { header: h, .. } => {
-                (h.start_utc, h.zone_quarters, Some((h.sport, h.sub_sport)))
+                (h.start_utc, Some(h.nonce), h.zone_quarters, (h.sport, h.sub_sport))
             }
-            What::Capture { capture: c, .. } => (c.start_utc, c.zone_quarters, None),
+            What::Capture { capture: c, .. } => (c.start_utc, None, c.zone_quarters, (0, 0)),
         };
-        let local = local_start(start_utc, zone);
-        Self { seq: r.seq, start: r.run.start, len: r.len, local, sport }
+        Self { seq: r.seq, start: r.run.start, len: r.len, start_utc, nonce, zone_quarters, sport }
+    }
+
+    /// Whether both are of one workout, and so have one name.
+    fn names_as(&self, other: &Self) -> bool {
+        self.nonce.is_some() && (self.nonce, self.start_utc) == (other.nonce, other.start_utc)
+    }
+
+    /// Its start by the clock where it was, as Unix seconds.
+    fn local(&self) -> i64 {
+        local_start(self.start_utc, self.zone_quarters)
     }
 
     /// The units from its start to its end, a capture's marks among them.
     fn units(&self) -> u32 {
         let units = units_of(self.len);
-        if self.sport.is_none() {
+        if self.nonce.is_none() {
             stream_units(units)
         } else {
             units
@@ -83,7 +104,7 @@ impl File {
 
     /// Whether `unit` of the data, among its own, holds marks and none of its bytes.
     fn passes(&self, unit: u32) -> bool {
-        self.sport.is_none() && is_marks(unit.saturating_sub(self.start))
+        self.nonce.is_none() && is_marks(unit.saturating_sub(self.start))
     }
 }
 
@@ -127,8 +148,12 @@ impl<'a> Volume<'a> {
             let record = archive.hold().await?.record(seq).await;
             match record {
                 Ok(Some(r)) if r.len > 0 => {
-                    if let Some(f) = table.get_mut(n) {
-                        *f = File::of(&r);
+                    let file = File::of(&r);
+                    // `keep` may leave a workout in two records, the older short or not confirmed: the
+                    // newest has the name.
+                    let named = table.iter().take(n).any(|f| f.names_as(&file));
+                    if let Some(f) = table.get_mut(n).filter(|_| !named) {
+                        *f = file;
                         (n, oldest) = (n.saturating_add(1), Some(seq));
                     }
                 }
@@ -398,22 +423,19 @@ impl<'a> Volume<'a> {
 
     fn entries(&self, f: &File) -> [[u8; ENTRY]; PER_FILE as usize] {
         let mut short = Text::<11>::default();
-        let kind = if f.sport.is_some() { "FIT" } else { "BIN" };
+        let kind = if f.nonce.is_some() { "FIT" } else { "BIN" };
         let _ = write!(short, "A{:07X}{kind}", f.seq & 0x0FFF_FFFF);
         let short = short.bytes;
         let check = short.iter().fold(0u8, |sum, &b| sum.rotate_right(1).wrapping_add(b));
-        let name = match f.sport {
-            Some((of, sub)) => name(f, Kind::name_of(of, sub), "fit"),
-            None => name(f, "capture", "bin"),
-        };
+        let name = name(f);
         let used = name.len.div_ceil(PIECE);
         // The last piece comes first.
         let piece =
             |n: usize| if n > 0 && n <= used { long(&name, n, n == used, check) } else { gone() };
         // A capture's first unit is marks.
-        let first = f.start.saturating_add(u32::from(f.sport.is_none()));
+        let first = f.start.saturating_add(u32::from(f.nonce.is_none()));
         let units = self.first_unit().saturating_add(first);
-        [piece(3), piece(2), piece(1), entry(short, READ_ONLY, f.local, units, f.len)]
+        [piece(3), piece(2), piece(1), entry(short, READ_ONLY, f.local(), units, f.len)]
     }
 }
 
@@ -432,15 +454,15 @@ fn sort_by_start<T>(files: &mut [T], mut start: impl FnMut(&T) -> u32) {
 
 type Name = Text<{ PIECE * NAME_ENTRIES }>;
 
-/// Its name: no word for what it is takes the room of the number and the extension.
-fn name(f: &File, what: &str, extension: &str) -> Name {
+const _: () = assert!(FitName::LONGEST <= PIECE * NAME_ENTRIES);
+
+fn name(f: &File) -> Name {
     let mut name = Name::default();
-    let c = civil_of_seconds(f.local);
-    let _ = write!(
-        name,
-        "{:04}-{:02}-{:02}-{:02}{:02}-{what:.10}-{}.{extension}",
-        c.year, c.month, c.day, c.hour, c.minute, f.seq
-    );
+    let stamp = Stamp::new(f.start_utc, f.zone_quarters);
+    let _ = match f.nonce {
+        Some(nonce) => write!(name, "{}", FitName::new(stamp, f.sport.0, f.sport.1, nonce)),
+        None => write!(name, "{stamp}-capture-{}.bin", f.seq),
+    };
     name
 }
 
@@ -559,17 +581,5 @@ mod tests {
         let mut any = [5, 3, 9, 1, 7];
         sort_by_start(&mut any, |&s| s);
         assert_eq!(any, [1, 3, 5, 7, 9]);
-    }
-
-    #[test]
-    fn a_long_sport_leaves_a_file_its_number_and_extension() {
-        let f = File { seq: 12_345_678, local: 1_798_039_865, ..File::EMPTY };
-        for (sport, named) in [
-            ("row", "2026-12-23-1531-row-12345678.fit"),
-            ("cross-country-skiing", "2026-12-23-1531-cross-coun-12345678.fit"),
-        ] {
-            let name = name(&f, sport, "fit");
-            assert_eq!(core::str::from_utf8(&name.bytes[..name.len]), Ok(named));
-        }
     }
 }

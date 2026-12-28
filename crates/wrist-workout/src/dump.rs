@@ -4,7 +4,7 @@
 //! ```text
 //! [dump] 0 1 0102...10
 //! [dump] 0 2 unreadable
-//! [dump] end 2 crc 0x1A2B3C4D recording 4 pages 58
+//! [dump] end 2 crc 0x1A2B3C4D recording 3fa9c01b pages 58
 //! ```
 
 use core::fmt::Write as _;
@@ -12,7 +12,7 @@ use core::fmt::Write as _;
 use wrist_flash::plan::crc32_continue;
 
 use crate::format::QUAD;
-use crate::{Nonce, Unreadable};
+use crate::{Nonce, Prefix, Unreadable};
 
 const PREFIX: &str = "[dump] ";
 
@@ -143,7 +143,7 @@ fn parse_rest(rest: &str) -> Option<Parsed> {
         }
         let recording = match words.next()? {
             "none" => None,
-            nonce => Some(Nonce::new(nonce.parse().ok()?)?),
+            nonce => Some(nonce.parse::<Prefix>().ok()?.whole()?),
         };
         if words.next()? != "pages" {
             return None;
@@ -211,7 +211,7 @@ mod tests {
         }
         assert_eq!(
             t.end(Nonce::new(4)).as_str(),
-            format!("[dump] end 2 crc 0x{:08X} recording 4 pages 58", t.crc(Nonce::new(4)))
+            format!("[dump] end 2 crc 0x{:08X} recording 00000004 pages 58", t.crc(Nonce::new(4)))
         );
         assert_eq!(
             t.end(None).as_str(),
@@ -278,7 +278,8 @@ mod tests {
             "[dump] end 2 crc 0000000A recording none pages 4",
             "[dump] end 2 crc 0x0000000A recording",
             "[dump] end 2 crc 0x0000000A recording x pages 4",
-            "[dump] end 2 crc 0x0000000A recording 0 pages 4",
+            "[dump] end 2 crc 0x0000000A recording 00000000 pages 4",
+            "[dump] end 2 crc 0x0000000A recording 3fa9c01 pages 4",
             "[dump] end 2 crc 0x0000000A recorded none pages 4",
             "[dump] end 2 sum 0x0000000A recording none pages 4",
             "[dump] end x crc 0x0000000A recording none pages 4",

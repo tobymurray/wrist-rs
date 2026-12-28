@@ -785,10 +785,10 @@ class GateScript(unittest.TestCase):
         self.assertIn('CRC', gate.fit_problem(whole[:-3] + b'd' + whole[-2:]))
         self.assertEqual(gate.fit_problem(bytes(20)), 'no FIT header')
 
-    LISTED = ('[archive] 7: workout 3, cardio, 2026-12-28 09:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n'
-              '[archive] 8: workout 4, squash, 2026-12-28 10:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n')
+    LISTED = ('[archive] 7: workout 5b20e7d4, cardio, 2026-12-28 09:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n'
+              '[archive] 8: workout 3fa9c01b, squash, 2026-12-28 10:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n')
 
-    KEPT = '[archive] workout 4 kept as 8 in 90 ms'
+    KEPT = '[archive] workout 3fa9c01b kept as 8 in 90 ms'
 
     def archive_gate(self, d, listed, check='[archive] checked: 2 whole, 0 not\r\n', stop=KEPT):
         """A Gate whose watch answers `archive list` with each of `listed` in turn, and `archive check`
@@ -797,7 +797,7 @@ class GateScript(unittest.TestCase):
         g.out = Path(d)
         listed, failed = iter(listed), []
         answers = {'archive claim': '[archive] claimed', 'workout stop': stop,
-                   'workout start': '[workout] 4 (cardio) started at 2026-12-28 10:30:00',
+                   'workout start': '[workout] 3fa9c01b (cardio) started at 2026-12-28 10:30:00',
                    'archive check': check, 'drive': '[drive] off'}
         g.cmd = lambda text, *a, **k: next(listed) if text == 'archive list' else answers.get(text, '')
         g.log = g.save = g.unmount = lambda *a: None
@@ -814,9 +814,9 @@ class GateScript(unittest.TestCase):
 
     def test_step_24_wants_its_own_workout_kept_and_read_back(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
-            g, failed = self.archive_gate(d, [self.LISTED], stop='[archive] workout 3 kept as 7 in 90 ms\n[archive] workout 4 not kept: Gone')
+            g, failed = self.archive_gate(d, [self.LISTED], stop='[archive] workout 5b20e7d4 kept as 7 in 90 ms\n[archive] workout 3fa9c01b not kept: Gone')
             g.step24()
-            self.assertIn('workout 4 kept as None', failed)
+            self.assertIn('workout 3fa9c01b kept as None', failed)
             g, failed = self.archive_gate(d, ['[archive] 8: does not read\r\n'])
             g.step24()
             self.assertEqual(failed, ['and listed after a restart'])
@@ -825,13 +825,23 @@ class GateScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
             folder = Path(d)/'WRIST-RS/ACTIVITY'
             folder.mkdir(parents=True)
-            (folder/'2026-12-28-1030-squash-8.fit').write_bytes(bytes(20))
+            (folder/'2026-12-28-1030-squash-3fa9c01b.fit').write_bytes(bytes(20))
             g, failed = self.archive_gate(d, [self.LISTED])
             g.drive = lambda *a, **k: Path(d)/'WRIST-RS'
             with mock.patch.object(gate, 'writable', lambda path: False):
                 g.step25()
             [wrong] = failed
             self.assertIn('no FIT header', wrong)
+
+    def test_step_25_wants_the_newest_workout_on_the_drive(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'), \
+                mock.patch.multiple(gate, writable=lambda path: False, fit_problem=lambda data: None):
+            (Path(d)/'WRIST-RS/ACTIVITY').mkdir(parents=True)
+            (Path(d)/'WRIST-RS/ACTIVITY/2026-12-28-0930-cardio-5b20e7d4.fit').write_bytes(b'')
+            g, failed = self.archive_gate(d, [self.LISTED])
+            g.drive = lambda *a, **k: Path(d)/'WRIST-RS'
+            g.step25()
+            self.assertEqual(failed, ['the drive has workout 3fa9c01b'])
 
     def test_step_25_fails_without_the_drive(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):

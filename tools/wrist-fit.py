@@ -72,7 +72,7 @@ def main():
     ap.add_argument('--out', default='.', help='the folder to save it in (default: here)')
     ap.add_argument('--keep', action='store_true', help='leave it unarchived on the watch')
     ap.add_argument('--dump-out', help='also save the complete raw workout log to this file')
-    ap.add_argument('id', type=int, help='the activity, as `workout list` numbers it')
+    ap.add_argument('id', help='the activity: the first digits of its name in `workout list`, four or more')
     args = ap.parse_args()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -91,7 +91,7 @@ def main():
             f.write(dump)
             f.flush()
             run = subprocess.run(['cargo', 'run', '-q', '--release', '-p', 'wrist-fit', '--',
-                                  f.name, str(args.id), version, str(out)],
+                                  f.name, args.id, version, str(out)],
                                  cwd=ROOT, capture_output=True, text=True)
         if run.returncode != 0:
             sys.exit(run.stderr.strip() or 'wrist-fit failed')
@@ -102,8 +102,9 @@ def main():
         print(f'saved {path}')
         if args.keep:
             return
-        link.send(f'workout mark {args.id}')
-        reply = link.read(10.0, lambda t: re.search(r'\[workout\] (\d+ marked|not marked)[^\n]*\n', t))
+        # The whole name: a workout begun since may share the digits given.
+        link.send(f"workout mark {path.stem.rsplit('-', 1)[-1]}")
+        reply = link.read(10.0, lambda t: re.search(r'\[workout\] ([0-9a-f]{8} marked|not marked)[^\n]*\n', t))
         line = next((l for l in reply.splitlines() if 'marked' in l), 'no reply')
         print(line)
         if 'marked archived' not in line:

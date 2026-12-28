@@ -2,8 +2,11 @@
 
 use core::fmt;
 use core::num::NonZeroU32;
+use core::str::FromStr;
 
 use wrist_flash::plan::crc32_continue;
+
+use crate::Summary;
 
 /// The number drawn for an activity at its start. It says nothing of order: only an activity's place
 /// in the log does.
@@ -43,7 +46,80 @@ impl Nonce {
 
 impl fmt::Display for Nonce {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        write!(f, "{:08x}", self.0)
+    }
+}
+
+/// Digits a nonce starts with, [`Prefix::SHORTEST`] of them or more: with fewer, a number from
+/// elsewhere, such as a record's, could pick an activity by chance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefix {
+    value: u32,
+    digits: usize,
+}
+
+impl Prefix {
+    pub const SHORTEST: usize = 4;
+    const WHOLE: usize = 8;
+
+    /// Whether `nonce` starts with it.
+    #[must_use]
+    pub fn starts(self, nonce: Nonce) -> bool {
+        let beyond = Self::WHOLE.saturating_sub(self.digits).saturating_mul(4);
+        u32::try_from(beyond).ok().and_then(|n| nonce.get().checked_shr(n)) == Some(self.value)
+    }
+
+    /// The nonce it is all of.
+    #[must_use]
+    pub fn whole(self) -> Option<Nonce> {
+        Nonce::new(self.value).filter(|_| self.digits == Self::WHOLE)
+    }
+}
+
+/// Text that is no [`Prefix`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAPrefix;
+
+impl fmt::Display for NotAPrefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (shortest, whole) = (Prefix::SHORTEST, Prefix::WHOLE);
+        write!(f, "a workout is named by the first {shortest} to {whole} of its hex digits")
+    }
+}
+
+impl FromStr for Prefix {
+    type Err = NotAPrefix;
+
+    fn from_str(s: &str) -> Result<Self, NotAPrefix> {
+        // `from_str_radix` takes a sign.
+        let digits = (Self::SHORTEST..=Self::WHOLE).contains(&s.len())
+            && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let value = u32::from_str_radix(s, 16).ok().filter(|_| digits).ok_or(NotAPrefix)?;
+        Ok(Self { value, digits: s.len() })
+    }
+}
+
+impl fmt::Display for Prefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:0digits$x}", self.value, digits = self.digits)
+    }
+}
+
+/// What a [`Prefix`] picks of the activities [`Pick::take`] is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    None,
+    One(Summary),
+    /// More than one starts with it, so none is picked.
+    Several,
+}
+
+impl Pick {
+    /// `s` listed, which `prefix` may pick.
+    pub fn take(&mut self, prefix: Prefix, s: &Summary) {
+        if prefix.starts(s.header.nonce) {
+            *self = if *self == Self::None { Self::One(*s) } else { Self::Several };
+        }
     }
 }
 
@@ -59,14 +135,62 @@ pub struct WorkoutId {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::string::ToString;
 
-    use super::Nonce;
+    use super::{Nonce, NotAPrefix, Prefix};
 
     #[test]
     fn neither_number_that_means_none_is_a_nonce() {
         assert_eq!((Nonce::new(0), Nonce::new(u32::MAX)), (None, None));
         for n in [1, u32::MAX - 1] {
             assert_eq!(Nonce::new(n).unwrap().get(), n);
+        }
+    }
+
+    #[test]
+    fn a_nonce_shows_eight_digits_whatever_its_size() {
+        for (n, shown) in [(4, "00000004"), (0x3FA9_C01B, "3fa9c01b"), (0x1234_5678, "12345678")] {
+            let nonce = Nonce::new(n).unwrap();
+            assert_eq!(nonce.to_string(), shown);
+            assert_eq!(shown.parse::<Prefix>().unwrap().whole(), Some(nonce));
+        }
+    }
+
+    #[test]
+    fn a_prefix_starts_what_its_digits_start() {
+        let nonce = Nonce::new(0x1234_5678).unwrap();
+        for (prefix, starts) in [
+            ("1234", true),
+            ("12345", true),
+            ("12345678", true),
+            ("5678", false),
+            ("1235", false),
+            ("12345679", false),
+            // Not the number 1234, nor one with zeros before it.
+            ("00001234", false),
+            ("0123", false),
+        ] {
+            let p: Prefix = prefix.parse().unwrap();
+            assert_eq!((p.starts(nonce), p.to_string().as_str()), (starts, prefix));
+        }
+        let old = Nonce::new(4).unwrap();
+        assert!("0000".parse::<Prefix>().unwrap().starts(old));
+        assert_eq!("3FA9".parse::<Prefix>(), "3fa9".parse::<Prefix>());
+        assert_eq!("1234567".parse::<Prefix>().unwrap().whole(), None);
+    }
+
+    #[test]
+    fn what_is_no_prefix_is_refused() {
+        for text in ["", "4", "123", "123456789", "+123", "-1234", "0x12", "12 34", "12g4", "abcé"]
+        {
+            assert_eq!(text.parse::<Prefix>(), Err(NotAPrefix), "{text}");
+        }
+        assert_eq!(
+            NotAPrefix.to_string(),
+            "a workout is named by the first 4 to 8 of its hex digits"
+        );
+        for never in ["00000000", "ffffffff"] {
+            assert_eq!(never.parse::<Prefix>().unwrap().whole(), None);
         }
     }
 

@@ -7,7 +7,7 @@ mod fat;
 
 use std::collections::BTreeMap;
 
-use common::claim;
+use common::{claim, Workout as _};
 use embassy_futures::block_on;
 use fat::{le, Reader};
 use wrist_archive::fake::{FakeCard, Fault};
@@ -64,15 +64,47 @@ fn every_file_reads_back_under_its_name() {
     let mut r = Reader { volume, archive };
     let (files, _) = r.files();
     let want: BTreeMap<String, Vec<u8>> = [
-        ("2026-12-23-1531-volleyball-1.fit", 1),
-        ("2026-12-23-1532-rowing-2.fit", 2),
-        ("2026-12-23-1533-volleyball-3.fit", 3),
-        ("2026-12-23-1534-rowing-4.fit", 4),
-        ("2026-12-23-1535-volleyball-5.fit", 5),
+        ("2026-12-23-1531-volleyball-00000001.fit", 1),
+        ("2026-12-23-1532-rowing-00000002.fit", 2),
+        ("2026-12-23-1533-volleyball-00000003.fit", 3),
+        ("2026-12-23-1534-rowing-00000004.fit", 4),
+        ("2026-12-23-1535-volleyball-00000005.fit", 5),
     ]
     .into_iter()
     .map(|(name, id)| (name.into(), file(id, lens[id as usize - 1])))
     .collect();
+    assert!(files == want, "{:?}", files.keys());
+}
+
+#[test]
+fn a_nonce_of_two_starts_is_two_files() {
+    let mut archive = archive(100, 16, &[5000]);
+    let first = block_on(archive.record(1)).unwrap().unwrap();
+    let header = Header { start_utc: first.header().start_utc + 60, ..first.header() };
+    let bytes = [file(1, 5000), vec![1; 32]].concat();
+    let new = New { header, facts: first.facts(), fit_len: 5000, raw: first.raw() };
+    common::append(&mut archive, new, &bytes).unwrap();
+    let mut table = [File::default(); 8];
+    assert_eq!(common::volume(&mut archive, &mut table).unwrap().files(), 2);
+}
+
+/// A workout kept again, as one whose first record does not read for a while is.
+#[test]
+fn a_workout_in_two_records_is_one_file_the_newer() {
+    let mut archive = archive(100, 16, &[5000, 9000]);
+    let first = block_on(archive.record(1)).unwrap().unwrap();
+    assert_eq!(append(&mut archive, 1, 6000), Ok(3));
+    let again = block_on(archive.record(3)).unwrap().unwrap();
+    assert_eq!(again.header(), first.header());
+    let mut table = [File::default(); 8];
+    let volume = common::volume(&mut archive, &mut table).unwrap();
+    let mut r = Reader { volume, archive };
+    let (files, _) = r.files();
+    let want: BTreeMap<String, Vec<u8>> = [
+        ("2026-12-23-1531-volleyball-00000001.fit".into(), file(1, 6000)),
+        ("2026-12-23-1532-rowing-00000002.fit".into(), file(2, 9000)),
+    ]
+    .into();
     assert!(files == want, "{:?}", files.keys());
 }
 
@@ -100,12 +132,13 @@ fn a_wrapped_archive_shows_the_newest_the_table_holds() {
         let mut r = Reader { volume, archive };
         let (files, _) = r.files();
         archive = r.archive;
-        let mut got: Vec<u32> =
-            files.keys().map(|n| n.rsplit(['-', '.']).nth(1).unwrap().parse().unwrap()).collect();
+        let id =
+            |name: &str| u32::from_str_radix(name.rsplit(['-', '.']).nth(1).unwrap(), 16).unwrap();
+        let mut got: Vec<u32> = files.keys().map(|n| id(n)).collect();
         got.sort_unstable();
         assert_eq!(got, held[held.len().saturating_sub(capacity)..]);
         for (name, bytes) in &files {
-            let id: u32 = name.rsplit(['-', '.']).nth(1).unwrap().parse().unwrap();
+            let id = id(name);
             assert!(*bytes == file(id, lens[id as usize - 1]), "{name}");
         }
     }

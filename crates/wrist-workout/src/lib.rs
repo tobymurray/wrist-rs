@@ -100,5 +100,5 @@ pub mod sample;
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};
 pub use log::{Durable, Error, Log, Scan, Scanned, Start, MAX_PAGES};
-pub use name::{Nonce, WorkoutId};
+pub use name::{Nonce, NotAPrefix, Pick, Prefix, WorkoutId};
 pub use read::{Ending, Event, Loc, Recovery, Summary};

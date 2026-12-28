@@ -250,15 +250,20 @@ def ota_problem(ota):
 
 
 def started(text):
-    """Step 24: the log's number for the workout just started, or None."""
-    m = re.search(r'^\[workout\] (\d+) \(.*\) started at ', text, re.M)
-    return int(m[1]) if m else None
+    """Step 24: the name of the workout just started, or None."""
+    m = re.search(r'^\[workout\] ([0-9a-f]{8}) \(.*\) started at ', text, re.M)
+    return m[1] if m else None
 
 
 def archived(text, workout):
     """Step 24: the archive's number for `workout`, or None."""
     m = re.search(rf'^\[archive\] workout {workout} kept as (\d+) in ', text, re.M)
     return int(m[1]) if m else None
+
+
+def workouts(text):
+    """Step 25: the workouts in `archive list`, oldest first, by name."""
+    return re.findall(r'^\[archive\] \d+: workout ([0-9a-f]{8}),', text, re.M)
 
 
 def records(text):
@@ -1210,14 +1215,14 @@ class Gate:
         self.check(24, seq in records(listed), 'and listed after a restart')
 
     def step25(self):
-        newest = max(records(self.cmd('archive list', 10)), default=None)
+        newest = next(reversed(workouts(self.cmd('archive list', 10))), None)
         self.cmd('drive on', 1)
         volume = self.drive(25, lambda v: v.name == 'WRIST-RS', 'WRIST-RS', ready=lambda v: (v / 'ACTIVITY').is_dir())
         if self.check(25, volume is not None, 'the drive WRIST-RS mounted'):
             files = sorted((volume / 'ACTIVITY').glob('*.fit'))
             wrong = [f'{f.name}: {why}' for f in files if (why := fit_problem(f.read_bytes()))]
             self.save('step25-drive.txt', '\n'.join([*(f.name for f in files), *wrong]) + '\n')
-            self.check(25, any(f.stem.endswith(f'-{newest}') for f in files), f'the drive has record {newest}')
+            self.check(25, any(f.stem.endswith(f'-{newest}') for f in files), f'the drive has workout {newest}')
             self.check(25, not wrong, f'every FIT file on it whole {wrong or ""}'.rstrip())
             self.check(25, not writable(volume), 'the drive is read-only')
             self.unmount(25, volume)

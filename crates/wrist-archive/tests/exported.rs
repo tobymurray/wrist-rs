@@ -160,11 +160,12 @@ fn exports_as_recorded(scripts: &[Script]) {
     exports(&scripts.iter().map(|s| (s, s)).collect::<Vec<_>>());
 }
 
-/// The file's name: its start by the clock where it was, its sport and its number.
+/// The file's name: its start by the clock where it was, its sport and its nonce, here
+/// `seq`.
 fn name(s: &Script, seq: u32) -> String {
     let local = i64::from(s.utc) + i64::from(s.zone.unwrap_or(0)) * 900;
     let date = DateTime::from_timestamp(local, 0).unwrap().format("%Y-%m-%d-%H%M");
-    format!("{date}-{}-{seq}.fit", s.plan.kind().word())
+    format!("{date}-{}-{seq:08x}.fit", s.plan.kind().word())
 }
 
 /// A second as the file has it: no heart rate for a strap's 0, and nothing for nothing.
@@ -624,15 +625,15 @@ fn a_start_is_dated_by_the_clock_where_it_was() {
     assert_eq!(
         names,
         [
-            "2026-12-31-2359-squash-1.fit",
-            "2026-12-31-2359-squash-2.fit",
-            "2027-01-01-0059-squash-3.fit",
-            "2026-12-31-2359-squash-4.fit",
-            "2026-12-31-2359-squash-5.fit",
-            "2027-01-01-0000-squash-6.fit",
-            "2027-01-01-0000-squash-7.fit",
-            "2027-01-01-1400-squash-8.fit",
-            "2026-12-31-1200-squash-9.fit",
+            "2026-12-31-2359-squash-00000001.fit",
+            "2026-12-31-2359-squash-00000002.fit",
+            "2027-01-01-0059-squash-00000003.fit",
+            "2026-12-31-2359-squash-00000004.fit",
+            "2026-12-31-2359-squash-00000005.fit",
+            "2027-01-01-0000-squash-00000006.fit",
+            "2027-01-01-0000-squash-00000007.fit",
+            "2027-01-01-1400-squash-00000008.fit",
+            "2026-12-31-1200-squash-00000009.fit",
         ]
     );
     exports_as_recorded(&scripts);
