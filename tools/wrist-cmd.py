@@ -10,14 +10,18 @@ answered while it is still asked (`wrist-cmd.py "ble yes"` from another terminal
 import argparse
 import codecs
 import sys
+import termios
 import time
 
 try:
-    import serial  # noqa: F401
+    import serial
 except ImportError:
     sys.exit("pyserial is needed: pip install pyserial")
 
 import wrist_port
+
+# What makes the watch's port go away, as it should.
+RESTARTS = ('drive on', 'drive usr', 'drive off', 'reset')
 
 
 def relay(read, write, until):
@@ -39,18 +43,24 @@ def main():
     ap.add_argument('seconds', nargs='?', type=float, default=3)
     args = ap.parse_args()
     s = wrist_port.open_console(args.port)
-    for c in args.commands.split(';'):
-        wrist_port.write_command(s, c)
-        time.sleep(0.3)
-    end = time.time() + args.seconds
 
     def write(text):
         sys.stdout.write(text)
         sys.stdout.flush()
+    restarting = False
     try:
+        for c in args.commands.split(';'):
+            wrist_port.write_command(s, c)
+            time.sleep(0.3)
+        restarting = c.strip() in RESTARTS
+        end = time.time() + args.seconds
         relay(lambda: s.read(4096), write, lambda: not args.follow and time.time() >= end)
     except KeyboardInterrupt:
         pass
+    except (serial.SerialException, termios.error):
+        if not restarting:
+            sys.exit("the watch's port went away")
+        write(f'-- the port went away, as `{c.strip()}` makes it\n')
 
 
 if __name__ == '__main__':

@@ -77,6 +77,8 @@ Installing replaces the watch's kernel, at your own risk.
   The receiver tracks L1 and L5 unless a long Select on the system page, or the console's
   `gps band L1`, chooses L1 alone, which uses less battery. The choice is saved and taken at the
   receiver's next start.
+- Keeps each finished workout on the watch's eMMC once you claim the room for it, and shows them to
+  a computer as a read-only USB drive of FIT files ([INSTALL.md](release/INSTALL.md#workouts)).
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away.
 
