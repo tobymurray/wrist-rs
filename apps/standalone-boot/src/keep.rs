@@ -118,9 +118,19 @@ async fn try_claim(word: &[u8], uart: Uart) -> Result<(), Error> {
         uart.write_line("[archive] not claimed: the drive is up (`drive off`)");
         return Ok(());
     }
-    if let Found::Archive(_) = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)? {
-        uart.write_line("[archive] not claimed: it is an archive already");
-        return Ok(());
+    match look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)? {
+        Found::Archive(_) => {
+            uart.write_line("[archive] not claimed: it is an archive already");
+            return Ok(());
+        }
+        found @ (Found::Version(_) | Found::Unread) if word != DISCARD => {
+            let mut out = uart.lines();
+            out.write_str("[archive] not claimed: its place holds ");
+            out.write_str(archive::words(&found));
+            out.write_line("; `archive claim discard` loses the workouts in it");
+            return Ok(());
+        }
+        _ => {}
     }
     if word != DISCARD {
         uart.write_line("[archive] checking that its place is blank, under a minute");
