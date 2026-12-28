@@ -116,8 +116,7 @@ def validate_raw(data, address, limit):
     require(reset & 1 and address <= reset - 1 < address + len(data), 'invalid reset/load address')
 
 
-# The longest image 0.7.0 takes over the console or the air, less than the slot: the running image
-# stages the one that replaces it.
+# The longest image 0.7.0 takes over the console or the air: the running image stages the next.
 STAGED_BY_0_7 = 832 * 1024
 
 

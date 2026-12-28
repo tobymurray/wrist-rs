@@ -228,7 +228,6 @@ class Packaging(unittest.TestCase):
         r.validate_image(l, a, l+a)
 
     def test_an_app_0_7_cannot_stage_is_not_released(self):
-        """INSTALL.md's update path from the last release."""
         self.assertLess(r.STAGED_BY_0_7, APP_SIZE)
         l, a = raw(LOADER, LOADER_SIZE), raw(APP, r.STAGED_BY_0_7 + 8192)
         with self.assertRaises(ValueError):

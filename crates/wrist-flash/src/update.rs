@@ -59,7 +59,7 @@ macro_rules! refused {
 
 refused! {
     Length = "length out of range for this target",
-    // The next two come only from images through 0.7.0.
+    // Read from older images; this one never says the next two.
     LongerThanStaging = "longer than the staging buffer",
     TransferUnderWay = "a transfer is already in progress",
     Busy = "the staging buffer is in use",

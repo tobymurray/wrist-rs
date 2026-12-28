@@ -85,16 +85,14 @@ pub fn mark_booted(flash: &'static FlashMutex) -> Result<&'static str, &'static 
 }
 
 extern "C" {
-    /// `memory.x`'s STAGING, which its RAM ends at.
+    /// `memory.x`'s STAGING.
     static mut __staging_tail: u8;
 }
 
 static STAGING_BUSY: AtomicBool = AtomicBool::new(false);
 const _: () = assert!(SRAM3.end <= crate::panel_dma::D_AT);
 
-/// The one way to the staging buffer, where a whole image arrives in RAM before flash is touched, so
-/// receiving and flashing never overlap: SRAM3, then [`__staging_tail`]. Both are outside the
-/// linker's RAM and kept through Stop only while this lives.
+/// The one way to the staging buffer, which is kept through Stop only while this lives.
 struct Claim {
     staging: Staging<'static>,
 }
@@ -469,7 +467,7 @@ async fn revert_staged(flash: &'static FlashMutex, mut claim: Claim) -> Result<(
     let staging = &mut claim.staging;
     let dfu = bank2::DFU;
     let (first, pages) = (dfu.start(), dfu.len());
-    // The slot past its first page is what an image can fill, and all of it is staged.
+    // An image can fill the slot past its first page.
     const { assert!(staging::SIZE == bank2::DFU.size() as usize - PAGE_SIZE) };
     // Flash, read while nothing writes it: the write below comes from the copy in RAM.
     crate::flash::copy_page::<Bank2>(first, staging.page(0)).map_err(refuse)?;

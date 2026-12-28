@@ -1,12 +1,10 @@
-//! Where a whole image waits in RAM before flash is touched. It fills the application's slot, more
-//! than any one SRAM block outside the linker's RAM holds, so it is in two parts that are not
-//! adjacent: the head is all of SRAM3, the tail the top of SRAM1.
+//! Where a whole image waits in RAM before flash is touched, in two parts that are not adjacent: the
+//! head is all of SRAM3, the tail the top of SRAM1.
 
 use crate::plan::PAGE_SIZE;
 use crate::sram::SRAM3;
 use crate::vectors::Target;
 
-/// Every image the slot holds can be staged.
 pub const SIZE: usize = Target::Application.size() as usize;
 pub const HEAD: usize = (SRAM3.end - SRAM3.start) as usize;
 /// `memory.x`'s STAGING holds it.
@@ -127,7 +125,6 @@ mod tests {
         (head, tail)
     }
 
-    /// SRAM2, past SRAM1's end, is the panel's.
     #[test]
     fn the_linker_keeps_the_tail_a_place_at_the_top_of_sram1() {
         let app = include_str!("../../../apps/standalone-boot/memory.x");

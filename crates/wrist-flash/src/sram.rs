@@ -5,10 +5,9 @@ use core::ops::Range;
 
 pub const SRAM1: Range<u32> = 0x2000_0000..0x200C_0000;
 pub const SRAM3: Range<u32> = 0x200D_0000..0x201A_0000;
-/// What SRAM1 and SRAM3 are powered by.
+/// What the Stop modes power down at a time.
 pub const PAGE: u32 = 64 * 1024;
 
-/// All of SRAM3's pages.
 pub const PWR_CR2_SRAM3: u32 = 0xFF << 16;
 pub const PWR_CR4_SRAM3: u32 = 0b1_1111 << 10;
 
