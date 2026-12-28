@@ -2,13 +2,13 @@
 """Walk release/GATE.md against one candidate: the console and drive work done here, checks
 read from the watch's output, and a prompt for every press, hold and unplug.
 
-    tools/gate.py CANDIDATE_DIR [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P]
+    tools/gate.py CANDIDATE_DIR [--previous wrist-rs-VERSION.zip] [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P]
 
 CANDIDATE_DIR holds wrist-rs-VERSION.zip and SHA256SUMS, as CI's artifact unpacks. Run it
 from a checkout at the candidate's commit. Every step's output goes under
 target/gate-BUILD_ID-TIME/ (or --out), with summary.md at the end. Section D runs when the
 candidate's round-trip fingerprint is not gate.json's, or with --round-trip.
-The battery stretch, section B (steps 9 to 11), runs last, after sections C, D and E.
+The battery stretch, section B (steps 9 to 11), runs last, after sections C, D, E and F.
 """
 import argparse
 import contextlib
@@ -249,6 +249,59 @@ def ota_problem(ota):
     return None
 
 
+def previous_problem(previous, build_id):
+    """Why `--previous` cannot serve step 26 of the candidate `build_id`, or None."""
+    if previous is None:
+        return 'step 26 runs: pass --previous with the previous release\'s zip'
+    try:
+        with zipfile.ZipFile(previous) as z:
+            z.getinfo('app.bin')
+            if json.loads(z.read('manifest.json'))['build_id'] == build_id:
+                return f'--previous {previous} is the candidate'
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+        return f'--previous {previous}: {e}'
+    return None
+
+
+def started(text):
+    """Step 24: the log's number for the workout just started, or None."""
+    m = re.search(r'^\[workout\] (\d+) \(.*\) started at ', text, re.M)
+    return int(m[1]) if m else None
+
+
+def archived(text, workout):
+    """Step 24: the archive's number for `workout`, or None."""
+    m = re.search(rf'^\[archive\] workout {workout} kept as (\d+) in ', text, re.M)
+    return int(m[1]) if m else None
+
+
+def records(text):
+    """The records `archive list` gives, by number, but for those that do not read."""
+    return {int(n): what for n, what in re.findall(r'^\[archive\] (\d+): (.*?)\s*$', text, re.M)
+            if what != 'does not read'}
+
+
+def checked(text):
+    """Step 26: how many records `archive check` found whole, and how many not, or None if it did not end."""
+    m = re.search(r'^\[archive\] checked: (\d+) whole, (\d+) not\s*$', text, re.M)
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def fit_problem(data):
+    """Why `data` is not a whole FIT file, or None."""
+    if len(data) < 14 or data[8:12] != b'.FIT':
+        return 'no FIT header'
+    want = data[0] + int.from_bytes(data[4:8], 'little') + 2
+    if len(data) != want:
+        return f'{len(data)} bytes, not {want}'
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0xA001 if crc & 1 else 0)
+    return 'its CRC does not hold' if crc else None
+
+
 def damaged(ota):
     """`ota` with one byte of its payload changed, which the bootloader's payload CRC refuses."""
     data = bytearray(ota)
@@ -276,20 +329,20 @@ def volumes():
             yield from (p for p in base.iterdir() if p.is_dir())
 
 
-# The watch's drives: the bootloader's, and stock's.
-WATCH_LABELS = ('UNA BOOT', 'UNA WATCH')
+# The watch's drives: the bootloader's, stock's and the archive's.
+WATCH_LABELS = ('UNA BOOT', 'UNA WATCH', 'WRIST-RS')
 
 
 def unmounted_parts(tree):
-    """From `lsblk -J --tree -o PATH,LABEL,MOUNTPOINT,TYPE,TRAN`, the labelled partitions nothing has
-    mounted, as (device, label, the watch's): the watch's when its label is one of WATCH_LABELS
-    on a USB disk."""
+    """From `lsblk -J --tree -o PATH,LABEL,MOUNTPOINT,TYPE,TRAN`, the labelled partitions, and disks
+    without any, nothing has mounted, as (device, label, the watch's): the watch's when its label is
+    one of WATCH_LABELS on a USB disk."""
     found = []
     for disk in tree.get('blockdevices', []):
         usb = disk.get('tran') == 'usb'
-        for part in disk.get('children', []):
+        for part in disk.get('children') or [disk]:
             label = part.get('label')
-            if part.get('type') == 'part' and label and not part.get('mountpoint'):
+            if part.get('type') in ('part', 'disk') and label and not part.get('mountpoint'):
                 found.append((part['path'], label, usb and label in WATCH_LABELS))
     return found
 
@@ -544,15 +597,15 @@ class Gate:
             sys.exit(f'{argv[0]} failed')
 
     # -- drives --
-    def drive(self, step, want, what, timeout=180):
-        """The mounted drive `want` picks, waited for until it takes a write; None asks to mount
+    def drive(self, step, want, what, timeout=180, ready=writable):
+        """The mounted drive `want` picks, waited for until it is `ready`; None asks to mount
         it by hand."""
         print(f'  waiting up to {timeout} s for {what} to be mounted', flush=True)
         start = time.time()
         hinted = set()
         while time.time() < start + timeout:
             for v in volumes():
-                if want(v) and writable(v):
+                if want(v) and ready(v):
                     self.log(f'  drive: {v}')
                     return v
             waited = int(time.time() - start)
@@ -619,6 +672,8 @@ class Gate:
                 sys.exit(problem)
             self.log(f'  {a.ota.name}: SHA-256 {hashlib.sha256(a.ota.read_bytes()).hexdigest()}')
             self.ask(2, 'is that the SHA-256 UNA\'s release page shows for it?')
+        if 26 in chosen and (problem := previous_problem(a.previous, manifest['build_id'])):
+            sys.exit(problem)
         pct = wrist_pwr.charge(self.cmd('', 12, until='soc ')) if wrist_port.find(a.port) else None
         if pct is None:
             self.ask(2, 'is the watch charged above 50 %?')
@@ -973,6 +1028,7 @@ class Gate:
         self.installed(step, 'the candidate from stock, through the bootloader', self.version_is(step, self.m['build_id']))
 
     def step13(self):
+        self.do(13, 'copy off any workouts on the watch worth keeping (INSTALL.md, "Workouts"): this section loses them')
         self.do(13, POWER_RESET)
         self.power_reset = self.ask(13, 'did the screen blank and the watch restart by itself (the power reset)?')
         self.to_stock(13)
@@ -1064,7 +1120,7 @@ class Gate:
         self.check(21, rc == 0 and '[rtc] set' in out, 'wrist-time.py --ble: [rtc] set')
         self.check(21, back is not None and abs(float(back[1])) <= 0.25, f'read back within 0.25 s ({back and back[1]} s)')
         self.do(21, 'unplug the cable')
-        rc, out = self.ble('--update', self.pkg / 'app.bin', timeout=300)
+        rc, out = self.ble('--update', self.pkg / 'app.bin', timeout=600)
         self.save('step21-update.txt', out)
         ok = self.check(21, 'kept: state boot' in out, 'an update over the air, kept: state boot')
         self.installed(21, 'the candidate over the air', ok)
@@ -1151,6 +1207,66 @@ class Gate:
         rc, out = self.ble('ping', timeout=60)
         self.check(23, rc != 0 and 'not found' in out, 'ping over the air: not found')
 
+    def step24(self):
+        text = self.cmd('archive claim', 90, until='claimed', then=1)
+        self.check(24, '[archive] claimed' in text or 'it is an archive already' in text, 'the archive is claimed')
+        # The log's own workouts go there first.
+        text += self.cmd('', 30)
+        begun = self.cmd('workout start', 30)
+        text += '\n' + begun
+        workout = started(begun)
+        stopped = self.cmd('workout stop', 30, until=f'[archive] workout {workout} kept as ', then=1)
+        self.cmd('reset', 1)
+        time.sleep(3)
+        self.booted()
+        listed = self.cmd('archive list', 10)
+        self.save('step24-archive.txt', '\n'.join([text, stopped, '--- after reset ---', listed]))
+        seq = archived(stopped, workout)
+        self.check(24, seq is not None, f'workout {workout} kept as {seq}')
+        self.check(24, seq in records(listed), 'and listed after a restart')
+
+    def step25(self):
+        newest = max(records(self.cmd('archive list', 10)), default=None)
+        self.cmd('drive on', 1)
+        volume = self.drive(25, lambda v: v.name == 'WRIST-RS', 'WRIST-RS', ready=lambda v: (v / 'ACTIVITY').is_dir())
+        if self.check(25, volume is not None, 'the drive WRIST-RS mounted'):
+            files = sorted((volume / 'ACTIVITY').glob('*.fit'))
+            wrong = [f'{f.name}: {why}' for f in files if (why := fit_problem(f.read_bytes()))]
+            self.save('step25-drive.txt', '\n'.join([*(f.name for f in files), *wrong]) + '\n')
+            self.check(25, any(f.stem.endswith(f'-{newest}') for f in files), f'the drive has record {newest}')
+            self.check(25, not wrong, f'every FIT file on it whole {wrong or ""}'.rstrip())
+            self.check(25, not writable(volume), 'the drive is read-only')
+            self.unmount(25, volume)
+        self.cmd('drive off', 1)
+        time.sleep(3)
+        self.check(25, '[drive] off' in self.cmd('drive', 2), 'the drive is off')
+
+    def unmount(self, step, path):
+        """Unmounts the archive's drive. On Linux `eject` would power off the console with it."""
+        if sys.platform == 'darwin':
+            return self.eject(step, path)
+        dev = subprocess.run(['findmnt', '-no', 'SOURCE', str(path)], capture_output=True, text=True).stdout.strip()
+        if not dev or not self.shown('udisksctl', 'unmount', '-b', dev):
+            self.do(step, f'unmount {path}')
+
+    def step26(self):
+        before = self.cmd('archive list', 10)
+        previous = self.out / 'previous-app.bin'
+        with zipfile.ZipFile(self.a.previous) as z:
+            previous.write_bytes(z.read('app.bin'))
+        ok = self.check(26, self.update(26, previous), f'{self.a.previous.name}: state boot')
+        self.installed(26, 'the previous release over the archive', ok)
+        ok = self.check(26, self.update(26, self.pkg / 'app.bin'), 'the candidate again: state boot')
+        self.installed(26, 'the candidate after the previous release', ok)
+        self.version_is(26, self.m['build_id'])
+        after = self.cmd('archive list', 10)
+        verified = self.cmd('archive check', 600, until='[archive] checked: ', then=1)
+        self.save('step26-archive.txt', '\n'.join([before, '--- after the previous release ---', after, verified]))
+        self.check(26, bool(records(before)) and records(before) == records(after), 'the same records as before')
+        found = checked(verified)
+        self.check(26, found == (len(records(after)), 0),
+                   f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
+
     def summary(self):
         failed = [r for r in self.results if r[1] == 'FAIL']
         lines = [f'# Gate run: build {self.m["build_id"]}, image CRC {self.m["image_crc32"]}', '',
@@ -1196,7 +1312,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('candidate', type=Path, help="the directory holding the candidate's zips and SHA256SUMS")
     ap.add_argument('--ota', type=Path, help='the stock .ota, for section D')
-    ap.add_argument('--steps', default='4-23', help='which steps, as 4-8,11; 1 to 3 always run')
+    ap.add_argument('--previous', type=Path, help="the previous release's wrist-rs-VERSION.zip, for step 26")
+    ap.add_argument('--steps', default='4-26', help='which steps, as 4-8,11; 1 to 3 always run')
     ap.add_argument('--round-trip', action='store_true', help='run section D even when it carries over')
     ap.add_argument('--port')
     ap.add_argument('--out', type=Path)

@@ -52,9 +52,9 @@ version: each feature beyond the release's (`app_features` in
 [release/toolchain.json](release/toolchain.json)), and `local` for any build
 outside the recipe, since the binary holds the checkout's and Cargo's paths
 ([release/README.md](release/README.md#the-recipe) has the rest). So `cargo build --release` with no
-features is `+no-ble.local`, and the plain, `ble` and `usb-log` builds have three IDs. The report's `[step] build` line also gives the
+features is `+no-ble.no-emmc-write.local`, and the plain, `ble` and `usb-log` builds have three IDs. The report's `[step] build` line also gives the
 source hash, as `<ID> (<hash>+local)`. `WRIST_RELEASE_BUILD_ID=<name> cargo build
---release --features ble` names a build with the release's features instead, and is refused with others.
+--release --features ble,emmc-write` names a build with the release's features instead, and is refused with others.
 
 The CRC is the CRC-32 of the image's own bytes in flash, computed once at boot (`crc
 pending` for its first moments), and the same that `tools/wrist-update.py` prints when it
@@ -151,7 +151,7 @@ a read-only USB drive, to be backed up, and `drive on` the FIT files of wrist-rs
 once there is one; `drive off`, an eject, a pulled cable or no computer using it for a while ends
 either.
 
-A build with `--features emmc-write` has `archive claim`, which makes the archive on the eMMC, in
+A build with `--features emmc-write`, as releases are, has `archive claim`, which makes the archive on the eMMC, in
 the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes ahead only if all of
 that run is blank, or if told `discard`. Each finished workout then goes there from the log. If a record
 that no longer reads stops that, `archive give up` loses the record and goes on.

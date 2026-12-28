@@ -100,7 +100,7 @@ class BuildId(unittest.TestCase):
         self.assertIn('WRIST_RELEASE_BUILD_ID names the release recipe', e.exception.stderr)
 
     def test_a_pinned_feature_is_the_recipe_s(self):
-        """With `ble` pinned, as a release that ships it would, the `ble` build is the recipe's."""
+        """With one feature pinned, its build is the recipe's."""
         toolchain = self.root/'release/toolchain.json'
         text = toolchain.read_text()
         try:

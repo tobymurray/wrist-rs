@@ -223,6 +223,10 @@ class Packaging(unittest.TestCase):
                 if not r.re.match(r'[a-z]+:', link):
                     self.assertIn(link, packaged, f'{src}: {link}')
 
+    def test_the_tools_the_guide_runs_are_packaged(self):
+        guide = (r.ROOT/'release/INSTALL.md').read_text()
+        self.assertEqual(set(r.re.findall(r'tools/([\w.-]+)', guide)) - set(r.PACKAGED_TOOLS), set())
+
     def test_maximum_layout(self):
         l, a = raw(LOADER, LOADER_SIZE), raw(APP, min(APP_SIZE, r.STAGED_BY_0_7))
         r.validate_image(l, a, l+a)
@@ -598,10 +602,12 @@ class GateScript(unittest.TestCase):
             disk('usb', ('/dev/sdb1', 'UNA BOOT', None), ('/dev/sdb2', 'UNA BOOT', '/run/media/u/UNA BOOT')),
             disk('usb', ('/dev/sdc1', 'BACKUP', None)),
             disk('nvme', ('/dev/nvme0n1p1', 'UNA WATCH', None), ('/dev/nvme0n1p2', None, None)),
+            {'path': '/dev/sdd', 'label': 'WRIST-RS', 'mountpoint': None, 'type': 'disk', 'tran': 'usb'},
             {'path': '/dev/loop0', 'type': 'loop', 'tran': None}]}
         self.assertEqual(gate.unmounted_parts(tree), [
             ('/dev/sda1', 'UNA WATCH', True), ('/dev/sdb1', 'UNA BOOT', True),
-            ('/dev/sdc1', 'BACKUP', False), ('/dev/nvme0n1p1', 'UNA WATCH', False)])
+            ('/dev/sdc1', 'BACKUP', False), ('/dev/nvme0n1p1', 'UNA WATCH', False),
+            ('/dev/sdd', 'WRIST-RS', True)])
 
     def test_version_names_the_build_and_the_app_bin(self):
         with tempfile.TemporaryDirectory() as d:
@@ -655,7 +661,7 @@ class GateScript(unittest.TestCase):
 
     def test_steps(self):
         self.assertEqual(gate.steps('4-6,11'), {4, 5, 6, 11})
-        self.assertEqual(gate.run_order(gate.steps('1-23')), [4, 5, 6, 7, 8, 12, *range(13, 24), 9, 10, 11])
+        self.assertEqual(gate.run_order(gate.steps('1-26')), [4, 5, 6, 7, 8, 12, *range(13, 27), 9, 10, 11])
         self.assertEqual(gate.run_order(gate.steps('9-11')), [9, 10, 11])
 
     def test_modules(self):
@@ -771,6 +777,108 @@ class GateScript(unittest.TestCase):
             candidate.write_bytes(b'ota')
             self.assertIn('is not a stock .ota', gate.ota_problem(candidate))
 
+    def test_previous_problem(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn('pass --previous', gate.previous_problem(None, 'b'))
+            path = Path(d)/'wrist-rs-1.2.3.zip'
+            self.assertIn('--previous', gate.previous_problem(path, 'b'))
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr('manifest.json', '{"build_id": "a"}')
+            self.assertIn('app.bin', gate.previous_problem(path, 'b'))
+            with zipfile.ZipFile(path, 'a') as z:
+                z.writestr('app.bin', 'app')
+            self.assertIsNone(gate.previous_problem(path, 'b'))
+            self.assertIn('is the candidate', gate.previous_problem(path, 'a'))
+
+    FIT = bytes([12, 0x20, 0, 0, 3, 0, 0, 0]) + b'.FIT' + b'abc'
+
+    def test_a_cut_or_changed_fit_file_is_not_whole(self):
+        crc = 0
+        for byte in self.FIT:
+            crc ^= byte
+            for _ in range(8):
+                crc = crc >> 1 ^ (0xA001 if crc & 1 else 0)
+        whole = self.FIT + crc.to_bytes(2, 'little')
+        self.assertIsNone(gate.fit_problem(whole))
+        self.assertIn('bytes, not', gate.fit_problem(whole[:-1]))
+        self.assertIn('CRC', gate.fit_problem(whole[:-3] + b'd' + whole[-2:]))
+        self.assertEqual(gate.fit_problem(bytes(20)), 'no FIT header')
+
+    LISTED = ('[archive] 7: workout 3, cardio, 2026-12-28 09:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n'
+              '[archive] 8: workout 4, squash, 2026-12-28 10:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n')
+
+    KEPT = '[archive] workout 4 kept as 8 in 90 ms'
+
+    def archive_gate(self, d, listed, check='[archive] checked: 2 whole, 0 not\r\n', stop=KEPT):
+        """A Gate whose watch answers `archive list` with each of `listed` in turn, and `archive check`
+        with `check`; the failed checks."""
+        g = gate.Gate(argparse.Namespace(previous=Path(d)/'previous.zip'))
+        with zipfile.ZipFile(g.a.previous, 'w') as z:
+            z.writestr('app.bin', 'app')
+        g.m, g.out, g.pkg = {'build_id': 'b'}, Path(d), Path(d)
+        listed, failed = iter(listed), []
+        answers = {'archive claim': '[archive] claimed', 'workout stop': stop,
+                   'workout start': '[workout] 4 (cardio) started at 2026-12-28 10:30:00',
+                   'archive check': check, 'drive': '[drive] off'}
+        g.cmd = lambda text, *a, **k: next(listed) if text == 'archive list' else answers.get(text, '')
+        g.log = g.save = g.installed = g.unmount = lambda *a: None
+        g.booted, g.update, g.version_is, g.ask = lambda: '', lambda *a: True, lambda *a: True, lambda *a: True
+        g.check = lambda step, ok, what: ok or failed.append(what)
+        return g, failed
+
+    def test_step_24_wants_the_workout_listed_after_the_restart(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
+            for listed, wrong in [(self.LISTED, []), (self.LISTED.split('\n')[0], ['and listed after a restart'])]:
+                g, failed = self.archive_gate(d, [listed])
+                g.step24()
+                self.assertEqual(failed, wrong)
+
+    def test_step_24_wants_its_own_workout_kept_and_read_back(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
+            g, failed = self.archive_gate(d, [self.LISTED], stop='[archive] workout 3 kept as 7 in 90 ms\n[archive] workout 4 not kept: Gone')
+            g.step24()
+            self.assertIn('workout 4 kept as None', failed)
+            g, failed = self.archive_gate(d, ['[archive] 8: does not read\r\n'])
+            g.step24()
+            self.assertEqual(failed, ['and listed after a restart'])
+
+    def test_step_25_reads_the_drive(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
+            folder = Path(d)/'WRIST-RS/ACTIVITY'
+            folder.mkdir(parents=True)
+            (folder/'2026-12-28-1030-squash-8.fit').write_bytes(bytes(20))
+            g, failed = self.archive_gate(d, [self.LISTED])
+            g.drive = lambda *a, **k: Path(d)/'WRIST-RS'
+            with mock.patch.object(gate, 'writable', lambda path: False):
+                g.step25()
+            [wrong] = failed
+            self.assertIn('no FIT header', wrong)
+
+    def test_step_25_fails_without_the_drive(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
+            g, failed = self.archive_gate(d, [self.LISTED])
+            g.drive = lambda *a, **k: None
+            g.step25()
+            self.assertEqual(failed, ['the drive WRIST-RS mounted'])
+
+    def test_step_26_wants_the_same_records(self):
+        with tempfile.TemporaryDirectory() as d:
+            for after, wrong in [(self.LISTED, []), (self.LISTED.replace('500', '400'), ['the same records as before'])]:
+                g, failed = self.archive_gate(d, [self.LISTED, after])
+                g.step26()
+                self.assertEqual(failed, wrong)
+
+    def test_step_26_wants_every_record_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            for check, wrong in [('[archive] 8: does not read\n[archive] checked: 1 whole, 1 not', '1 whole, 1 not'),
+                                 ('[archive] checked: 0 whole, 10 not', '0 whole, 10 not'),
+                                 ('[archive] checked: 1 whole, 0 not', '1 whole, 0 not'),
+                                 ('[archive] failed: Card(NotReady)', 'ended with its count')]:
+                g, failed = self.archive_gate(d, [self.LISTED] * 2, check)
+                g.step26()
+                [found] = failed
+                self.assertIn(wrong, found)
+
     def round_trip(self, d):
         """A Gate whose UNA BOOT is `d`/UNA BOOT, holding a stale .ota and a .gld, recording what it asks."""
         boot = Path(d)/'UNA BOOT'
@@ -798,6 +906,7 @@ class GateScript(unittest.TestCase):
             g, boot, asked, _ = self.round_trip(d)
             g.step13()
             self.assertTrue(g.power_reset)
+            self.assertIn('copy off any workouts', asked.pop(0))
             self.assertEqual(asked[0], gate.POWER_RESET)
             self.assertIn(gate.INTO_BOOTLOADER, asked)
             self.assertEqual(sorted(p.name for p in boot.iterdir()), ['UnaWatch-Kernel_1.0.2.gld', 'UnaWatch-Kernel_1.7.0.ota'])
@@ -838,6 +947,11 @@ class GateScript(unittest.TestCase):
         g.tool = lambda *a, **k: order.append((*a, k)) or replies[a[0]]
         g.step21()
         return order, logged
+
+    def test_step_21_waits_for_the_longest_image_over_the_air(self):
+        update = next(o for o in self.step21()[0] if '--update' in o)
+        # At a Mac's 3500 bytes a second, then what wrist-ble.py waits for the write and the restart.
+        self.assertGreater(update[-1]['timeout'], r.staging_size() / 3500 + 90 + 120)
 
     def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
         order, logged = self.step21()

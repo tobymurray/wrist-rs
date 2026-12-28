@@ -20,7 +20,7 @@ that writes flash is a numbered install in the validation records, failures incl
 this checklist: it does the console and drive work, checks what it can read, asks for each
 press, hold and unplug, and keeps every step's output under one directory. Its `gate.log`,
 named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. It runs
-the sections in the order below: A, C, D when it runs, E, then B.
+the sections in the order below: A, C, D when it runs, E, F, then B.
 
 ### Prepare
 
@@ -28,13 +28,15 @@ the sections in the order below: A, C, D when it runs, E, then B.
    Note `build_id`, `image_crc32` and `round_trip_fingerprint` from `manifest.json`.
 2. Download a stock `.ota` and check it as INSTALL.md says. Charge the watch above 50 %, and set its clock with
    `.venv/bin/python tools/wrist-time.py`, so step 5 can tell it survived the updates.
+   Download the previous release's zip, for step 26.
 3. Build a second copy of the image that names itself `gate-test` in place of the build
    ID, for step 12, with the release's features, `app_features` in
-   [`toolchain.json`](toolchain.json) (`--features ble,...`):
+   [`toolchain.json`](toolchain.json):
 
    ```sh
    cd apps/standalone-boot
-   WRIST_RELEASE_BUILD_ID=gate-test cargo build --release --features ble
+   WRIST_RELEASE_BUILD_ID=gate-test cargo build --release \
+     --features "$(jq -r '.app_features | join(",")' ../../release/toolchain.json)"
    <objcopy> -O binary target/thumbv8m.main-none-eabihf/release/standalone-boot gate-test.bin
    ```
 
@@ -108,7 +110,8 @@ Run this section when the candidate's `round_trip_fingerprint` is not `gate.json
 when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 `round_trip_release` stands: the loader, and how the recipe packs it, are the ones it ran.
 
-13. Back to stock, in two holds of Select that do different things. First the power reset,
+13. Copy off any workouts worth keeping (INSTALL.md, "Workouts"): this section loses them.
+    Then back to stock, in two holds of Select that do different things. First the power reset,
     which clears the clock and the zone for step 16 to check: unplug, hold Select about
     16 s, until the screen blanks and the watch restarts by itself, then let go; wrist-rs
     starts, its face reading `set time`. Then into the bootloader, as in INSTALL.md
@@ -177,9 +180,24 @@ installed, on a computer with Bluetooth on.
 23. On the Bluetooth page, Select: it reads `off`, `cmd ble` `off (chip asleep)`, and `ble
     ping` says no watch is found. The radio stays off for section B.
 
+### F. The archive
+
+24. `cmd "archive claim" 60` ends `[archive] claimed`, or `not claimed: it is an archive already`
+    on a watch that has one. `cmd "workout start"`, and half a minute later
+    `cmd "workout stop" 10`: `[archive] workout … kept as …` for that workout. `cmd reset`: once
+    it is back, `cmd "archive list"` has that record.
+25. `cmd "drive on"`: a read-only drive, `WRIST-RS`, whose `ACTIVITY` folder has the workout's
+    FIT file, whole. Unmount it (eject it on macOS), then `cmd "drive off"`: `cmd drive` reads
+    `off`.
+26. `cmd "archive list"`, then `.venv/bin/python tools/wrist-update.py` with the previous release's
+    `app.bin`: `state boot`. Then the candidate's `app.bin` again: `state boot` and the build.
+    `cmd "archive list"` lists the same records, and `cmd --follow "archive check"` ends
+    `[archive] checked: … whole, 0 not`, as many whole as listed, which may take a minute or more;
+    Ctrl-C then.
+
 ### B. On battery, last
 
-The gate's one long wait, so it runs after C, and after D when D runs: once it starts, the
+The gate's one long wait, so it runs after every other section: once it starts, the
 rest is unplugging, waiting and plugging back in.
 
 9. Unplug for at least ten minutes; an hour or a night gives better figures. The face
@@ -210,10 +228,10 @@ rest is unplugging, waiting and plugging back in.
 
 ### Record
 
-24. Write each install into the validation records, with its output; failures too.
-25. On `main`, add anything learned to HARDWARE.md.
-26. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
-    `round_trip_validated` true only if steps 4 to 12 and 19 to 23 passed, and 13 to 18 when
+27. Write each install into the validation records, with its output; failures too.
+28. On `main`, add anything learned to HARDWARE.md.
+29. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
+    `round_trip_validated` true only if steps 4 to 12 and 19 to 26 passed, and 13 to 18 when
     they ran.
     After a round trip: `round_trip_release` as this version and `round_trip_fingerprint` as
     step 1 noted it.

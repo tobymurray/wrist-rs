@@ -215,7 +215,51 @@ The watch keeps the strap across resets, updates and a flat battery; installing 
 it. It stops looking after about 5 minutes without finding the strap or hearing from it. A strap
 that a phone app holds stops advertising, so the watch can't find it until the app lets go.
 
+## Workouts
+
+A finished workout goes into the watch's own log, which drops the oldest as it fills. The archive,
+on the watch's eMMC, has room for many more. Claim its place once:
+
+```sh
+.venv/bin/python tools/wrist-cmd.py "archive claim" 60
+```
+
+It ends `claimed`, in under a minute. The log's workouts that were not copied off yet go there, then
+each one you finish. If something else is in its place, `archive claim discard` puts the archive
+there, and what was there is lost: your workouts, if the watch says it is, or may be, an archive.
+Those of them still in the log are not archived again.
+
+To copy workouts off, with the cable in:
+
+```sh
+.venv/bin/python tools/wrist-cmd.py "drive on"
+```
+
+The watch's port goes away and comes back beside a read-only drive, **`WRIST-RS`**, whose `ACTIVITY`
+folder has the newest 1024 workouts as FIT files. If nothing mounts it, find it with `lsblk` and
+`udisksctl mount -b /dev/sdX`. Once they are copied, unmount it (`udisksctl unmount -b /dev/sdX`;
+eject it on macOS), then:
+
+```sh
+.venv/bin/python tools/wrist-cmd.py "drive off"
+```
+
+It answers `already` if the eject has ended the drive. A workout finished while the drive is on is
+not on it, and may wait until it is off to be archived.
+
+When the archive is full, a new workout takes the place of the oldest, and the log soon drops its own
+copies, so copy off what matters to you. `archive` says how much room is left, and
+`.venv/bin/python tools/wrist-cmd.py --follow "archive check"` reads every record: after a minute or
+more it ends `checked: … whole, 0 not` if nothing is wrong, and Ctrl-C stops listening.
+
+The workout page shows `archive failed` while a finished workout could not be archived. The watch
+tries again after the next one, or a restart. `archive` says why the last try failed: if that is
+`Unread`, `archive give up` loses the record that does not read, and the watch goes on.
+
 ## Back to stock, and out of any failure
+
+If the watch still runs wrist-rs, copy your workouts off first ([Workouts](#workouts)): treat the
+archive as lost once stock is back.
 
 Install the stock `.ota` as above, from any state the watch is in. Stock starts and reports
 its version. Compare apps, settings and data with your backup. To put back the whole drive as

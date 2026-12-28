@@ -156,7 +156,7 @@ FONT_LICENSES = ['OFL-Poppins.txt', 'OFL-AtkinsonHyperlegibleNext.txt']
 # The docs in release/ as the zip holds them, under these names; the tools beside them.
 PACKAGED_DOCS = {'INSTALL.md': 'START-HERE.md', 'NOTES.md': 'RELEASE-NOTES.md', 'NOTICES.md': 'NOTICES.md'}
 PACKAGED_TOOLS = ['wrist-update.py', 'wrist-cmd.py', 'wrist-time.py', 'wrist-crash.py', 'wrist_port.py',
-                  'wrist-ble.py', '60-wrist-rs.rules', 'requirements.txt', 'requirements-ble.txt']
+                  'wrist-ble.py', 'watch-backup.py', '60-wrist-rs.rules', 'requirements.txt', 'requirements-ble.txt']
 REPOSITORY = 'https://github.com/tobymurray/wrist-rs'
 
 
