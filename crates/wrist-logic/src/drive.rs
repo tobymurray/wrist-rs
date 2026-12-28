@@ -5,6 +5,28 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_futures::select::{select, Either};
 
+/// Milliseconds between two failures said.
+pub const SAY_EVERY_MS: u64 = 10_000;
+
+/// A drive's failed reads, few of which are said: a host asks again and again.
+#[derive(Debug, Default)]
+pub struct Failures {
+    said_ms: Option<u64>,
+    unsaid: u32,
+}
+
+impl Failures {
+    /// One at `now_ms`: if it is to be said, how many were not since the last that was.
+    pub fn failed(&mut self, now_ms: u64) -> Option<u32> {
+        if self.said_ms.is_some_and(|at| now_ms < at.saturating_add(SAY_EVERY_MS)) {
+            self.unsaid = self.unsaid.saturating_add(1);
+            return None;
+        }
+        self.said_ms = Some(now_ms);
+        Some(core::mem::take(&mut self.unsaid))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Nothing,

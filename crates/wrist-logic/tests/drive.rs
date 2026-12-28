@@ -3,7 +3,7 @@ use std::future::{pending, ready, Future};
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use wrist_logic::drive::{Link, Shown, Shows};
+use wrist_logic::drive::{Failures, Link, Shown, Shows, SAY_EVERY_MS};
 
 /// What a drive holds until it is dropped, as the archive.
 struct Holds<'a>(&'a Cell<bool>);
@@ -86,4 +86,15 @@ fn the_last_asked_for_on_battery_is_what_the_next_cable_shows() {
     assert_eq!(link.next(Some(Shown::Archive)), Shown::Archive);
     link.unplugged();
     assert_eq!(link.next(Some(Shown::Nothing)), Shown::Nothing);
+}
+
+#[test]
+fn a_host_that_asks_again_and_again_is_not_said_each_time() {
+    let mut f = Failures::default();
+    assert_eq!(f.failed(5), Some(0));
+    assert_eq!(f.failed(6), None);
+    assert_eq!(f.failed(SAY_EVERY_MS + 4), None);
+    assert_eq!(f.failed(SAY_EVERY_MS + 5), Some(2));
+    assert_eq!(f.failed(SAY_EVERY_MS + 6), None);
+    assert_eq!(f.failed(9 * SAY_EVERY_MS), Some(1));
 }

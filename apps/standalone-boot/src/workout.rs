@@ -794,6 +794,19 @@ pub async fn next_unarchived(last: u32) -> Option<Summary> {
     next
 }
 
+/// Whether a finished workout failed to be archived, for the workout page.
+#[cfg(feature = "ble")]
+pub fn unarchived() -> bool {
+    #[cfg(feature = "emmc-write")]
+    {
+        crate::keep::unkept()
+    }
+    #[cfg(not(feature = "emmc-write"))]
+    {
+        false
+    }
+}
+
 /// Tells the log the workout `s` lists is archived; whether it holds that.
 #[cfg(feature = "emmc-write")]
 pub fn mark_archived(s: &Summary) -> bool {
@@ -819,6 +832,11 @@ async fn mark(uart: Uart, id: u32) {
             uart.write_str("[workout] ");
             uart.write_u32(id);
             uart.write_line(" marked archived: the log may drop it");
+            // Another try at one that fails may cost the oldest record.
+            #[cfg(feature = "emmc-write")]
+            if next_unarchived(0).await.is_none() {
+                crate::keep::wake();
+            }
         }
         Some(Err(e)) => {
             write_error(uart, "[workout] not marked", e);

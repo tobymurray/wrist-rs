@@ -63,3 +63,22 @@ writes the same way. Its records follow one another, each as long as its list:
 | last | 8 | `SETDONE!` |
 | | 4 | CRC-32/ISO-HDLC over the quad-words before |
 | | 4 | Complement of the CRC |
+
+## The archive's failures
+
+`failures` keeps how many tries to use the eMMC archive have failed, and the last, in a journal
+of its own, `layout::bank2::FAILURES`, that recovers and writes the same way. A record is
+`failures::RECORD_QUADS` quad-words:
+
+| Byte offset | Bytes | Meaning |
+|---|---|---|
+| 0 | 4 | `WRAF` |
+| 4 | 4 | `failures::VERSION` |
+| 8 | 8 | Sequence number |
+| 16 | 4 | How many |
+| 20 | 4 | The last one's local time, seconds since 1970, 0 with the clock not set |
+| 24 | 8 | Zero |
+| 32 | 80 | What failed, printable ASCII, zero past its end |
+| 112 | 8 | `SETDONE!` |
+| 120 | 4 | CRC-32/ISO-HDLC over bytes 0–111 |
+| 124 | 4 | Complement of the CRC |

@@ -2,19 +2,18 @@
 #![no_std]
 
 pub mod alarms;
+pub mod failures;
 mod journal;
 
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
-use wrist_flash::plan::crc32;
 use wrist_logic::gnss::Band;
 use wrist_logic::wear::WearOrientation;
 
-use crate::journal::{Journal, Writing};
+use crate::journal::{Frame, Journal, Writing};
 
 pub const VERSION: u32 = 3;
 pub const RECORD_QUADS: u16 = 3;
 pub const SLOTS: u16 = QUADS_PER_PAGE / RECORD_QUADS;
-const BYTES: usize = RECORD_QUADS as usize * 16;
 const PAYLOAD: usize = 16;
 const MAGIC: &[u8; 4] = b"WRST";
 const COMMIT: &[u8; 8] = b"SETDONE!";
@@ -61,39 +60,12 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
     (payload(p) == *b).then_some(p)
 }
 
-fn encode(p: Preferences, sequence: u64) -> [u8; BYTES] {
-    let mut b = [0; BYTES];
-    b[..4].copy_from_slice(MAGIC);
-    b[4..8].copy_from_slice(&VERSION.to_le_bytes());
-    b[8..16].copy_from_slice(&sequence.to_le_bytes());
-    b[16..32].copy_from_slice(&payload(p));
-    b[32..40].copy_from_slice(COMMIT);
-    let crc = crc32(&b[..32]);
-    b[40..44].copy_from_slice(&crc.to_le_bytes());
-    b[44..48].copy_from_slice(&(!crc).to_le_bytes());
-    b
-}
+const FRAME: Frame = Frame { magic: *MAGIC, version: VERSION };
 
-fn decode(b: &[u8; BYTES]) -> Option<(u64, Preferences)> {
-    let crc = crc32(&b[..32]);
-    if &b[..4] != MAGIC
-        || b[4..8] != VERSION.to_le_bytes()
-        || &b[32..40] != COMMIT
-        || b[40..44] != crc.to_le_bytes()
-        || b[44..48] != (!crc).to_le_bytes()
-    {
-        return None;
-    }
-    let sequence = u64::from_le_bytes(b[8..16].try_into().ok()?);
-    Some((sequence, decode_payload(b[16..32].try_into().ok()?)?))
-}
-
-fn read_record<F: Flash>(flash: &mut F, page: u16, slot: u16) -> Option<[u8; BYTES]> {
-    let mut b = [0; BYTES];
-    for (i, quad) in (0..RECORD_QUADS).zip(b.as_chunks_mut::<16>().0) {
-        *quad = flash.read(page, slot * RECORD_QUADS + i).ok()?;
-    }
-    Some(b)
+fn encode(p: Preferences, sequence: u64) -> [[u8; 16]; RECORD_QUADS as usize] {
+    let mut record = [[0; 16], payload(p), [0; 16]];
+    FRAME.seal(&mut record, sequence);
+    record
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,25 +89,11 @@ pub enum Error<E> {
 impl Store {
     /// The newest readable record of this version, or `otherwise`; writes nothing.
     pub fn recover<F: Flash>(flash: &mut F, otherwise: Preferences) -> Self {
-        let mut s = Self { value: otherwise, journal: Journal::new() };
-        for page in 0..2 {
-            for slot in 0..SLOTS {
-                let read = read_record(flash, page, slot);
-                if read == Some([0xFF; BYTES]) {
-                    continue;
-                }
-                match read.and_then(|b| decode(&b)) {
-                    None => s.journal.unreadable(),
-                    Some((sequence, value)) => {
-                        if s.journal.found(journal::Selected { page, quad: slot * RECORD_QUADS, sequence }) {
-                            s.value = value;
-                        }
-                    }
-                }
-            }
-        }
-        s.journal.recovered();
-        s
+        let mut value = otherwise;
+        let journal = FRAME.recover(flash, &mut [[0; 16]; RECORD_QUADS as usize], &mut |payload| {
+            payload.first().and_then(decode_payload).map(|p| value = p).is_some()
+        });
+        Self { value, journal }
     }
 
     #[must_use]
@@ -159,13 +117,13 @@ impl Store {
             return None;
         }
         let writing = self.journal.begin(RECORD_QUADS);
-        Some(Write { bytes: encode(value, writing.sequence()), value, writing })
+        Some(Write { record: encode(value, writing.sequence()), value, writing })
     }
 }
 
 /// One erase, or one quad-word's read or program, per step.
 pub struct Write {
-    bytes: [u8; BYTES],
+    record: [[u8; 16]; RECORD_QUADS as usize],
     value: Preferences,
     writing: Writing,
 }
@@ -175,7 +133,7 @@ impl Write {
     /// # Errors
     /// The flash's own error, or a page or record that did not read back as written.
     pub fn step<F: Flash>(&mut self, store: &mut Store, flash: &mut F) -> Result<bool, Error<F::Error>> {
-        let done = self.writing.step(&mut store.journal, flash, |q| self.bytes.as_chunks().0[usize::from(q)])?;
+        let done = self.writing.step(&mut store.journal, flash, |q| self.record[usize::from(q)])?;
         if done {
             store.value = self.value;
         }

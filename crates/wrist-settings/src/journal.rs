@@ -1,8 +1,10 @@
-//! What the journals share: where in their two pages a record goes, and its writing in steps.
+//! What the journals share: where in their two pages a record goes, its frame, and its writing in
+//! steps.
 
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
+use wrist_flash::plan::crc32;
 
-use crate::Error;
+use crate::{Error, COMMIT};
 
 /// A record's place, in quad-words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,11 +45,18 @@ impl Journal {
     /// A record recovery read: true when it is the newest yet.
     pub(crate) fn found(&mut self, record: Selected) -> bool {
         self.sequence = self.sequence.max(record.sequence.wrapping_add(1));
-        let newest = self.selected.is_none_or(|old| record.sequence > old.sequence);
+        let newest = self.is_newer(record.sequence);
         if newest {
             self.selected = Some(record);
         }
         newest
+    }
+
+    const fn is_newer(&self, sequence: u64) -> bool {
+        match self.selected {
+            Some(old) => sequence > old.sequence,
+            None => true,
+        }
     }
 
     /// Recovery has read both pages.
@@ -76,6 +85,83 @@ impl Journal {
         self.uncertain = true;
         Writing { selected, len, also_erase, phase: if erase { Phase::Erase } else { Phase::Program(0) } }
     }
+}
+
+/// A journal's records of one length: the kind, version and sequence, the payload, and the commit
+/// with the CRC of what is before it.
+pub(crate) struct Frame {
+    pub(crate) magic: [u8; 4],
+    pub(crate) version: u32,
+}
+
+impl Frame {
+    fn head(&self, sequence: u64) -> [u8; 16] {
+        let mut b = [0; 16];
+        b[..4].copy_from_slice(&self.magic);
+        b[4..8].copy_from_slice(&self.version.to_le_bytes());
+        b[8..].copy_from_slice(&sequence.to_le_bytes());
+        b
+    }
+
+    /// Makes `record` one, around the payload in it.
+    pub(crate) fn seal(&self, record: &mut [[u8; 16]], sequence: u64) {
+        if let [head, .., end] = record {
+            *head = self.head(sequence);
+            end[..8].copy_from_slice(COMMIT);
+        }
+        let crc = sum(record);
+        if let [.., end] = record {
+            end[8..12].copy_from_slice(&crc.to_le_bytes());
+            end[12..].copy_from_slice(&(!crc).to_le_bytes());
+        }
+    }
+
+    /// Reads both pages, a record at a time into `record`, and hands `newest` the payload of each
+    /// that is newer than those before: whether it is one.
+    pub(crate) fn recover<F: Flash>(&self, flash: &mut F, record: &mut [[u8; 16]], newest: &mut dyn FnMut(&[[u8; 16]]) -> bool) -> Journal {
+        let mut journal = Journal::new();
+        let len = u16::try_from(record.len()).unwrap_or(QUADS_PER_PAGE);
+        for page in 0..2 {
+            for quad in (0..=QUADS_PER_PAGE - len).step_by(usize::from(len)) {
+                let read = (quad..).zip(&mut *record).all(|(q, to)| flash.read(page, q).map(|b| *to = b).is_ok());
+                if read && record.iter().all(|q| *q == [0xFF; 16]) {
+                    continue;
+                }
+                match self.opened(record).filter(|_| read) {
+                    Some((sequence, payload)) if journal.is_newer(sequence) => {
+                        if newest(payload) {
+                            journal.found(Selected { page, quad, sequence });
+                        } else {
+                            journal.unreadable();
+                        }
+                    }
+                    Some((sequence, _)) => {
+                        journal.found(Selected { page, quad, sequence });
+                    }
+                    None => journal.unreadable(),
+                }
+            }
+        }
+        journal.recovered();
+        journal
+    }
+
+    /// The sequence and payload of `record`, if it is one.
+    fn opened<'a>(&self, record: &'a [[u8; 16]]) -> Option<(u64, &'a [[u8; 16]])> {
+        let [head, payload @ .., end] = record else { return None };
+        let sequence = u64::from_le_bytes(*head.last_chunk()?);
+        let crc = sum(record);
+        let whole = *head == self.head(sequence)
+            && end[..8] == *COMMIT
+            && end[8..12] == crc.to_le_bytes()
+            && end[12..] == (!crc).to_le_bytes();
+        whole.then_some((sequence, payload))
+    }
+}
+
+/// The CRC of all but the last quad-word.
+fn sum(record: &[[u8; 16]]) -> u32 {
+    crc32(record.split_last().map_or(&[], |(_, before)| before.as_flattened()))
 }
 
 enum Phase {

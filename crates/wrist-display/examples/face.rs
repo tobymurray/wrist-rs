@@ -71,7 +71,7 @@ fn gnss(arg: &str) -> Option<Gnss> {
 fn strap(s: &str, recording: Recording) -> Workout {
     match s {
         "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { title: Kind::Cardio, rower: None, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
+        "off" => Workout { title: Kind::Cardio, rower: None, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording, unarchived: false },
         bpm => Workout {
             title: Kind::Cardio,
             rower: None,
@@ -79,6 +79,7 @@ fn strap(s: &str, recording: Recording) -> Workout {
             bpm: Some(bpm.parse().expect("none, off or a heart rate")),
             state: None,
             recording,
+            unarchived: false,
         },
     }
 }
@@ -92,13 +93,14 @@ fn workout(form: &[String]) -> Workout {
                 "log" => Refusal::Log,
                 _ => panic!("clock or log"),
             });
-            let room_s = arg(room).map(|r| r.parse().expect("seconds"));
+            let unarchived = room == "unarchived";
+            let room_s = arg(room).filter(|_| !unarchived).map(|r| r.parse().expect("seconds"));
             let route = route.first().map(|r| match r.as_str() {
                 "gps:on" => true,
                 "gps:off" => false,
                 _ => panic!("gps:on or gps:off"),
             });
-            strap(s, Recording::Ready { room_s, refused, route })
+            strap(s, Recording::Ready { room_s, refused, route }).with_unarchived(unarchived)
         }
         [running, s, elapsed, laps, route @ ..] if running == "running" && route.len() <= 1 => {
             let route = route.first().map(|r| gnss(r).expect("gps:STATE"));
@@ -116,7 +118,7 @@ fn usage() -> ! {
     eprintln!("       face battery PERCENT usb|cell [left] OUT.raw");
     eprintln!("       face system left|mirrored|inverted OUT.raw");
     eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
-    eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- [gps:on|gps:off] OUT.raw");
+    eprintln!("       face workout ready none|off|BPM ROOM-S|unarchived|- clock|log|- [gps:on|gps:off] OUT.raw");
     eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS [gps:STATE] OUT.raw");
     eprintln!("       face workout stop none|off|BPM OUT.raw");
     eprintln!("       face sports cardio|squash|volleyball OUT.raw     (the sport under the cursor)");

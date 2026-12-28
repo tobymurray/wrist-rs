@@ -96,7 +96,7 @@ const fn region<B: Bank>(pages: Pages<B>, name: &'static str) -> Region {
 }
 
 /// Every region the survey reports, in the order it reads them, as [`crate::layout`] names them.
-pub const REGIONS: [Region; 13] = [
+pub const REGIONS: [Region; 14] = [
     region(bank1::LOADER, "loader"),
     region(bank1::ACTIVE, "active"),
     region(Pages::<crate::layout::Bank1>::page(bank1::STATE), "state"),
@@ -109,6 +109,7 @@ pub const REGIONS: [Region; 13] = [
     region(bank2::SETTINGS, "settings"),
     region(bank2::WORKOUT_LOG, "workout log"),
     region(bank2::ALARMS, "alarms"),
+    region(bank2::FAILURES, "archive failures"),
     region(bank2::SPARE, "spare"),
 ];
 

@@ -231,6 +231,8 @@ workout-no-heart-rate = no heart rate
 # Before a workout: how long one records before the log drops one not yet copied off the
 # watch, in hours and minutes.
 workout-room = { $h } h { $m } min left
+# In its place, a finished workout that could not be put in the watch's archive.
+workout-archive-failed = archive failed
 # Before a workout: what Select does.
 workout-select-starts = Select starts
 # Before a workout that can record a route: whether the next will, and that holding Select

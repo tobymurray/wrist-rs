@@ -7,7 +7,9 @@ use core::ops::DerefMut;
 
 #[cfg(feature = "emmc-write")]
 use wrist_archive::{AreaId, Shape};
-use wrist_archive::{look, next, room, Archive, Card, End, Found, Listed, Lock, Locked, Record, Shared, Turns, What};
+use wrist_archive::{
+    check, look, next, room, Archive, Card, Checked, End, Found, Listed, Lock, Locked, Record, Shared, State, Turns, What,
+};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_logic::maybe::Maybe;
@@ -83,12 +85,17 @@ pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
+    #[cfg(feature = "emmc-write")]
+    if args.trim_ascii().is_empty() {
+        crate::keep::report(uart).await;
+    }
     if drive::wanted() == drive::Shown::Archive {
         return uart.write_line("[archive] it is the drive's (`drive off`)");
     }
     let done = match args.trim_ascii() {
         b"" => status(uart).await,
-        b"list" => list(uart).await,
+        b"list" => list(false, uart).await,
+        b"check" => list(true, uart).await,
         #[cfg(feature = "emmc-write")]
         b"give up" => give_up(uart).await,
         #[cfg(feature = "emmc-write")]
@@ -117,7 +124,7 @@ async fn give_up(uart: Uart) -> Result<(), Error> {
 }
 
 pub fn write_usage(uart: Uart) {
-    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|claim|give up]" } else { "[archive] usage: archive [list]" });
+    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|check|claim|give up]" } else { "[archive] usage: archive [list|check]" });
 }
 
 pub fn write_error(uart: Uart, e: Error) {
@@ -179,28 +186,62 @@ async fn status(uart: Uart) -> Result<(), Error> {
     Ok(())
 }
 
-async fn list(uart: Uart) -> Result<(), Error> {
-    let mut last = 0;
+/// `archive list`, or `archive check`: reads all of every record and lists those that are not as
+/// they were written.
+async fn list(checks: bool, uart: Uart) -> Result<(), Error> {
+    let mut unit = [Sector::ZERO; 8];
+    let (mut last, mut whole, mut bad) = (0, 0u32, 0u32);
     while let Some(listed) = next(&Watch, last).await? {
+        let mut checked = None;
+        match listed {
+            Listed::Record(r) => {
+                last = r.seq;
+                if checks {
+                    checked = check(&Watch, &r, &mut unit).await?;
+                    match checked {
+                        None => continue,
+                        Some(c) if c.is_whole() => {
+                            whole += 1;
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            Listed::Unread(seq) => last = seq,
+        }
+        bad += 1;
         crate::console::make_room().await;
         let mut out = uart.lines();
-        last = match listed {
-            Listed::Record(r) => {
-                let _ = describe(&mut out, &r);
-                r.seq
-            }
-            Listed::Unread(seq) => {
-                let _ = write!(out, "[archive] {seq}: does not read");
-                seq
-            }
+        let _ = match listed {
+            Listed::Record(r) => describe(&mut out, &r),
+            Listed::Unread(seq) => write!(out, "[archive] {seq}: does not read"),
         };
+        if let Some(Checked { file, raw }) = checked {
+            let _ = write!(out, "; its file {}", state(file));
+            if let Some(raw) = raw {
+                let _ = write!(out, ", its log {}", state(raw));
+            }
+        }
         out.write_line("");
         out.pace().await;
     }
-    if last == 0 {
+    if checks {
+        let mut out = uart.lines();
+        let _ = write!(out, "[archive] checked: {whole} whole, {bad} not");
+        out.write_line("");
+    } else if last == 0 {
         uart.write_line("[archive] empty");
     }
     Ok(())
+}
+
+fn state(s: State) -> &'static str {
+    match s {
+        State::Whole => "is whole",
+        State::Differs => "is not what was written",
+        State::Unread => "does not all read",
+    }
 }
 
 fn describe(out: &mut impl core::fmt::Write, r: &Record) -> core::fmt::Result {

@@ -427,6 +427,8 @@ fn main() -> ! {
     settings::mount(uart);
     alarm::mount(uart);
     workout::mount(uart, "[12b] workout log ");
+    #[cfg(feature = "emmc-write")]
+    keep::mount(uart);
     uart.flush();
 
     let parked = park::Pins {
@@ -1389,7 +1391,7 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
         #[cfg(feature = "ble")]
         (_, Some((recording, sport, rower, _))) => {
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
-            pages::compose_workout(&workout.titled(sport).with_rower(rower), locale, pages::FACES)
+            pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()), locale, pages::FACES)
         }
         (Page::Battery, _) => {
             pages::compose_battery(charge, power::external_input(), None, Look::new(Side::worn(settings::worn()), locale))
