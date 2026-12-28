@@ -259,3 +259,9 @@ fn the_fingerprint_follows_what_a_central_discovers_and_not_the_values() {
     chars[1].props = Props::INDICATE;
     assert_ne!(table(&[ServiceDecl { chars: chars.leak(), ..CONSOLE }]), table(&[CONSOLE]), "a property");
 }
+
+#[test]
+fn the_fingerprint_is_fnv_1a() {
+    let battery = ServiceDecl { name: "battery", uuid: BluetoothUuid::from_u16(0x180F), chars: &[] };
+    assert_eq!(table(&[battery]), 0x088B_BEF8, "FNV-1a of 00 0F 18");
+}

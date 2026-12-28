@@ -1411,7 +1411,7 @@ impl Link<'_> {
             Request::Status => write_status_line(self.uart, &self.shadow.status(now_ms())),
             Request::Selftest => self.selftest().await,
             Request::Forget => {
-                if self.command(ACI_GAP_CLEAR_SECURITY_DB, &[]).await.is_ok() {
+                if self.command(ACI_GAP_CLEAR_SECURITY_DB, &[]).await.is_ok_and(|r| r.status.is_success()) {
                     BONDED.store(0, Ordering::Relaxed);
                     self.bonds = Some(Listing::EMPTY);
                     self.tell_bonds(Listing::EMPTY);
@@ -1420,6 +1420,8 @@ impl Link<'_> {
                     for link in self.centrals.map(|c| c.map(|c| c.link)).into_iter().flatten() {
                         self.end_forgotten_link(link).await;
                     }
+                } else {
+                    self.uart.write_line("[ble] the bond database was not cleared");
                 }
             }
             Request::ForgetOne(addr) => self.forget_one(addr).await,
@@ -1547,6 +1549,9 @@ impl Link<'_> {
         }
         if core::mem::take(&mut self.check_bonds) {
             self.list_bonds(Listed::Disconnected).await;
+        }
+        if self.changed.settled(self.bonds.as_ref()) {
+            crate::settings::told(gatt::fingerprint(&SERVER));
         }
         if let Some(link) = self.shadow.state().phones.wants_passkey().map(|l| l.link) {
             self.answer_passkey(link).await;
@@ -2048,6 +2053,7 @@ impl Link<'_> {
         let params = &r.params[..r.len.min(r.params.len())];
         let now = Listing::new(params);
         let listed_before = self.bonds.replace(now);
+        self.changed.listed(listed_before.as_ref(), &now);
         BONDED.store(params[0], Ordering::Relaxed);
         BONDED_READ.store(true, Ordering::Relaxed);
         self.tell_bonds(now);
@@ -2125,15 +2131,8 @@ impl Link<'_> {
         if !self.command(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
             return self.uart.write_line("[ble] Service Changed not indicated");
         }
+        self.changed.sent(self.shadow.state(), link);
         self.uart.write_line("[ble] Service Changed indicated: a new GATT table");
-    }
-
-    /// The table is stored once every bond has confirmed Service Changed.
-    fn confirmed(&mut self, link: ConnHandle) {
-        self.uart.write_line("[ble] Service Changed confirmed");
-        if self.changed.confirmed(self.shadow.state(), link, self.bonds.as_ref()) {
-            crate::settings::told(gatt::fingerprint(&SERVER));
-        }
     }
 
     /// `link`'s part of TX's configuration descriptor, found among the chip's links.
@@ -3091,7 +3090,10 @@ impl Link<'_> {
                 }
             }
             VendorEvent::GapProcComplete { procedure, status, .. } => self.scanner.gap_proc_complete(procedure, status, self.uart),
-            VendorEvent::ServerConfirmation { handle, .. } => self.confirmed(handle),
+            VendorEvent::ServerConfirmation { handle, .. } => {
+                self.uart.write_line("[ble] an indication confirmed");
+                self.changed.confirmed(self.shadow.state(), handle);
+            }
             e => {
                 let broken = client::broken(&e).is_some();
                 if !broken {
