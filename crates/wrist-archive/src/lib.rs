@@ -61,6 +61,8 @@ mod card;
 pub mod fake;
 mod index;
 mod lock;
+#[cfg(feature = "sync")]
+pub mod phone;
 mod sector;
 mod shape;
 mod shared;
