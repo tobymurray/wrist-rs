@@ -44,6 +44,12 @@ pub enum Then {
 }
 
 impl<E> NotKept<E> {
+    /// Not only for want of an archive, or for a pin that will be let go.
+    #[must_use]
+    pub const fn is_failure(&self) -> bool {
+        !matches!(self, Self::Archive(Error::Unclaimed | Error::Pinned))
+    }
+
     #[must_use]
     pub const fn then(&self) -> Then {
         match self {
@@ -74,6 +80,17 @@ pub struct Again {
     pub later: bool,
     /// Once a pin is let go ([`Turns::unpinned`](crate::Turns::unpinned)).
     pub unpinned: bool,
+    /// A workout failed to be kept.
+    pub failed: bool,
+}
+
+impl Again {
+    /// Whether the wearer is to be told that a workout was not kept, once no more tries follow this
+    /// pass; `told` if they were before it.
+    #[must_use]
+    pub const fn tells(self, told: bool) -> bool {
+        self.failed || (told && self.unpinned)
+    }
 }
 
 /// Goes once over the workouts `next` gives, each the oldest after the number it is told, and has
@@ -87,6 +104,7 @@ pub async fn pass<E>(
     while let Some(s) = next(last).await {
         last = s.header.id;
         let Err(e) = put(&s).await else { continue };
+        again.failed |= e.is_failure();
         match e.then() {
             Then::Next => {}
             Then::NextThenUnpinned => again.unpinned = true,

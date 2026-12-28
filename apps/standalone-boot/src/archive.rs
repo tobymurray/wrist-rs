@@ -85,6 +85,10 @@ pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
+    #[cfg(feature = "emmc-write")]
+    if args.trim_ascii().is_empty() {
+        crate::keep::report(uart).await;
+    }
     if drive::wanted() == drive::Shown::Archive {
         return uart.write_line("[archive] it is the drive's (`drive off`)");
     }

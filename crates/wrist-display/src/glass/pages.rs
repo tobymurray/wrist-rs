@@ -547,6 +547,8 @@ pub struct Workout {
     /// What the strap is doing, shown without a heart rate.
     pub state: Option<Msg>,
     pub recording: Recording,
+    /// A finished workout failed to be archived, said in place of the room for the next.
+    pub unarchived: bool,
 }
 
 /// A workout being recorded, or not.
@@ -597,7 +599,7 @@ impl Workout {
     #[must_use]
     pub fn of(sensor: &Sensor, recording: Recording) -> Self {
         let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
-        Self { title: Kind::Cardio, rower: None, symbol: sensor.symbol, bpm, state: sensor.state, recording }
+        Self { title: Kind::Cardio, rower: None, symbol: sensor.symbol, bpm, state: sensor.state, recording, unarchived: false }
     }
 
     /// The same page under `title`.
@@ -610,6 +612,12 @@ impl Workout {
     #[must_use]
     pub const fn with_rower(self, rower: Option<RowerState>) -> Self {
         Self { rower, ..self }
+    }
+
+    /// The same page with a finished workout not archived, or not.
+    #[must_use]
+    pub const fn with_unarchived(self, unarchived: bool) -> Self {
+        Self { unarchived, ..self }
     }
 }
 
@@ -646,10 +654,10 @@ const WORKOUT_ROUTE: [i32; 5] = [120, 142, 170, 192, 212];
 const WORKOUT_STOP: i32 = 124;
 const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 
-/// The strap's symbol over the title; before a workout the strap, the room for one and what
-/// Select does or why it did not, or once Select warned, the room for more; during one the time
-/// since it started, the receiver if it records a route, the heart rate, the laps and how to stop
-/// it; once Select is held, the stop's question.
+/// The strap's symbol over the title; before a workout the strap, the room for one or that one was
+/// not archived, and what Select does or why it did not, or once Select warned, the room for more;
+/// during one the time since it started, the receiver if it records a route, the heart rate, the
+/// laps and how to stop it; once Select is held, the stop's question.
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
@@ -692,7 +700,9 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
             if rower == Some(RowerState::Connecting) {
                 b.at(faces.id, heart_at[1], |l| locale.message(l, Msg::WorkoutRowerBack));
             }
-            if let Some(s) = room_s {
+            if w.unarchived {
+                b.at(faces.id, room_at, |l| l.tinted(Tint::Amber, |l| locale.message(l, Msg::WorkoutArchiveFailed)));
+            } else if let Some(s) = room_s {
                 b.at(faces.id, room_at, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
             }
             if let Some(on) = route {

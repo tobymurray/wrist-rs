@@ -299,3 +299,23 @@ fn the_route_and_its_receiver_are_visible_on_the_workout_page() {
     let stopping = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 5, laps: 0, confirm: true, route: Some(Gnss::Silent) });
     assert_eq!(texts(&stopping)[1..], ["WORKOUT", "Stop?", "select: stop", "back: keep going"], "the stop's question alone");
 }
+
+/// A finished workout not archived is said, in amber, where the room for the next was.
+#[test]
+fn a_workout_not_archived_is_said_before_the_next_and_not_during_it() {
+    for (route, gps) in [(None, None), (Some(true), Some("GPS on"))] {
+        for room_s in [Some(540), None] {
+            let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s, refused: None, route }).with_unarchived(true);
+            let shown = texts(&w);
+            assert_eq!(shown[..3], ["WORKOUT", "none chosen", "archive failed"]);
+            assert_eq!(shown.last().unwrap(), "Select starts");
+            assert_eq!(gps.is_some(), shown.iter().any(|l| l.contains("GPS on")));
+            let (glass, short) = compose_workout(&w, &EN_GB, FACES);
+            assert_eq!(short, 0);
+            let line = glass.lines().find(|l| l.text() == "archive failed").unwrap();
+            assert!(line.glyphs().all(|g| g.tint == Tint::Amber));
+        }
+    }
+    let running = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 5, laps: 0, confirm: false, route: None });
+    assert_eq!(texts(&running.with_unarchived(true)), texts(&running));
+}

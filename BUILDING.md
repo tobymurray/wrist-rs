@@ -156,7 +156,10 @@ the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes 
 that run is blank, or if told `discard`. Each finished workout then goes there from the log. If a record
 that no longer reads stops that, `archive give up` loses the record and goes on.
 
-`archive check`, in any build, reads every record and lists those that are not as they were written.
+A workout that still fails to go there after a few tries shows `archive failed` on the workout
+page until it does or is marked archived. `archive` then says how many tries have failed and why
+the last did, which outlasts a restart, and `archive check`, in any build, reads every record and
+lists those that are not as they were written.
 
 Indoor rowing, chosen from the sport list, records from a Concept2 PM5. Choose Connect on the
 PM5 and disconnect other apps from it first. With no PM5 chosen its workout page shows

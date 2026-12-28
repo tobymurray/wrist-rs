@@ -219,7 +219,11 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     }
     for (strap, sensor) in [("none", Sensor::NONE), ("radio-off", Sensor::of(&core(PhoneStatus::Off, Some(PeerState::Connecting))))] {
         for (what, recording) in workouts() {
-            all.push((format!("workout-{what}-{strap}"), compose_workout(&Workout::of(&sensor, recording), &EN_GB, faces)));
+            let w = Workout::of(&sensor, recording);
+            all.push((format!("workout-{what}-{strap}"), compose_workout(&w, &EN_GB, faces)));
+            if matches!(recording, Recording::Ready { .. }) {
+                all.push((format!("workout-{what}-{strap}-unarchived"), compose_workout(&w.with_unarchived(true), &EN_GB, faces)));
+            }
         }
     }
     let wanted = core(PhoneStatus::Off, Some(PeerState::Connecting));

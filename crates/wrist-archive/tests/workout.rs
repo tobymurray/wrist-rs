@@ -237,24 +237,37 @@ fn a_card_that_is_away_ends_a_pass_to_be_made_again() {
 fn a_pass_tells_what_waits_for_a_pin() {
     let mut log = log();
     let all = [700, 900].map(|seconds| record(&mut log, seconds));
-    for (e, later, unpinned) in [
-        (Error::Pinned, false, true),
-        (Error::ReadBack, true, false),
-        (Error::Differs, false, false),
-        (Error::Card(Fault::Failed), true, false),
+    for (e, later, unpinned, failed) in [
+        (Error::Pinned, false, true, false),
+        (Error::ReadBack, true, false, true),
+        (Error::Differs, false, false, true),
+        (Error::Card(Fault::Failed), true, false, true),
+        (Error::Unclaimed, false, false, false),
     ] {
         let again = block_on(pass(
             async |last| all.iter().find(|s| s.header.id > last).copied(),
             async |_| Err(NotKept::Archive(e)),
         ));
-        assert_eq!(again, Again { later, unpinned }, "{e:?}");
+        assert_eq!(again, Again { later, unpinned, failed }, "{e:?}");
     }
     let mut errors = [Error::Pinned, Error::Card(Fault::Failed)].into_iter();
     let again = block_on(pass(
         async |last| all.iter().find(|s| s.header.id > last).copied(),
         async |_| Err(NotKept::Archive(errors.next().unwrap())),
     ));
-    assert_eq!(again, Again { later: true, unpinned: true });
+    assert_eq!(again, Again { later: true, unpinned: true, failed: true });
+}
+
+#[test]
+fn the_wearer_is_told_until_every_workout_is_kept() {
+    let kept = Again::default();
+    let failed = Again { failed: true, ..kept };
+    let pinned = Again { unpinned: true, ..kept };
+    for told in [false, true] {
+        assert!(failed.tells(told));
+        assert!(!kept.tells(told));
+        assert_eq!(pinned.tells(told), told);
+    }
 }
 
 #[test]

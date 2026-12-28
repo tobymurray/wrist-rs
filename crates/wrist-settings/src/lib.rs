@@ -2,6 +2,7 @@
 #![no_std]
 
 pub mod alarms;
+pub mod failures;
 mod journal;
 
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
