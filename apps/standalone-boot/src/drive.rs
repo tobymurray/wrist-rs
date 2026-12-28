@@ -1,19 +1,20 @@
 //! The watch as a read-only USB drive: the archive's files, or `USR` as it stands, to back up.
 
+use core::fmt::Write as _;
 use core::future::{pending, ready, Future};
 
 use embassy_futures::select::{select, Either};
 use embassy_stm32::uid;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::Timer;
+use embassy_time::{Instant, Timer};
 use embassy_usb::class::msc::device::{AsyncBlockDevice, Config, MscClass};
 use static_cell::ConstStaticCell;
 use wrist_archive::{File, Volume};
 use wrist_disk::area::USR;
 use wrist_disk::{Sector, SECTOR};
 pub use wrist_logic::drive::Shown;
-use wrist_logic::drive::{Link, Shows};
+use wrist_logic::drive::{Failures, Link, Shows};
 
 use crate::archive::{self, Watch};
 use crate::console::{host_active, Usb};
@@ -73,7 +74,21 @@ enum Medium<'a> {
     Usr,
 }
 
-impl AsyncBlockDevice for Medium<'_> {
+impl Medium<'_> {
+    async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), archive::Error> {
+        match self {
+            Self::Files(volume) => volume.read(&mut *archive::hold().await?, at, out).await,
+            Self::Usr => Ok(disk::read(USR, at, out).await?),
+        }
+    }
+}
+
+struct Drive<'a> {
+    medium: Medium<'a>,
+    failures: Failures,
+}
+
+impl AsyncBlockDevice for Drive<'_> {
     type Error = ();
 
     fn block_size(&self) -> u32 {
@@ -82,21 +97,24 @@ impl AsyncBlockDevice for Medium<'_> {
     }
 
     fn block_count(&self) -> u32 {
-        match self {
-            Self::Files(volume) => volume.sectors(),
-            Self::Usr => USR.sectors,
+        match &self.medium {
+            Medium::Files(volume) => volume.sectors(),
+            Medium::Usr => USR.sectors,
         }
     }
 
     async fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
         let sectors = Sector::of_bytes(buf).ok_or(())?;
-        match self {
-            Self::Files(volume) => {
-                let mut archive = archive::hold().await.map_err(|_| ())?;
-                volume.read(&mut archive, lba, sectors).await.map_err(|_| ())
+        let Err(e) = self.medium.read(lba, sectors).await else { return Ok(()) };
+        if let Some(unsaid) = self.failures.failed(Instant::now().as_millis()) {
+            let mut out = Uart::best_effort().lines();
+            let _ = write!(out, "[drive] sector {lba} not read: {e:?}");
+            if unsaid > 0 {
+                let _ = write!(out, "; {unsaid} more failed since the last said");
             }
-            Self::Usr => disk::read(USR, lba, sectors).await.map_err(|_| ()),
+            out.write_line("");
         }
+        Err(())
     }
 
     fn write_blocks(&mut self, _: u32, _: &[u8]) -> impl Future<Output = Result<(), ()>> {
@@ -142,7 +160,7 @@ pub async fn run<'d>(
 async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memory: &mut Memory) {
     let uart = Uart::best_effort();
     let Some(class) = class else { return pending().await };
-    let mut medium = match what {
+    let medium = match what {
         Shown::Nothing => return pending().await,
         Shown::Usr => Medium::Usr,
         Shown::Archive => match Volume::open(&Watch, memory.table).await {
@@ -150,7 +168,8 @@ async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memor
             Err(e) => return archive::write_error(uart, e),
         },
     };
-    match select(class.run(&mut medium, Sector::bytes_of(memory.buffer)), left_alone()).await {
+    let mut drive = Drive { medium, failures: Failures::default() };
+    match select(class.run(&mut drive, Sector::bytes_of(memory.buffer)), left_alone()).await {
         Either::First(_) => uart.write_line("[drive] ejected"),
         Either::Second(()) => uart.write_line("[drive] off: no computer took it"),
     }
