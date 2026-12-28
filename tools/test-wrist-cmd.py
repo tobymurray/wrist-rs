@@ -30,6 +30,27 @@ class Relay(unittest.TestCase):
             wrist_cmd.main()
         self.assertEqual([c.args[0] for c in out.write.call_args_list if c.args[0]], ['a\n', 'b\n'])
 
+    def run_until_the_port_goes(self, commands, gone):
+        port = mock.Mock()
+        port.read.side_effect = [b'[drive] the USB link starts again with it changed\n', gone]
+        with mock.patch.object(wrist_cmd.wrist_port, 'open_console', return_value=port), \
+                mock.patch.object(wrist_cmd.wrist_port, 'write_command'), mock.patch.object(wrist_cmd.time, 'sleep'), \
+                mock.patch.object(sys, 'argv', ['wrist-cmd.py', commands]), \
+                mock.patch('sys.stdout') as out:
+            wrist_cmd.main()
+        return out.write.call_args.args[0]
+
+    def test_a_port_that_goes_away_as_asked_is_no_failure(self):
+        for commands in ['drive on', 'drive off', 'boot; reset']:
+            self.assertIn('the port went away, as', self.run_until_the_port_goes(commands, wrist_cmd.serial.SerialException))
+
+    def test_a_port_that_goes_away_otherwise_is_one_line_and_a_failure(self):
+        for commands in ['archive check', 'drive on;archive']:
+            for gone in [wrist_cmd.serial.SerialException, wrist_cmd.termios.error]:
+                with self.assertRaises(SystemExit) as e:
+                    self.run_until_the_port_goes(commands, gone)
+                self.assertEqual(e.exception.code, "the watch's port went away")
+
 
 if __name__ == '__main__':
     unittest.main()
