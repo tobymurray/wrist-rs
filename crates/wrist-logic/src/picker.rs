@@ -209,6 +209,7 @@ impl<A: Copy + PartialEq> Picker<A> {
     /// The radio went, whatever the scan did.
     pub fn radio_off(&mut self) {
         self.scan = Scan::Off;
+        self.refused = false;
     }
 
     /// The scan is over: ended, stopped, or never started (`refused`).
@@ -322,8 +323,8 @@ impl<A: Copy + PartialEq> Picker<A> {
         choice.filter(|_| !self.refused)
     }
 
-    /// The last press was a Select refused by [`Self::pick_unless_held`], and the sensor is still
-    /// `held`.
+    /// The last thing done was a Select refused by [`Self::pick_unless_held`], and the sensor is
+    /// still `held`.
     #[must_use]
     pub const fn refused(&self, held: bool) -> bool {
         self.refused && held
@@ -526,6 +527,17 @@ mod tests {
         assert!(!p.refused(false));
         // Let go, the same Select is taken.
         assert_eq!((p.pick_unless_held(false), p.refused(true)), (Some(Choice::Sensor(1)), false));
+    }
+
+    /// With the radio gone Select looks again, held or not.
+    #[test]
+    fn a_refusal_ends_with_the_radio() {
+        let mut p = chosen(9, Name::of(b"mine"), false);
+        p.pick();
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (None, true));
+        p.radio_off();
+        assert!(!p.refused(true));
+        assert_eq!(p.pick_unless_held(true), Some(Choice::LookAgain));
     }
 
     #[test]
