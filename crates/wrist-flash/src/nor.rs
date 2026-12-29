@@ -19,7 +19,7 @@ pub struct Unreadable;
 /// On the watch each call is one flash operation (DS13543 Table 80 times them).
 pub trait Flash {
     /// Why a program or erase failed.
-    type Error;
+    type Error: Copy;
 
     /// How many pages the store owns, the same on every call.
     fn pages(&self) -> u16;

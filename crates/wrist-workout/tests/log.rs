@@ -17,7 +17,7 @@ use wrist_workout::record::{Kind, Plan, Recent, RECENT};
 use wrist_workout::sample::Sample;
 use wrist_workout::{
     Channels, Ending, Error, Flash, Header, Log, Loss, Nonce, Pick, Scanned, Start, Summary,
-    WorkoutId, MAX_PAGES, NO_READING,
+    Unreadable, WorkoutId, MAX_PAGES, NO_READING,
 };
 
 /// Seconds of heart rate a quad-word holds.
@@ -2217,26 +2217,32 @@ fn a_full_quad_word_of_unknown_channels_counts_no_seconds() {
     assert_eq!(read([full(0), samples(20, 3)]).duration, 23);
 }
 
-/// A page change the flash fails at its erase or its header, then the start tried again: it
-/// takes the page once, adding no retire mark and counting each activity dropped once.
+/// A page change the flash fails at its erase or at both copies of its header, then the start tried
+/// again: it takes the page once, adding no retire mark and counting each activity dropped once.
 #[test]
 fn a_start_after_a_failed_page_change_takes_the_page_once() {
     for archived in [false, true] {
-        // The two retire marks, the erase, the page header.
-        for failing in [3, 4] {
+        // The two retire marks, the erase, the page header's copies.
+        for failing in [&[3][..], &[4, 5]] {
             let mut log = mount(two_pages_full(1).into_inner());
             if archived {
                 for id in 1..=3 {
                     log.mark_archived(name(id)).unwrap();
                 }
             }
-            log.flash().fail_after(failing);
+            for &n in failing {
+                log.flash().fail_after(n);
+            }
             assert_eq!(begin(&mut log, START), Err(Error::Flash(FakeError::Failed)));
             assert_eq!(begin(&mut log, START), Ok(4));
             let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.nonce.get()).collect();
-            assert_eq!(ids, [4], "archived {archived}, failing {failing}");
+            assert_eq!(ids, [4], "archived {archived}, failing {failing:?}");
             let dropped = if archived { 0 } else { 3 };
-            assert_eq!(log.dropped_unarchived(), dropped, "archived {archived}, failing {failing}");
+            assert_eq!(
+                log.dropped_unarchived(),
+                dropped,
+                "archived {archived}, failing {failing:?}"
+            );
             assert_eq!(retire_marks(log.flash(), 1).len(), 2);
             assert_eq!(log.flash().reprograms(), 0);
         }
@@ -2263,27 +2269,32 @@ fn retire_marks_spent_and_a_failed_erase_are_not_tried_again() {
     assert_eq!(log.flash().reprograms(), 0);
 }
 
-/// A sample whose quad-word needs a new page, the flash failing that page's erase or header:
-/// the sample is held, the next one takes the page, and every second reads back.
+/// The second a recording on an empty log takes its second page at.
+fn page_change() -> u32 {
+    let mut log = mount(FakeFlash::new(3, 1));
+    begin(&mut log, START).unwrap();
+    let mut t = 0;
+    while log.flash().erases(1) == 0 {
+        log.heart_rate(t, Some(100)).unwrap();
+        t += 1;
+    }
+    t - 1
+}
+
+/// A sample whose quad-word needs a new page, the flash failing that page's erase or both copies of
+/// its header: the sample is held, the next one takes the page, and every second reads back.
 #[test]
 fn a_sample_after_a_failed_page_change_keeps_every_second() {
-    let change = {
-        let mut log = mount(FakeFlash::new(3, 1));
-        begin(&mut log, START).unwrap();
-        let mut t = 0;
-        while log.flash().erases(1) == 0 {
-            log.heart_rate(t, Some(100)).unwrap();
-            t += 1;
-        }
-        t - 1
-    };
-    // The erase, the page header.
-    for failing in [1, 2] {
+    let change = page_change();
+    // The erase, the page header's copies.
+    for failing in [&[1][..], &[2, 3]] {
         let mut log = mount(FakeFlash::new(3, 1));
         let id = begin(&mut log, START).unwrap();
         let mut issued = vec![Ev::Start(header(id))];
         record(&mut log, 0..change, &mut issued);
-        log.flash().fail_after(failing);
+        for &n in failing {
+            log.flash().fail_after(n);
+        }
         record(&mut log, change..change + 1, &mut issued);
         assert_eq!(u32::from(log.buffered()), PER_QUAD);
         record(&mut log, change + 1..change + 30, &mut issued);
@@ -2291,9 +2302,162 @@ fn a_sample_after_a_failed_page_change_keeps_every_second() {
         issued.push(Ev::End(change + 30, Ending::Stopped));
         let mut log = mount(log.into_inner());
         let s = list(&mut log)[0];
-        assert_eq!(events(log.flash(), &s), issued, "failing {failing}");
+        assert_eq!(events(log.flash(), &s), issued, "failing {failing:?}");
         assert_eq!(log.into_inner().reprograms(), 0);
     }
+}
+
+/// Flash whose erases leave something in the quad-words `refuses` picks by page and quad-word.
+struct Refusing {
+    f: FakeFlash,
+    refuses: fn(u16, u16) -> bool,
+}
+
+impl Flash for Refusing {
+    type Error = FakeError;
+
+    fn pages(&self) -> u16 {
+        self.f.pages()
+    }
+
+    fn read(&mut self, page: u16, quad: u16) -> Result<[u8; QUAD], Unreadable> {
+        self.f.read(page, quad)
+    }
+
+    fn program(&mut self, page: u16, quad: u16, data: &[u8; QUAD]) -> Result<(), FakeError> {
+        if (self.refuses)(page, quad) {
+            self.f.mark_programmed(page, quad);
+        }
+        self.f.program(page, quad, data)
+    }
+
+    fn erase(&mut self, page: u16) -> Result<(), FakeError> {
+        self.f.erase(page)
+    }
+}
+
+/// A page with one quad-word bad for good, where a copy of its header goes: it is used all the
+/// same, and reads back after a reset.
+#[test]
+fn either_copy_of_a_page_s_header_makes_the_page() {
+    let refuses: [fn(u16, u16) -> bool; 2] =
+        [|page, quad| (page, quad) == (1, 0), |page, quad| (page, quad) == (1, HEADER_COPY)];
+    for refuses in refuses {
+        let mut log = Log::mount(Refusing { f: FakeFlash::new(3, 1), refuses }).unwrap().0;
+        let end = page_change() + 30;
+        log.start(nonce(1), START).unwrap();
+        for t in 0..end {
+            log.heart_rate(t, Some(100)).unwrap();
+        }
+        log.stop(end).unwrap();
+        log.start(nonce(2), START).unwrap();
+        assert_eq!((log.flash().f.erases(1), log.flash().f.erases(2)), (1, 0));
+        let mut log = mount(log.into_inner().f);
+        let all = list(&mut log);
+        assert_eq!((all[0].samples, all[0].ending), (end, Ending::Stopped));
+        assert_eq!(all[1].header.nonce, nonce(2));
+    }
+}
+
+/// While a page refuses its header, a recording that needs it erases it ever more rarely, and goes
+/// on in it once it takes one.
+#[test]
+fn a_page_that_refuses_its_header_is_not_erased_every_second() {
+    let mut log =
+        Log::mount(Refusing { f: FakeFlash::new(3, 1), refuses: |_, _| false }).unwrap().0;
+    log.start(nonce(1), START).unwrap();
+    let mut t = 0;
+    let mut second = |log: &mut Log<Refusing>| {
+        let r = log.heart_rate(t, Some(100));
+        t += 1;
+        r
+    };
+    second(&mut log).unwrap();
+    log.flash().refuses = |_, _| true;
+    while log.flash().f.erases(1) == 0 {
+        let _ = second(&mut log);
+    }
+    for (erases, tries) in (1..).zip([0, 1, 3, 7, 15, 31, 63, 63, 63]) {
+        for _ in 0..tries {
+            assert!(second(&mut log).is_err());
+            assert_eq!(log.flash().f.erases(1), erases, "{tries}");
+        }
+        assert!(second(&mut log).is_err());
+        assert_eq!(log.flash().f.erases(1), erases + 1, "{tries}");
+    }
+    log.flash().refuses = |_, _| false;
+    while second(&mut log).is_err() {}
+    assert_eq!((log.flash().f.erases(1), log.flash().f.erases(2)), (11, 0));
+    assert_eq!(u32::from(log.buffered()), 1);
+}
+
+/// A recording at its page change on flash whose erases leave something in every quad-word of the
+/// page for `spell` seconds, and work from then on; the next second.
+fn after_erases_that_left_something(spell: u32) -> (Log<Refusing>, u32) {
+    let mut log =
+        Log::mount(Refusing { f: FakeFlash::new(3, 1), refuses: |_, _| false }).unwrap().0;
+    log.start(nonce(1), START).unwrap();
+    let change = page_change();
+    for t in 0..change + spell {
+        log.flash().refuses = if t < change { |_, _| false } else { |page, _| page == 1 };
+        let _ = log.heart_rate(t, Some(100));
+    }
+    log.flash().refuses = |_, _| false;
+    (log, change + spell)
+}
+
+/// An erase that leaves something in the page is made again at the next second, with nothing lost,
+/// and after a while of them the page is had again within about as long, or a minute.
+#[test]
+fn an_erase_that_left_something_is_soon_made_again() {
+    let (mut log, t) = after_erases_that_left_something(1);
+    log.heart_rate(t, Some(100)).unwrap();
+    assert_eq!((log.loss(), log.flash().f.erases(1)), (None, 2));
+    for spell in [2, 10, 60, 200] {
+        let (mut log, t) = after_erases_that_left_something(spell);
+        assert!((t..=t + spell.min(63)).any(|t| log.heart_rate(t, Some(100)).is_ok()), "{spell}");
+    }
+}
+
+#[test]
+fn a_stop_and_a_start_wait_for_no_tries() {
+    let (mut log, t) = after_erases_that_left_something(200);
+    log.stop(t).unwrap();
+    let s = log.find(name(1)).unwrap();
+    assert_eq!((s.samples, s.duration, s.ending), (page_change() + 1, t, Ending::Stopped));
+
+    let (mut log, t) = after_erases_that_left_something(200);
+    log.flash().refuses = |page, _| page == 1;
+    assert!(log.stop(t).is_err());
+    log.flash().refuses = |_, _| false;
+    log.start(nonce(2), START).unwrap();
+}
+
+#[test]
+fn a_header_reported_failed_that_reads_makes_the_page() {
+    let mut log = mount(FakeFlash::new(3, 1));
+    begin(&mut log, START).unwrap();
+    let change = page_change();
+    for t in 0..change {
+        log.heart_rate(t, Some(100)).unwrap();
+    }
+    log.flash().misreport_after(2);
+    log.flash().misreport_after(3);
+    log.heart_rate(change, Some(100)).unwrap();
+    assert_eq!((log.buffered(), log.flash().erases(1)), (0, 1));
+}
+
+/// A page whose erase left the header of its last use in its first quad-word, so that only the
+/// second copy of the new one went in, is read by that.
+#[test]
+fn a_header_an_erase_left_does_not_hide_the_page() {
+    let mut f = FakeFlash::new(3, 1);
+    handmade(&mut f, 0, 4, None, &[Entry::Activity(header(1)), samples(0, 10)]);
+    handmade(&mut f, 1, 2, None, &[samples(10, 10), marker(Marker::Stop, 20)]);
+    let new = Entry::Page { seq: 5, continuing: Nonce::new(1), ring: 3 };
+    *f.raw(1, HEADER_COPY).unwrap() = new.encode();
+    let s = list(&mut mount(f))[0];
+    assert_eq!((s.samples, s.ending), (20, Ending::Stopped));
 }
 
 /// Every activity, listed `steps` quad-words at a time.

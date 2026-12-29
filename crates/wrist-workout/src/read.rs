@@ -37,13 +37,16 @@ pub(crate) fn read_quad<F: Flash>(f: &mut F, page: u16, quad: u16) -> Quad {
     f.read(page, quad).map_or(Quad::Invalid, |q| Quad::decode(&q, ring))
 }
 
+/// By the newer copy: an erase may leave one of the page's last use, which refuses the new one.
 pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
-    for quad in [HEADER_QUAD, HEADER_COPY_QUAD] {
-        if let Quad::Entry(Entry::Page { seq, continuing, .. }) = read_quad(f, page, quad) {
-            return PageState::Valid { seq, continuing };
-        }
-    }
-    PageState::Other
+    [HEADER_QUAD, HEADER_COPY_QUAD]
+        .into_iter()
+        .filter_map(|quad| match read_quad(f, page, quad) {
+            Quad::Entry(Entry::Page { seq, continuing, .. }) => Some((seq, continuing)),
+            _ => None,
+        })
+        .max_by_key(|&(seq, _)| seq)
+        .map_or(PageState::Other, |(seq, continuing)| PageState::Valid { seq, continuing })
 }
 
 /// The ring: its pages and the newest one, the head, with its sequence number. Pages are

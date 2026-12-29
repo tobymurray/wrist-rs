@@ -150,7 +150,21 @@ pub struct Log<F: Flash> {
     taken: u32,
     /// The sizes, in quad-words, of the newest activities that ended.
     recent: Recent,
+    refused: Option<Refused<F::Error>>,
 }
+
+/// The page after the head was erased and holds no copy of its header. A recording asks for it every
+/// second: it is erased again at once, then after ever more tries.
+#[derive(Clone, Copy, Debug)]
+struct Refused<E> {
+    /// The tries before the next erase, and how many there were after the last.
+    left: u16,
+    wait: u16,
+    error: E,
+}
+
+/// The most tries between two erases of a page that refuses its header.
+const WAIT_MAX: u16 = 63;
 
 /// The stored activities, listed a few quad-words at a time ([`Log::scan_step`]) as the log
 /// stood when [`Log::scan`] began: what is recorded meanwhile is left out.
@@ -217,6 +231,7 @@ impl<F: Flash> Log<F> {
             unarchived,
             taken: 0,
             recent: recovery.recent,
+            refused: None,
         };
         if let Some(open) = recovery.last.filter(|s| s.ending == Ending::Open) {
             // Placed as the activity's own entry would be: where `recovery.close` says, or on
@@ -513,6 +528,8 @@ impl<F: Flash> Log<F> {
             channels: start.channels,
             zone_quarters: start.zone_quarters,
         };
+        // Asked for once, not every second.
+        self.refused = None;
         // Its mark goes in the quad-word after it.
         let Entry::Activity(header) = self.place(Entry::Activity(header), true, 2)? else {
             return Err(Error::Unsupported);
@@ -740,6 +757,8 @@ impl<F: Flash> Log<F> {
         if elapsed < r.cursor {
             return Err(Error::TimeWentBack);
         }
+        // Asked for once, not every second.
+        self.refused = None;
         // The reserve every other entry leaves holds these and the stop.
         let flushed = self.flush_with(false);
         if flushed.is_err() {
@@ -839,6 +858,10 @@ impl<F: Flash> Log<F> {
         if self.full() {
             return Err(Error::Full);
         }
+        if let Some(r) = self.refused.as_mut().filter(|r| r.left > 0) {
+            r.left = r.left.saturating_sub(1);
+            return Err(Error::Flash(r.error));
+        }
         let next = self.next();
         let dropping = u32::from(self.unarchived_on(next));
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
@@ -872,11 +895,21 @@ impl<F: Flash> Log<F> {
             self.recent.forget(next);
         }
         erased.map_err(Error::Flash)?;
-        let header =
-            Entry::Page { seq, continuing: self.rec.map(|r| r.id.nonce), ring: self.n }.encode();
-        self.f.program(next, HEADER_QUAD, &header).map_err(Error::Flash)?;
-        // The first copy makes the page; the second only guards it.
+        let continuing = self.rec.map(|r| r.id.nonce);
+        let header = Entry::Page { seq, continuing, ring: self.n }.encode();
+        let first = self.f.program(next, HEADER_QUAD, &header);
         let _ = self.f.program(next, HEADER_COPY_QUAD, &header);
+        if let Err(e) = first {
+            // Read back after an error, as an entry is: either copy makes the page.
+            if page_state(&mut self.f, next) != (PageState::Valid { seq, continuing }) {
+                let wait = self
+                    .refused
+                    .map_or(0, |r| r.wait.saturating_mul(2).saturating_add(1).min(WAIT_MAX));
+                self.refused = Some(Refused { left: wait, wait, error: e });
+                return Err(Error::Flash(e));
+            }
+        }
+        self.refused = None;
         self.head = Some((next, seq));
         self.pos = FIRST_ENTRY;
         Ok(())
@@ -895,7 +928,7 @@ impl Log<crate::fake::FakeFlash> {
         let mut f = self.f.clone();
         let mut highest = 0;
         for page in 0..self.n {
-            for quad in HEADER_QUAD..=LAST_ENTRY {
+            for quad in HEADER_QUAD..=HEADER_COPY_QUAD {
                 if let Quad::Entry(
                     Entry::Activity(Header { nonce, .. })
                     | Entry::Page { continuing: Some(nonce), .. },
