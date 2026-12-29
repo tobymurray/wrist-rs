@@ -323,8 +323,8 @@ impl<A: Copy + PartialEq> Picker<A> {
         choice.filter(|_| !self.refused)
     }
 
-    /// The last thing done was a Select refused by [`Self::pick_unless_held`], and the sensor is
-    /// still `held`.
+    /// [`Self::pick_unless_held`] refused the last Select, the cursor has not moved since, and the
+    /// sensor is still `held`.
     #[must_use]
     pub const fn refused(&self, held: bool) -> bool {
         self.refused && held
@@ -543,6 +543,7 @@ mod tests {
     #[test]
     fn a_held_sensor_still_lets_the_scan_run_again() {
         let mut p = Picker::<u8>::open();
+        assert!(!p.refused(true));
         assert_eq!((p.pick_unless_held(true), p.refused(true)), (None, false));
         p.ended(false);
         assert_eq!((p.pick_unless_held(true), p.refused(true)), (Some(Choice::LookAgain), false));
