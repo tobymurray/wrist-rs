@@ -5,8 +5,6 @@ use crate::picker::{window_start, ROWS};
 use crate::time::alarms::{Alarm, Alarms, Days, DAY};
 
 const NEW_AT: u16 = 7 * 60;
-/// How far a short press moves the minute; a long one moves it by one.
-const MINUTE_STEP: u16 = 5;
 
 /// A row of the editor's list: adding an alarm, then each alarm by its minute.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,28 +56,18 @@ pub struct Draft {
 impl Draft {
     const NEW: Self = Self { of: None, at: NEW_AT, days: Days::ONCE, field: Field::Hour };
 
-    fn moved(self, up: bool, long: bool) -> Self {
+    fn moved(self, up: bool) -> Self {
         let (hour, minute) = (self.at / 60, self.at % 60);
-        let step = |v: u16, by: u16, of: u16| if up { (v + by) % of } else { (v + of - by) % of };
-        match (self.field, long) {
-            (Field::Hour, false) => Self { at: step(hour, 1, 24) * 60 + minute, ..self },
-            // To the next multiple, from a minute between two.
-            (Field::Minute, false) => {
-                let by = match (minute % MINUTE_STEP, up) {
-                    (0, _) => MINUTE_STEP,
-                    (past, true) => MINUTE_STEP - past,
-                    (past, false) => past,
-                };
-                Self { at: hour * 60 + step(minute, by, 60), ..self }
-            }
-            (Field::Minute, true) => Self { at: hour * 60 + step(minute, 1, 60), ..self },
-            (Field::Days, false) => {
+        let step = |v: u16, of: u16| if up { (v + 1) % of } else { (v + of - 1) % of };
+        match self.field {
+            Field::Hour => Self { at: step(hour, 24) * 60 + minute, ..self },
+            Field::Minute => Self { at: hour * 60 + step(minute, 60), ..self },
+            Field::Days => {
                 let n = Days::CHOICES.len();
                 // Down goes on through the choices, as down a list; from days not among them, to the first.
                 let next = Days::CHOICES.iter().position(|&(d, _)| d == self.days).map_or(0, |i| (i + if up { n - 1 } else { 1 }) % n);
                 Self { days: Days::CHOICES[next].0, ..self }
             }
-            (Field::Hour | Field::Days, true) => self,
         }
     }
 }
@@ -130,8 +118,8 @@ impl Editor {
         match (self, press.button, press.long) {
             // The console deleted it, and the page shows the list from its top.
             (Self::List(ListRow::At(at)) | Self::Chosen(at, _), ..) if alarms.get(at).is_none() => Self::List(ListRow::New).press(press, alarms),
-            (Self::Setting(draft), Up | Down, long) => (Some(Self::Setting(draft.moved(press.button == Up, long))), None),
             (_, _, true) => stay,
+            (Self::Setting(draft), Up | Down, _) => (Some(Self::Setting(draft.moved(press.button == Up))), None),
             (Self::List(row), Up | Down, _) => (Some(Self::List(step(alarms, row, press.button == Down))), None),
             (Self::List(ListRow::New), Select, _) => (Some(Self::Setting(Draft::NEW)), None),
             (Self::List(ListRow::At(at)), Select, _) => (Some(Self::Chosen(at, Choice::Turn)), None),

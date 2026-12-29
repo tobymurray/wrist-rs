@@ -26,7 +26,7 @@ Installing replaces the watch's kernel, at your own risk.
 - Lights the face when you press a button. From the face, Down opens the glances (heart rate, alarms,
   battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The settings hold
   the heart strap, the rowing machine, how the watch is worn, and the version. Up and Down go round
-  each of them; Select opens the row marked, Back goes back one step,
+  each of them, eight steps a second when held; Select opens the row marked, Back goes back one step,
   and holding Back returns to the face. An arrow before a list's name says Back goes to another list
   rather than to the face. While a workout records, Select on the face goes straight to
   it; otherwise holding Select there opens the last sport. Left alone, a glance returns to
@@ -42,8 +42,7 @@ Installing replaces the watch's kernel, at your own risk.
   survives restarts.
 - Any number of alarms, each once, every day, on weekdays or at weekends. Alarms under the
   utilities, or Select on their glance, adds one, or lists them in the order of the day to edit,
-  turn off or delete: Up and Down change the hour, then the minute by five, or by one when held,
-  then the days. The console and
+  turn off or delete: Up and Down change the hour, then the minute, then the days. The console and
   `tools/wrist-time.py --alarm HH:MM` set them too. An alarm buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
   updates.

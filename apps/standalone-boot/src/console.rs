@@ -609,7 +609,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   page dump: the frame last drawn, as run-length rows (tools/wrist-frame.py)");
             uart.write_line("[usb]   page restarting [s]: the screen and buzz a 10 s hold gives before its reset, or its countdown's screen at s seconds left, without the reset, until the next press");
             uart.write_line("[usb]   page stress: glyphs|churn|edge|full|pages in place of the page, held at a step or run every MS; off");
-            uart.write_line("[usb]   press: a debounced press, as if from the button; never a hold");
+            uart.write_line("[usb]   press: a debounced press, as if from the button, or Up or Down held for some steps; never the hold to the reset");
             uart.write_line("[usb]   modules: what the display, link1 and GNSS slots' EEPROMs say");
             uart.write_line("[usb]   gps band: L1 and L5, or L1 alone for less battery, taken at the receiver's next power-on and saved with the settings");
             uart.pace().await;
@@ -693,7 +693,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line(update::state_name(flash));
         }
         b"ping" => uart.write_line("[usb] pong"),
-        rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart),
+        rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart).await,
         rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart),
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
@@ -719,28 +719,51 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     }
 }
 
-/// `press <up|down|back|select>|pin <tl|bl|tr|br> [long]`: an injected press, by role or by
-/// position as worn now, counted apart from real ones and never a hold.
-fn press(args: &[u8], uart: Uart) {
-    use wrist_logic::pages::LogicalButton;
+/// `press <up|down|back|select>|pin <tl|bl|tr|br> [long]`, or `press <up|down> hold [steps]`: an
+/// injected press, by role or by position as worn now, or a held button's scroll at its own pace,
+/// counted apart from real ones and never the hold to the reset.
+async fn press(args: &[u8], uart: Uart) {
+    use wrist_logic::buttons::{SCROLL_MOST, SCROLL_RATE};
+    use wrist_logic::pages::{LogicalButton, Press};
     use wrist_logic::wear::PhysicalButton;
+    const STEP_MS: u64 = 1_000 / SCROLL_RATE as u64;
     let mut words = core::str::from_utf8(args).unwrap_or("").split_whitespace();
     let button = match words.next() {
         Some("pin") => words.next().and_then(PhysicalButton::parse).map(|b| crate::settings::worn().map(b)),
         word => word.and_then(LogicalButton::parse),
     };
-    let long = match words.next() {
+    let how = words.next();
+    if how == Some("hold") {
+        let steps = words.next().map_or(Some(SCROLL_RATE), |n| n.parse().ok().filter(|n| (1..=SCROLL_MOST).contains(n)));
+        let (Some(button @ (LogicalButton::Up | LogicalButton::Down)), Some(steps), None) = (button, steps, words.next()) else {
+            uart.write_str("[button] usage: press <up|down> hold [1-");
+            uart.write_u32(SCROLL_MOST);
+            return uart.write_line(" steps]");
+        };
+        // The steps' own lines come from the button task: held to the command's end, they would be out of order.
+        Uart::hold(false);
+        let mut given = crate::inject_press(Press { button, long: false });
+        for _ in 1..steps {
+            embassy_time::Timer::after_millis(STEP_MS).await;
+            given &= crate::inject_repeat(button);
+        }
+        if !given {
+            uart.write_line("[button] not all injected: the queue was full");
+        }
+        return;
+    }
+    let long = match how {
         None => Some(false),
         Some("long") => Some(true),
         Some(_) => None,
     };
     match (button, long, words.next()) {
         (Some(button), Some(long), None) => {
-            if !crate::inject_press(wrist_logic::pages::Press { button, long }) {
+            if !crate::inject_press(Press { button, long }) {
                 uart.write_line("[button] not injected: the queue is full");
             }
         }
-        _ => uart.write_line("[button] usage: press <up|down|back|select>|pin <tl|bl|tr|br> [long]"),
+        _ => uart.write_line("[button] usage: press <up|down|back|select>|pin <tl|bl|tr|br> [long|hold [steps]]"),
     }
 }
 

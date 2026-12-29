@@ -146,7 +146,7 @@ fn the_alarm_pages_read_as_meant() {
             ("chosen", &["06:30", "> turn off", "edit", "delete", "Select chooses"]),
             ("chosen-off", &["13:20", "turn on", "edit", "> delete", "Select chooses"]),
             ("hour", &["NEW ALARM", "07:00", "once", "Select: next"]),
-            ("minute", &["NEW ALARM", "07:30", "once", "hold: 1 min"]),
+            ("minute", &["NEW ALARM", "07:30", "once", "Select: next"]),
             ("days", &["EDIT ALARM", "07:30", "Mon-Fri", "Select saves"]),
         ];
         for ((name, (glass, short)), (expected, lines)) in alarm_pages(faces).into_iter().zip(expect) {
@@ -163,7 +163,7 @@ fn the_next_alarm_and_the_field_being_set_stand_out() {
     for (name, lit) in [
         ("page", vec!["ALARMS", "09:00Sat-Sun", "Selectsetsthem"]),
         ("hour", vec!["NEWALARM", "07", "Select:next"]),
-        ("minute", vec!["NEWALARM", "30", "hold:1min"]),
+        ("minute", vec!["NEWALARM", "30", "Select:next"]),
         ("days", vec!["EDITALARM", "Mon-Fri", "Selectsaves"]),
     ] {
         let (_, (glass, _)) = all.iter().find(|(n, _)| *n == name).unwrap();
