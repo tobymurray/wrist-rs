@@ -10,9 +10,10 @@ use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, Stretch, STRETCH_SETTL
 use wrist_nmea::{checksum, parse, Startup, Taken};
 
 const ON_AT: u64 = 2_000;
+const FIXED_AT: u64 = 126_000;
 
 fn receiver(taken: Taken, sats: u8, hdop_x10: Option<u16>, bad: u32) -> Receiver {
-    Receiver { on_since_ms: ON_AT, band: Band::L1, taken, sats, hdop_x10, sentences_ok: 100, sentences_bad: bad }
+    Receiver { on_since_ms: ON_AT, first_fix_ms: matches!(taken, Taken::New(_)).then_some(FIXED_AT), band: Band::L1, taken, sats, hdop_x10, sentences_ok: 100, sentences_bad: bad }
 }
 
 fn second(now_ms: u64, receiver: Option<Receiver>, strap: Strap, heart_rate: bool) -> Second {
@@ -51,13 +52,21 @@ fn a_gps_workout_counts_its_fixes_from_the_receivers_power_on() {
     );
     assert_eq!(
         d.receiver().to_string(),
-        "receiver on 5 s with L1, first fix after 124 s; seconds with a fix 3, the same fix again 1, none 1; \
+        "receiver on 127 s with L1, first fix after 124 s; seconds with a fix 3, the same fix again 1, none 1; \
          sats used 6 to 10, mean 8.0; HDOP mean 1.1, max 1.4; sentences ok 100 bad 3"
     );
     assert_eq!(
         d.strap().to_string(),
         "strap connected 4 s, 1 of them with no heart rate; searching 1 s"
     );
+}
+
+#[test]
+fn a_fix_from_before_the_start_counts_from_when_it_came() {
+    let mut d = Debrief::new(BatteryRun::new(240_000), Charge::UNKNOWN);
+    let early = Receiver { first_fix_ms: Some(ON_AT + 10_400), ..receiver(Taken::New((1, 2)), 6, None, 0) };
+    d.second(&second(241_000, Some(early), Strap::Off, false));
+    assert!(d.receiver().to_string().starts_with("receiver on 239 s with L1, first fix after 10 s; seconds with a fix 1,"), "{}", d.receiver());
 }
 
 #[test]
@@ -224,10 +233,10 @@ fn the_strap_is_searching_connected_or_off() {
 fn the_receiver_line_names_each_band_it_tracked() {
     let mut d = Debrief::new(BatteryRun::new(0), Charge::UNKNOWN);
     let dual = Receiver { band: Band::Dual, ..receiver(Taken::Nothing, 0, None, 0) };
-    d.second(&second(1_000, Some(dual), Strap::Off, false));
-    assert!(d.receiver().to_string().starts_with("receiver on 1 s with L1+L5, first fix never;"));
-    d.second(&second(2_000, Some(receiver(Taken::Nothing, 0, None, 0)), Strap::Off, false));
-    d.second(&second(3_000, Some(dual), Strap::Off, false));
+    d.second(&second(ON_AT + 1_000, Some(dual), Strap::Off, false));
+    assert!(d.had_receiver() && d.receiver().to_string().starts_with("receiver on 1 s with L1+L5, first fix never;"));
+    d.second(&second(ON_AT + 2_000, Some(receiver(Taken::Nothing, 0, None, 0)), Strap::Off, false));
+    d.second(&second(ON_AT + 3_000, Some(dual), Strap::Off, false));
     assert!(d.receiver().to_string().starts_with("receiver on 3 s with L1+L5 and L1, first fix never;"));
 }
 
@@ -253,8 +262,8 @@ fn l1_workout(answer: Option<&str>) -> String {
 
 #[test]
 fn an_l1_workout_whose_band_command_is_refused_or_unanswered_says_it_tracked_l1_and_l5() {
-    assert!(l1_workout(Some("PAIR001,104,0")).starts_with("receiver on 4 s with L1+L5 and L1,"));
+    assert!(l1_workout(Some("PAIR001,104,0")).contains(" with L1+L5 and L1,"));
     for answer in [Some("PAIR001,104,3"), None] {
-        assert!(l1_workout(answer).starts_with("receiver on 4 s with L1+L5, first fix never;"), "{answer:?}");
+        assert!(l1_workout(answer).contains(" with L1+L5, first fix never;"), "{answer:?}");
     }
 }

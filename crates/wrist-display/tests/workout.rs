@@ -3,7 +3,7 @@ use core::num::NonZeroU8;
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
 use wrist_logic::workout::{Ended, Loss, Refusal, RowerState};
-use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
+use wrist_display::glass::pages::{compose, compose_workout, NextRoute, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
 use wrist_display::glass::text::{Placed, Tint};
@@ -257,13 +257,18 @@ fn the_face_pins_the_receiver_beside_the_mark() {
     assert!(unmarked.lines().all(|l| !l.text().contains(symbol(Shape::Gps, Mark::Hollow))), "no pin without a recording");
 }
 
-/// Before a start, whether the next records a route; during one, the receiver's pin beside the
-/// strap's and its state in words under the time, amber until it has a fix.
+/// The receiver's pin beside the strap's; before a start, whether the next records a route, and
+/// during one, the receiver's state in words under the time, amber until it has a fix.
 #[test]
 fn the_route_and_its_receiver_are_visible_on_the_workout_page() {
     let ready = |route| texts(&Workout::of(&live(72, None), Recording::Ready { room_s: Some(60), refused: None, route }));
-    assert_eq!(ready(Some(false))[2..], ["72 bpm", "0 h 1 min left", "GPS off, hold Select", "for on", "Select starts"]);
-    assert_eq!(ready(Some(true))[2..], ["72 bpm", "0 h 1 min left", "GPS on, hold Select", "for off", "Select starts"]);
+    assert_eq!(ready(Some(NextRoute::Off))[2..], ["72 bpm", "0 h 1 min left", "GPS off, hold Select", "for on", "Select starts"]);
+    assert_eq!(ready(Some(NextRoute::On(None)))[2..], ["72 bpm", "0 h 1 min left", "GPS on, hold Select", "for off", "Select starts"]);
+    for (state, mark) in [(Gnss::Searching { s: 83 }, Mark::Hollow), (Gnss::Fixed { sats: None }, Mark::Solid)] {
+        let looking = ready(Some(NextRoute::On(Some(state))));
+        assert_eq!(looking[0], format!("{} {}", symbol(Shape::Heart, Mark::Solid), symbol(Shape::Gps, mark)));
+        assert_eq!(looking[1..], ready(Some(NextRoute::On(None)))[1..], "the pin alone says it");
+    }
     let none = ready(None);
     assert!(!none.iter().any(|t| t.contains("GPS")), "{none:?}");
 
@@ -303,7 +308,7 @@ fn the_route_and_its_receiver_are_visible_on_the_workout_page() {
 /// A finished workout not archived is said, in amber, where the room for the next was.
 #[test]
 fn a_workout_not_archived_is_said_before_the_next_and_not_during_it() {
-    for (route, gps) in [(None, None), (Some(true), Some("GPS on"))] {
+    for (route, gps) in [(None, None), (Some(NextRoute::On(None)), Some("GPS on"))] {
         for room_s in [Some(540), None] {
             let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s, refused: None, route }).with_unarchived(true);
             let shown = texts(&w);

@@ -95,7 +95,7 @@ system-change-bottom-right = press bottom-right to change
 # what holding Select changes it to; broken over two lines at a space.
 system-gps-dual = GPS L1+L5, hold Select for L1
 system-gps-l1 = GPS L1, hold Select for L1+L5
-# In its place while a route records with the other band: the band chosen, taken when the
+# In its place while the receiver tracks the other band: the band chosen, taken when the
 # receiver next starts.
 system-gps-dual-next = GPS L1+L5 from next start
 system-gps-l1-next = GPS L1 from next start

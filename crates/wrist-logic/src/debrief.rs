@@ -37,6 +37,8 @@ impl Strap {
 pub struct Receiver {
     /// When it was powered on, in milliseconds since boot.
     pub on_since_ms: u64,
+    /// When its first fix since then came.
+    pub first_fix_ms: Option<u64>,
     /// What it tracks ([`Band::tracked`]).
     pub band: Band,
     pub taken: Taken,
@@ -46,6 +48,13 @@ pub struct Receiver {
     /// Sentences since it was powered on.
     pub sentences_ok: u32,
     pub sentences_bad: u32,
+}
+
+impl Receiver {
+    /// Seconds from its power-on to `at_ms`.
+    fn on_for_s(&self, at_ms: u64) -> u32 {
+        u32::try_from(at_ms.saturating_sub(self.on_since_ms) / 1000).unwrap_or(u32::MAX)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +72,8 @@ pub struct Debrief {
     battery: BatteryRun,
     pub start: Charge,
     pub end: Charge,
-    receiver_s: u32,
+    /// From the receiver's power-on to the last second recorded with it.
+    receiver_on_s: u32,
     /// Which of [`Band::ALL`] the receiver tracked for any second.
     bands: [bool; Band::ALL.len()],
     first_fix_s: Option<u32>,
@@ -90,7 +100,7 @@ impl Debrief {
             battery,
             start: charge,
             end: charge,
-            receiver_s: 0,
+            receiver_on_s: 0,
             bands: [false; Band::ALL.len()],
             first_fix_s: None,
             fresh: 0,
@@ -132,19 +142,14 @@ impl Debrief {
             Strap::Off => {}
         }
         let Some(r) = s.receiver else { return };
-        self.receiver_s += 1;
+        self.receiver_on_s = r.on_for_s(s.now_ms);
         self.bands[usize::from(r.band.to_u8())] = true;
         self.sentences_ok = r.sentences_ok;
         self.sentences_bad = r.sentences_bad;
+        self.first_fix_s = r.first_fix_ms.map(|at| r.on_for_s(at));
         match r.taken {
             Taken::New(_) => {
                 self.fresh += 1;
-                if self.first_fix_s.is_none() {
-                    self.first_fix_s = Some(
-                        u32::try_from(s.now_ms.saturating_sub(r.on_since_ms) / 1000)
-                            .unwrap_or(u32::MAX),
-                    );
-                }
                 self.sats = Some(
                     self.sats.map_or((r.sats, r.sats), |(lo, hi)| (lo.min(r.sats), hi.max(r.sats))),
                 );
@@ -175,7 +180,7 @@ impl Debrief {
     /// Whether the receiver was on for any second.
     #[must_use]
     pub const fn had_receiver(&self) -> bool {
-        self.receiver_s > 0
+        self.fresh + self.again + self.none > 0
     }
 
     #[must_use]
@@ -224,7 +229,7 @@ impl fmt::Display for BatteryLine<'_> {
 impl fmt::Display for ReceiverLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let d = self.0;
-        write!(f, "receiver on {} s", d.receiver_s)?;
+        write!(f, "receiver on {} s", d.receiver_on_s)?;
         let mut tracked = Band::ALL.into_iter().zip(d.bands).filter_map(|(b, seen)| seen.then_some(b));
         if let Some(band) = tracked.next() {
             write!(f, " with {}", band.name())?;

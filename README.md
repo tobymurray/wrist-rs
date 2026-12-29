@@ -75,7 +75,9 @@ Installing replaces the watch's kernel, at your own risk.
   and indoor rowing. A row also records distance, speed, stroke rate and power from a Concept2
   PM5 chosen on its workout page or under the settings; [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
   On watches with the GPS module, hold Select on the idle cardio workout page to toggle GPS, then tap
-  Select to start. A hollow pin means searching and a solid pin means the watch has a fix.
+  Select to start. The receiver looks for its fix from then, or from opening the page with GPS already
+  on, until you leave the page or it times out.
+  A hollow pin means searching and a solid pin means the watch has a fix.
   GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.
   From the console, use `workout start gps` to opt in and `gps` to check the receiver.
   The receiver tracks L1 and L5 unless a long Select on the system page, or the console's

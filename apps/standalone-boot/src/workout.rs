@@ -27,7 +27,7 @@ use wrist_workout::sample::{Rower, Sample};
 use wrist_workout::Kept;
 use wrist_workout::{Ending, Error, Log, Mark, NotAPrefix, Nonce, Pick, Prefix, Scanned, Standing, Summary, WorkoutId};
 
-use wrist_display::glass::pages::Recording;
+use wrist_display::glass::pages::{NextRoute, Recording};
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
 use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Ended, Loss, Notice, Page, Pressed, Refusal, RowerState};
@@ -112,6 +112,29 @@ pub fn recorded() -> Option<(u32, bool)> {
 /// Whether the workout being recorded records a route.
 pub fn recording_route() -> bool {
     with(|w| w.session.as_ref().is_some_and(|s| s.plan.gps())).unwrap_or(false)
+}
+
+/// The receiver looks for its fix ahead of a start from the workout page.
+static AHEAD: AtomicBool = AtomicBool::new(false);
+
+fn look_ahead(on: bool) {
+    if AHEAD.swap(on, Ordering::Relaxed) != on {
+        crate::gnss::wake();
+    }
+}
+
+pub fn wants_receiver() -> bool {
+    recording_route() || AHEAD.load(Ordering::Relaxed)
+}
+
+/// The wearer opened the workout page for `kind`, or changed there whether it records a route.
+pub fn page_opened(kind: Kind) {
+    look_ahead(with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps());
+}
+
+/// The workout page is neither up nor covered.
+pub fn page_gone() {
+    look_ahead(false);
 }
 
 /// A recording started or ended, for the recorder and the receiver.
@@ -278,6 +301,9 @@ pub fn press(uart: Uart, press: Press, made_ms: u64, kind: Kind) -> Pressed {
             uart.write_line("[workout] the page's press dropped: the recorder is busy");
         }
     }
+    if pressed == Pressed::Kept(Some(Act::Route)) {
+        page_opened(kind);
+    }
     pressed
 }
 
@@ -330,7 +356,8 @@ fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
             (Recording::Running { elapsed_s, laps: s.laps, confirm: asking, route }, Some(next))
         } else {
             let plan = selected(kind);
-            let route = offers_route(kind).then_some(plan.gps());
+            let looking = AHEAD.load(Ordering::Relaxed).then(|| crate::gnss::state(now_ms));
+            let route = offers_route(kind).then_some(if plan.gps() { NextRoute::On(looking) } else { NextRoute::Off });
             (Recording::Ready { room_s: Some(plan.room(w.log.headroom())), refused: None, route }, None)
         }
     })
@@ -722,6 +749,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
         Some(Ok(nonce)) => {
             rtc::note_end(Notice::Open);
             give_notice();
+            look_ahead(false);
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");
