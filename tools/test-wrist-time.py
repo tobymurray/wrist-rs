@@ -16,7 +16,7 @@ spec.loader.exec_module(wrist_time)
 
 TORONTO = ZoneInfo('America/Toronto')
 
-# `time`'s report from a `ble` build, over the air.
+# `time`'s report, over the air.
 REPORT = """\
   RTC_ICSR  = 0x00000037
   RTC_PRER  = 0x007F00FF

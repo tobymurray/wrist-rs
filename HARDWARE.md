@@ -269,12 +269,12 @@ extra pixels are simply more panel under the glass on one side, and they stay bl
 
 ## The Bluetooth module (BlueNRG-2)
 
-What a `ble` build ([`apps/standalone-boot/src/ble.rs`](apps/standalone-boot/src/ble.rs)) relies on, all **MEASURED** on one watch with
+What the image ([`apps/standalone-boot/src/ble.rs`](apps/standalone-boot/src/ble.rs)) relies on, all **MEASURED** on one watch with
 the link1 module `BLUENRG2` rev 1.3, from Linux (BlueZ 5.87) unless a row says otherwise.
 
 **Radio off.** The module pulls `BLE_RST_L` to `1V8` through 10 kΩ and `BLE_BOOT_SPI_IRQ` to
 ground through 1 kΩ (UNAlink_BLUENRG2 Rev 1.4 sheet 3, `R1` and `R3`): reset held low costs
-180 µA, and an event left unread 1.8 mA. So with the radio off a `ble` build resets the chip,
+180 µA, and an event left unread 1.8 mA. So with the radio off the image resets the chip,
 reads its `ACI_BLUE_INITIALIZED` and leaves it out of reset with IRQ low
 (`wrist_bluenrg2::driver::Driver::sleep`) and CS held high by the module's 10 kΩ to `1V8` (`R5`),
 watching IRQ in case it restarts; a chip that does not
@@ -728,7 +728,7 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs),
   above). SDMMC1 is powered off and its clock gated, its six lines set to analog so the
   card cannot be back-powered through its I/O, and `EMMC_EN` (PD10) driven low.
   The image turns the card on only for a use, and off a few seconds after the last.
-- **Every module but the display.** Held low: `BLE_RST_L` (PA8; a `ble` build leaves it to
+- **Every module but the display.** Held low: `BLE_RST_L` (PA8; left to
   `ble.rs`, "The Bluetooth module"), `GNSS_EN` (PG5) and
   `WAKE_HOST_TO_GNSS` (PD1), `SENSORBODY_RST_L` (PF13) and the body slot's CS (PG12),
   `ALTIMETER_EN` (PG0), `HAPTIC_RST_N` (PF2), `BUZZER_EN1/2` (PB9, PD5). Each is a

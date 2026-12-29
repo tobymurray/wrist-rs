@@ -112,7 +112,6 @@ pub fn table() -> u32 {
 }
 
 /// Every bond has been told of `t`; [`saves`] stores it.
-#[cfg(feature = "ble")]
 pub fn told(t: u32) {
     TABLE.store(t, Ordering::Relaxed);
     CHANGED.signal(());

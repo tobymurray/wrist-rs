@@ -57,26 +57,11 @@ const HEADER: usize = 128;
 
 /// Writes part of the replay once the mirror has room for `len` bytes, or at once for 0; how many
 /// lines it dropped.
-#[cfg_attr(not(feature = "ble"), allow(clippy::unused_async))]
 pub(crate) async fn replay(uart: Uart, len: usize, write: impl FnOnce()) -> u32 {
-    #[cfg(feature = "ble")]
     if len > 0 {
         crate::ble::room(len).await;
     }
-    #[cfg(not(feature = "ble"))]
-    let _ = len;
-    let before = mirror_dropped();
+    let before = crate::ble::lines_dropped();
     uart.replay(write);
-    mirror_dropped().wrapping_sub(before)
-}
-
-fn mirror_dropped() -> u32 {
-    #[cfg(feature = "ble")]
-    {
-        crate::ble::lines_dropped()
-    }
-    #[cfg(not(feature = "ble"))]
-    {
-        0
-    }
+    crate::ble::lines_dropped().wrapping_sub(before)
 }

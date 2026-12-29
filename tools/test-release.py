@@ -574,8 +574,7 @@ class GateScript(unittest.TestCase):
     """tools/gate.py's reading of the watch's output, and its drive work."""
 
     def test_page_cycle(self):
-        self.assertEqual(gate.page_cycle(['ble']), ['face', 'alarms', 'battery', 'bluetooth', 'sensor', 'system', 'about'])
-        self.assertEqual(gate.page_cycle([]), ['face', 'alarms', 'battery', 'system', 'about'])
+        self.assertEqual(gate.page_cycle(), ['face', 'alarms', 'battery', 'bluetooth', 'sensor', 'system', 'about'])
 
     def test_a_damaged_copy_fails_the_payload_crc(self):
         l, a = raw(LOADER), raw(APP)
@@ -970,7 +969,7 @@ class GateScript(unittest.TestCase):
         `drop_at`th prompt, 0 as it opens, for five minutes, and `returns` or not."""
         away, sleep, real = [0], time.sleep, time.time
         now = lambda: real() + away[0]
-        cycle = gate.page_cycle(['ble'])
+        cycle = gate.page_cycle()
         watch = {'prompts': 0, 'opens': 0, 'boot': now() - 100, 'out': [], 'gone': False, 'light': False, 'page': 'face'}
 
         class Port:
@@ -1039,7 +1038,7 @@ class GateScript(unittest.TestCase):
 
         g = gate.Gate(argparse.Namespace(port='port'))
         g.log, g.app_crc, g.booted = lambda text: None, lambda: '0' * 8, lambda: ''
-        g.m = {'build_id': 'abc', 'toolchain': {'app_features': ['ble']}}
+        g.m = {'build_id': 'abc'}
         g.cmd = lambda *a, **k: '-- RCC at handoff --\nRCC_CSR     = 0x14004400\n-- RCC now --\n'
         with (tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, serial=mock.Mock(Serial=opened)),
               mock.patch.object(gate.wrist_port, 'settle', lambda s: s),

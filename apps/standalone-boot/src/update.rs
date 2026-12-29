@@ -153,7 +153,6 @@ impl Session {
     }
 
     /// The first image byte is in.
-    #[cfg(feature = "ble")]
     #[must_use]
     pub fn started(&self) -> bool {
         self.received > 0

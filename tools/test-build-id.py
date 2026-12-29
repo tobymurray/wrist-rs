@@ -65,7 +65,7 @@ class BuildId(unittest.TestCase):
         source = firmware_build.build_id(self.root)
         version = re.search(r'(?m)^version = "(.*)"', (self.app/'Cargo.toml').read_text())[1]
         seen = {}
-        for features in [[], ['ble'], ['usb-log']]:
+        for features in [[], ['emmc-write'], ['usb-log']]:
             elf, env = build(self.app, *features, env=self.env)
             self.assertEqual(env['WRIST_BUILD_VARIANT'], variant(features, self.pinned))
             self.assertEqual(env['WRIST_SOURCE_ID'], source)
@@ -76,13 +76,13 @@ class BuildId(unittest.TestCase):
         self.assertEqual(len(seen), 3)
         self.assertNotIn(source, seen)
         # The same build again: the same ID and bytes.
-        again, env = build(self.app, 'ble', env=self.env)
+        again, env = build(self.app, 'emmc-write', env=self.env)
         self.assertEqual(seen.get(env['WRIST_BUILD_ID']), again)
 
     def test_a_profile_that_inherits_release_has_its_own_id(self):
-        _, release = build(self.app, 'ble', env=self.env)
-        elf, probe = build(self.app, 'ble', env=self.env, profile='probe')
-        self.assertEqual(probe['WRIST_BUILD_VARIANT'], variant(['ble'], self.pinned).replace('local', 'profile-probe.local'))
+        _, release = build(self.app, 'emmc-write', env=self.env)
+        elf, probe = build(self.app, 'emmc-write', env=self.env, profile='probe')
+        self.assertEqual(probe['WRIST_BUILD_VARIANT'], variant(['emmc-write'], self.pinned).replace('local', 'profile-probe.local'))
         self.assertNotEqual(probe['WRIST_BUILD_ID'], release['WRIST_BUILD_ID'])
         self.assertIn(probe['WRIST_BUILD_ID'].encode(), elf)
         # And so has each override of it in the environment.
@@ -104,19 +104,19 @@ class BuildId(unittest.TestCase):
         toolchain = self.root/'release/toolchain.json'
         text = toolchain.read_text()
         try:
-            toolchain.write_text(re.sub(r'"app_features": \[[^]]*\]', '"app_features": ["ble"]', text))
-            self.assertEqual(firmware_build.app_features(self.root), ['ble'])
-            self.assertEqual(firmware_build.feature_args('standalone-boot', self.root), ['--features', 'ble'])
-            _, found = build(self.app, 'ble', env=self.env)
+            toolchain.write_text(re.sub(r'"app_features": \[[^]]*\]', '"app_features": ["usb-log"]', text))
+            self.assertEqual(firmware_build.app_features(self.root), ['usb-log'])
+            self.assertEqual(firmware_build.feature_args('standalone-boot', self.root), ['--features', 'usb-log'])
+            _, found = build(self.app, 'usb-log', env=self.env)
             self.assertEqual(found['WRIST_BUILD_VARIANT'], '+local')
             _, found = build(self.app, env=self.env)
-            self.assertEqual(found['WRIST_BUILD_VARIANT'], '+no-ble.local')
+            self.assertEqual(found['WRIST_BUILD_VARIANT'], '+no-usb-log.local')
             env = dict(self.env, WRIST_RELEASE_BUILD_ID='gate-test')
-            _, found = build(self.app, 'ble', env=env)
+            _, found = build(self.app, 'usb-log', env=env)
             self.assertEqual((found['WRIST_BUILD_ID'], found['WRIST_BUILD_VARIANT']), ('gate-test', ''))
             with self.assertRaises(subprocess.CalledProcessError) as e:
                 build(self.app, env=env)
-            self.assertIn('(+no-ble)', e.exception.stderr)
+            self.assertIn('(+no-usb-log)', e.exception.stderr)
         finally:
             toolchain.write_text(text)
 

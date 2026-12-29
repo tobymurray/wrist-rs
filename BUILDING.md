@@ -20,8 +20,7 @@ rustup component add llvm-tools
 ```
 
 `cargo build --release --features usb-log` also keeps `embassy-usb`'s own log of the link,
-which the console's `usblog` prints. `--features ble`, which releases have from 0.5.0, adds the console and updates over
-Bluetooth ([below](#bluetooth)), and `--features ble-probe` adds `ble probe` to those: the
+which the console's `usblog` prints. `--features ble-probe` adds `ble probe` to the console: the
 chip's firmware and updater versions and its anchor period, one `key=value` line each. It also
 adds `ble restart`, which resets the chip through its pin behind the driver's back, and `ble
 restart updater`, which starts the chip's updater, so a check can watch the driver find the
@@ -52,9 +51,9 @@ version: each feature beyond the release's (`app_features` in
 [release/toolchain.json](release/toolchain.json)), and `local` for any build
 outside the recipe, since the binary holds the checkout's and Cargo's paths
 ([release/README.md](release/README.md#the-recipe) has the rest). So `cargo build --release` with no
-features is `+no-ble.no-emmc-write.local`, and the plain, `ble` and `usb-log` builds have three IDs. The report's `[step] build` line also gives the
+features is `+no-emmc-write.local`, and the plain, `emmc-write` and `usb-log` builds have three IDs. The report's `[step] build` line also gives the
 source hash, as `<ID> (<hash>+local)`. `WRIST_RELEASE_BUILD_ID=<name> cargo build
---release --features ble,emmc-write` names a build with the release's features instead, and is refused with others.
+--release --features emmc-write` names a build with the release's features instead, and is refused with others.
 
 The CRC is the CRC-32 of the image's own bytes in flash, computed once at boot (`crc
 pending` for its first moments), and the same that `tools/wrist-update.py` prints when it
@@ -211,7 +210,7 @@ cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 host.raw
 
 ## Bluetooth
 
-A `--features ble` image keeps the radio off until `ble on` on the console; `ble off`
+The image keeps the radio off until `ble on` on the console; `ble off`
 turns it off again. That choice, the chosen strap and the alarms are kept in flash
 ([wrist-settings](crates/wrist-settings/README.md)); a power reset clears the clock and the
 zone. The radio's choice is also noted in a backup register, so it holds through an update that

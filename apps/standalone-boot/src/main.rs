@@ -6,7 +6,6 @@
 mod alarm;
 mod archive;
 mod bank2;
-#[cfg(feature = "ble")]
 mod ble;
 mod busy;
 mod console;
@@ -433,8 +432,6 @@ fn main() -> ! {
     uart.flush();
 
     let parked = park::Pins {
-        #[cfg(not(feature = "ble"))]
-        ble_rst: p.PA8,
         body_rst: p.PF13,
         body_cs: p.PG12,
         altimeter_en: p.PG0,
@@ -491,9 +488,7 @@ fn main() -> ! {
         }).unwrap());
         tasks.usb.spawn(console::service(usb, usb_up, flash).unwrap());
         tasks.console.spawn(console::commands(flash).unwrap());
-        #[cfg(feature = "ble")]
         tasks.phone_files.spawn(ble::files::serve().unwrap());
-        #[cfg(feature = "ble")]
         tasks.ble.spawn(
             ble::run(
                 ble::Pins {
@@ -739,10 +734,8 @@ pub fn inject_press(press: Press) -> bool {
     PRESS_IN.try_send(press).is_ok()
 }
 
-const PAGES: &[Page] = if cfg!(feature = "ble") { &Page::ALL } else { &Page::WITHOUT_BLUETOOTH };
-
 /// Where the wearer is among the pages.
-static NAV: Mutex<CriticalSectionRawMutex, Cell<Nav>> = Mutex::new(Cell::new(Nav::with(PAGES)));
+static NAV: Mutex<CriticalSectionRawMutex, Cell<Nav>> = Mutex::new(Cell::new(Nav::new()));
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -759,12 +752,9 @@ fn left_page(page: Page) {
     if page.records() {
         workout::page_left();
     }
-    #[cfg(feature = "ble")]
     if matches!(page, Page::Picker(_)) {
         ble::picker::close();
     }
-    #[cfg(not(feature = "ble"))]
-    let _ = page;
 }
 
 /// Bring `page` up, as a press to it would, if this image has it.
@@ -1137,7 +1127,6 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     let (now, pairing, recording) = (now_ms(), pairing(), workout::recording());
     let up = NAV.lock(|n| n.get().at(now, pairing.ask(), recording));
     // Back on the chosen sensor's page returns to the picker's list.
-    #[cfg(feature = "ble")]
     if let (false, wrist_logic::pages::LogicalButton::Back, picker @ Page::Picker(_)) = (press.long, press.button, up) {
         if ble::picker::back() {
             // Its wait starts again, as any other press on the picker's would.
@@ -1318,36 +1307,24 @@ fn apply_zone_change(uart: Uart) {
 
 /// Each phone's link's pairing.
 fn pairing() -> wrist_logic::pages::Pairings {
-    #[cfg(feature = "ble")]
-    return ble::pairings();
-    #[cfg(not(feature = "ble"))]
-    wrist_logic::pages::Pairings::NONE
+    ble::pairings()
 }
 
 fn act(uart: Uart, action: Action) {
     match action {
         Action::NextWear => next_wear(uart),
         Action::OtherBand => other_band(uart),
-        #[cfg(feature = "ble")]
         Action::ToggleBluetooth => ble::toggle(),
-        #[cfg(feature = "ble")]
         Action::TogglePairing => ble::toggle_pairing(),
-        #[cfg(feature = "ble")]
         Action::Compare(value, yes) => ble::answer(value, yes),
-        #[cfg(feature = "ble")]
         Action::OpenPicker(target) => ble::picker::open(target),
-        #[cfg(feature = "ble")]
         Action::Move(by) => ble::picker::step(by),
-        #[cfg(feature = "ble")]
         Action::Pick => {
             if let Some(page) = ble::picker::pick() {
                 show_page(page);
             }
         }
-        #[cfg(feature = "ble")]
         Action::LeavePicker => ble::picker::close(),
-        #[cfg(not(feature = "ble"))]
-        _ => {}
     }
 }
 
@@ -1390,7 +1367,6 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
     }
     let locale = &pages::EN_GB;
     match (page, workout) {
-        #[cfg(feature = "ble")]
         (_, Some((recording, sport, rower, _))) => {
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
             pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()), locale, pages::FACES)
@@ -1398,16 +1374,12 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
         (Page::Battery, _) => {
             pages::compose_battery(charge, power::external_input(), None, Look::new(Side::worn(settings::worn()), locale))
         }
-        #[cfg(feature = "ble")]
         (Page::Bluetooth, _) => match NAV.lock(|n| n.get().withheld(now_ms())) {
             Some(why) => pages::compose_bluetooth_withheld(&ble::page(), why, locale, pages::FACES),
             None => pages::compose_bluetooth(&ble::page(), locale, pages::FACES),
         },
-        #[cfg(feature = "ble")]
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
-        #[cfg(feature = "ble")]
         (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
-        #[cfg(feature = "ble")]
         (Page::SportPicker, _) => pages::compose_sports(NAV.lock(|n| n.get().sport()), locale, pages::FACES),
         (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
         (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
@@ -1523,7 +1495,6 @@ async fn read_power(
     power::note_reading(&s);
     let gauge = s.soc_raw.map(pmic::soc_percent);
     let charge = shown.reading(Instant::now().as_millis(), gauge, power::external_input(), s.chg_status2.map(wrist_logic::power::charge_done));
-    #[cfg(feature = "ble")]
     ble::battery(charge.pct);
     if let (Some(p), Some(g)) = (charge.pct, gauge) {
         if p != g {
@@ -1546,22 +1517,7 @@ pub fn wake_display() {
 }
 
 /// Keeps the image once it has run a while, and an update only once a way to send the next
-/// one has worked: a host configured its USB, or (`ble` feature) an encrypted Bluetooth link
-/// was up.
-fn bluetooth_proven() -> bool {
-    #[cfg(feature = "ble")]
-    return ble::proven();
-    #[cfg(not(feature = "ble"))]
-    false
-}
-
-async fn bluetooth_proven_changed() {
-    #[cfg(feature = "ble")]
-    ble::proven_changed().await;
-    #[cfg(not(feature = "ble"))]
-    core::future::pending::<()>().await;
-}
-
+/// one has worked: a host configured its USB, or an encrypted Bluetooth link was up.
 #[embassy_executor::task]
 async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
     const MARK_BOOTED_AT: u32 = 15;
@@ -1578,14 +1534,14 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                 if kept {
                     core::future::pending::<()>().await;
                 }
-                bluetooth_proven_changed().await;
+                ble::proven_changed().await;
             })
             .await;
         }
         n = n.wrapping_add(1);
         Uart::retry();
         if n >= MARK_BOOTED_AT && !kept {
-            if update::just_updated(flash) && !console::host_configured() && !bluetooth_proven() {
+            if update::just_updated(flash) && !console::host_configured() && !ble::proven() {
                 if !said_waiting {
                     uart.write_line("[boot] not kept yet: waiting for a host to configure USB, or an encrypted Bluetooth link");
                     said_waiting = true;
@@ -1748,7 +1704,6 @@ async fn full_report(
     uart.write_line("[step] vtable:");
     report_vector_table(uart);
     make_room().await;
-    #[cfg(feature = "ble")]
     {
         uart.write_line("[step] ble   :");
         ble::write_counts(uart);

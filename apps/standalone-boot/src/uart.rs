@@ -319,7 +319,6 @@ impl Uart {
         // On battery no cable hears it (`power.rs`), and draining it would
         // keep the core out of Stop2.
         if crate::power::on_battery() {
-            #[cfg(feature = "ble")]
             crate::ble::tee(bytes);
             return;
         }
@@ -423,7 +422,6 @@ impl Uart {
             if len == 0 {
                 return;
             }
-            #[cfg(feature = "ble")]
             crate::ble::room(len).await;
             self.release_line();
         }

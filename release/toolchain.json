@@ -2,7 +2,7 @@
   "stable": "1.100.1",
   "nightly": "nightly-2026-10-19",
   "target": "thumbv8m.main-none-eabihf",
-  "app_features": ["ble", "emmc-write"],
+  "app_features": ["emmc-write"],
   "build_image": "ghcr.io/tobymurray/wrist-rs-build@sha256:b3668f6f228d96568be8960a855c76d26dbe29669f4dd7448a387a3ccf341005",
   "kernel_url": "https://github.com/UNAWatch/una-kernel-public",
   "kernel_tag": "v1.7.0",

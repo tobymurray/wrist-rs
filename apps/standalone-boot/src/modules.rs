@@ -44,10 +44,7 @@ const SPECS: [Spec; 3] = [
         name: "link1",
         bus: "I2C3",
         expects: "BLUENRG2",
-        #[cfg(feature = "ble")]
         drives: "Bluetooth (ble.rs)",
-        #[cfg(not(feature = "ble"))]
-        drives: "nothing: this build has no Bluetooth; the chip is held in reset (park.rs)",
         without: "`ble on` refused",
     },
     Spec {

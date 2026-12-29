@@ -13,7 +13,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
-use wrist_logic::debrief::{Debrief, Second, Strap};
+use wrist_logic::debrief::{Debrief, Second};
 use wrist_logic::power::Charge;
 use wrist_nmea::Taker;
 use wrist_ble::profiles::concept2::Sample as RowingSample;
@@ -170,12 +170,7 @@ pub fn unmount() -> bool {
 /// which a stop never is.
 fn ask(act: Act, plan: Plan) -> bool {
     match act {
-        Act::RetryRower => {
-            #[cfg(feature = "ble")]
-            return crate::ble::pm5::retry();
-            #[cfg(not(feature = "ble"))]
-            false
-        }
+        Act::RetryRower => crate::ble::pm5::retry(),
         Act::Stop(id) => {
             STOPPING.signal(id);
             true
@@ -201,17 +196,7 @@ pub fn recording() -> Option<Kind> {
 /// The PM5 a start of `kind` records from, as it stands now; [`None`] for a kind that records
 /// none.
 fn rower(kind: Kind) -> Option<RowerState> {
-    kind.records_rower().then(|| shown_rower().fresh(rowing(now_ms()).is_some()))
-}
-
-#[cfg(feature = "ble")]
-fn shown_rower() -> RowerState {
-    crate::ble::pm5::shown()
-}
-
-#[cfg(not(feature = "ble"))]
-fn shown_rower() -> RowerState {
-    RowerState::Unselected
+    kind.records_rower().then(|| crate::ble::pm5::shown().fresh(rowing(now_ms()).is_some()))
 }
 
 /// `f` on the page's state, with the recording it follows.
@@ -308,24 +293,8 @@ fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
     }
 }
 
-#[cfg(feature = "ble")]
 fn strap_bpm(now_ms: u64) -> Option<u8> {
     crate::ble::heart_rate(now_ms)
-}
-
-#[cfg(not(feature = "ble"))]
-fn strap_bpm(_: u64) -> Option<u8> {
-    None
-}
-
-#[cfg(feature = "ble")]
-fn strap() -> Strap {
-    crate::ble::strap()
-}
-
-#[cfg(not(feature = "ble"))]
-fn strap() -> Strap {
-    Strap::Off
 }
 
 /// A gauge reading, for the workout being recorded.
@@ -337,14 +306,8 @@ pub fn reading(avg_ua: Option<i32>, charge: Charge, settled: Option<u64>) {
     });
 }
 
-#[cfg(feature = "ble")]
 fn rowing(now_ms: u64) -> Option<RowingSample> {
     crate::ble::pm5::sample(now_ms)
-}
-
-#[cfg(not(feature = "ble"))]
-fn rowing(_: u64) -> Option<RowingSample> {
-    None
 }
 
 /// The heart rate a workout of `kind` records and shows at `now_ms`: the strap's, or else for
@@ -396,7 +359,7 @@ fn tell_dropped(uart: Uart, told: u32) -> u32 {
 fn sample(uart: Uart) {
     let now = now_ms();
     let row = rowing(now);
-    let strap = strap();
+    let strap = crate::ble::strap();
     let strap_bpm = strap_bpm(now);
     with(|w| {
         let Some(s) = w.session.as_mut() else { return };
@@ -631,7 +594,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
         Some((local, utc, u32::try_from(utc).ok()?))
     });
     let row = rowing(now);
-    let rower = plan.kind().records_rower().then(|| shown_rower().fresh(row.is_some()));
+    let rower = plan.kind().records_rower().then(|| crate::ble::pm5::shown().fresh(row.is_some()));
     let (true, Some((local, utc, start_utc)), None) = (mounted, clock, rower.and_then(RowerState::refusal)) else {
         return Err(refused(uart, mounted, clock.is_some(), rower));
     };
@@ -799,7 +762,6 @@ pub async fn next_unarchived(last: Option<WorkoutId>) -> Option<Summary> {
 }
 
 /// Whether a finished workout failed to be archived, for the workout page.
-#[cfg(feature = "ble")]
 pub fn unarchived() -> bool {
     #[cfg(feature = "emmc-write")]
     {
