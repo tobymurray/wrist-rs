@@ -26,7 +26,7 @@ use wrist_workout::{Ending, Error, Log, NotAPrefix, Nonce, Pick, Prefix, Scanned
 use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
-use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Ended, Page, Pressed, Refusal, RowerState};
+use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Ended, Loss, Notice, Page, Pressed, Refusal, RowerState};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
@@ -47,6 +47,8 @@ struct Session {
     fixes: Taker,
     /// The wearer was warned that it nears the end of the log.
     warned: bool,
+    /// The wearer was told that the log lost some of it.
+    loss_told: bool,
 }
 
 struct Workout {
@@ -132,7 +134,7 @@ fn now_ms() -> u64 {
 }
 
 /// Mounts the log, closing an activity a reset left open, and says after `label` what recovery
-/// found.
+/// found; a recording the reset cut is said on the watch too.
 pub fn mount(uart: Uart, label: &str) {
     let started = Instant::now();
     let mounted = Log::mount(WORKOUT_LOG);
@@ -141,6 +143,12 @@ pub fn mount(uart: Uart, label: &str) {
     match mounted {
         Err(e) => write_error(uart, "not mounted", e),
         Ok((log, recovery)) => {
+            let known = rtc::end_noted();
+            let notice = known.at_boot(recovery.last.map(|s| s.ending));
+            if notice != known {
+                rtc::note_end(notice);
+                tell_wearer();
+            }
             match recovery.last {
                 None => uart.write_str("empty"),
                 Some(s) => {
@@ -186,7 +194,7 @@ fn tell_wearer() {
 
 /// Whether the workout page has something to tell: due, or not yet seen.
 pub fn notice() -> bool {
-    NOTICE_DUE.load(Ordering::Relaxed) || rtc::ended_noted().is_some()
+    NOTICE_DUE.load(Ordering::Relaxed) || rtc::end_noted().unseen().is_some()
 }
 
 /// Takes what [`tell_wearer`] left due, if anything: given with a buzz, or out of date.
@@ -295,7 +303,7 @@ fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
         *p = p.following(id);
         *p
     });
-    let ended = rtc::ended_noted();
+    let ended = rtc::end_noted().unseen();
     END_SHOWN.lock(|s| s.set(ended.and(s.get().or(Some(now_ms)))));
     if let Some(why) = ended {
         return (Recording::Ended(why), None);
@@ -376,6 +384,7 @@ pub async fn record() -> ! {
         warn_low(uart);
         embassy_futures::yield_now().await;
         follow_clock(uart);
+        warn_loss(uart);
     }
 }
 
@@ -418,8 +427,7 @@ fn sample(uart: Uart) {
             }
             // A marker placed at the second the tick had not reached yet.
             Err(Error::TimeWentBack) => {}
-            Err(Error::Full) => end(w, uart, Ended::Full, now),
-            Err(Error::Unsupported) => end(w, uart, Ended::Lost, now),
+            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a sample", e);
                 uart.write_line("");
@@ -443,6 +451,20 @@ fn warn_low(uart: Uart) {
     tell_wearer();
 }
 
+pub fn loss() -> Option<Loss> {
+    with(|w| w.log.loss()).flatten()
+}
+
+/// Warns, once a recording, that the log is losing it.
+fn warn_loss(uart: Uart) {
+    let told = |w: &mut Workout| w.log.loss().is_none() || w.session.as_mut().is_none_or(|s| core::mem::replace(&mut s.loss_told, true));
+    if with(told).unwrap_or(true) {
+        return;
+    }
+    uart.write_line("[workout] the recording is not being saved");
+    tell_wearer();
+}
+
 /// Notes a step of the wall clock, from `time set` or a zone change, in the recording.
 fn follow_clock(uart: Uart) {
     let Some(local) = rtc::now_civil() else { return };
@@ -461,8 +483,7 @@ fn follow_clock(uart: Uart) {
                 write_i64(uart, i64::from(delta));
                 uart.write_line(" s");
             }
-            Err(Error::Full) => end(w, uart, Ended::Full, now),
-            Err(Error::Unsupported) => end(w, uart, Ended::Lost, now),
+            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a clock step", e);
                 uart.write_line("");
@@ -472,18 +493,19 @@ fn follow_clock(uart: Uart) {
 }
 
 /// Stops the recording the log refused, and says why, on the watch until it is seen.
-fn end(w: &mut Workout, uart: Uart, why: Ended, now: u64) {
+fn end(w: &mut Workout, uart: Uart, refused: Error<Fault>, now: u64) {
     let Some(s) = w.session.take() else { return };
     let stopped = w.log.stop(s.cadence.elapsed(now));
-    rtc::note_ended(Some(if stopped.is_ok() { why } else { Ended::Lost }));
+    let why = if matches!(refused, Error::Full) { Ended::Full } else { Ended::Lost };
+    rtc::note_end(Notice::ended(Some(why), w.log.loss().is_some()));
     changed();
     tell_wearer();
     uart.write_str("[workout] ");
     write_nonce(uart, s.id.nonce);
-    uart.write_str(match why {
-        Ended::Full => " stopped: the activity fills the log",
-        Ended::Lost => " stopped: more than a FIT file holds",
-    });
+    write_error(uart, " stopped", refused);
+    if w.log.loss().is_some() {
+        uart.write_str(", not all of it saved");
+    }
     if let Err(e) = stopped {
         write_error(uart, "; its stop failed", e);
     }
@@ -669,6 +691,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
             laps: 0,
             fixes: Taker::default(),
             warned: false,
+            loss_told: false,
         });
         w.debrief = Maybe::Full((id, Debrief::new(crate::power::run_from(now), crate::power::charge())));
         Ok(id.nonce)
@@ -684,7 +707,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
             Err(Some(Refusal::Log))
         }
         Some(Ok(nonce)) => {
-            rtc::note_ended(None);
+            rtc::note_end(Notice::Open);
             give_notice();
             changed();
             crate::wake_display();
@@ -740,20 +763,23 @@ async fn stop(uart: Uart, only: Option<u32>) {
     let stopped = with(|w| {
         let s = w.session.take_if(|s| only.is_none_or(|n| s.id.nonce.get() == n))?;
         let elapsed = s.cadence.elapsed(now);
-        Some((s.id.nonce, elapsed, w.log.stop(elapsed)))
+        let stopped = w.log.stop(elapsed);
+        let lost = w.log.loss().is_some();
+        rtc::note_end(Notice::ended(None, lost));
+        Some((s.id.nonce, elapsed, stopped, lost))
     });
     match stopped {
         None => not_mounted(uart),
         Some(None) => uart.write_line("[workout] not recording"),
-        Some(Some((id, elapsed, result))) => {
-            give_notice();
+        Some(Some((id, elapsed, result, lost))) => {
+            NOTICE_DUE.store(lost, Ordering::Relaxed);
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");
             write_nonce(uart, id);
             uart.write_str(" stopped at ");
             uart.write_u32(elapsed);
-            uart.write_str(" s");
+            uart.write_str(if lost { " s, not all of it saved" } else { " s" });
             if let Err(e) = result {
                 write_error(uart, ", its stop failed", e);
             }
@@ -793,6 +819,7 @@ async fn lap(uart: Uart) {
             uart.write_line("");
         }
     }
+    warn_loss(uart);
 }
 
 /// Hands `found` every stored activity, oldest first, a slice of the log between yields, after

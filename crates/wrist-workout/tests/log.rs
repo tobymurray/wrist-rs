@@ -16,8 +16,8 @@ use wrist_workout::read::{self, Event};
 use wrist_workout::record::{Kind, Plan, Recent, RECENT};
 use wrist_workout::sample::Sample;
 use wrist_workout::{
-    Channels, Ending, Error, Flash, Header, Log, Nonce, Pick, Scanned, Start, Summary, WorkoutId,
-    MAX_PAGES, NO_READING,
+    Channels, Ending, Error, Flash, Header, Log, Loss, Nonce, Pick, Scanned, Start, Summary,
+    WorkoutId, MAX_PAGES, NO_READING,
 };
 
 /// Seconds of heart rate a quad-word holds.
@@ -1426,6 +1426,82 @@ fn a_stop_that_loses_samples_says_so() {
     assert_eq!(log.stop(1), Err(Error::Flash(FakeError::Reprogrammed)));
     let s = log.find(name(id)).unwrap();
     assert_eq!((s.samples, s.ending), (0, Ending::Stopped));
+    assert_eq!(log.loss(), Some(Loss::Earlier));
+    begin(&mut log, START).unwrap();
+    assert_eq!(log.loss(), None, "another recording");
+}
+
+/// The flash fails in the seconds `fails` picks: those after which the log was losing, whether it
+/// lost any, how many seconds it did not keep, and how many of those it took without an error.
+fn failing(plan: Plan, fails: impl Fn(u32) -> bool) -> (Vec<u32>, bool, u32, u32) {
+    let mut log = mount(FakeFlash::new(4, 1));
+    let id = begin(&mut log, plan.start(START.utc, None)).unwrap();
+    let (mut losing, mut taken) = (Vec::new(), 0);
+    for t in 0..100 {
+        if fails(t) {
+            for n in 1..=3 {
+                log.flash().fail_after(n);
+            }
+        }
+        taken += u32::from(log.record(t, Sample::default()).is_ok());
+        if log.loss() == Some(Loss::Now) {
+            losing.push(t);
+        }
+    }
+    log.stop(100).unwrap();
+    let kept = log.find(name(id)).unwrap().samples;
+    (losing, log.loss().is_some(), 100 - kept, taken - kept)
+}
+
+#[test]
+fn a_second_is_lost_only_once_it_cannot_be_held() {
+    for (plan, per_quad) in
+        [(Plan::from(Kind::Cardio), PER_QUAD), (Plan::new(Kind::Cardio, true), 1)]
+    {
+        let full = 3 * per_quad - 1;
+        assert_eq!(failing(plan, |_| false), (vec![], false, 0, 0));
+        assert_eq!(failing(plan, |t| t == full), (vec![], false, 0, 0), "the next try passes");
+        let losing = (full + 1..full + 20).collect();
+        assert_eq!(failing(plan, |t| (full..full + 20).contains(&t)), (losing, true, 19, 0));
+    }
+}
+
+/// The samples held go in, and the marker after them does not.
+#[test]
+fn a_lost_marker_is_told_until_a_later_second_is_saved() {
+    let lap = |log: &mut Log<FakeFlash>| log.lap(5);
+    let step = |log: &mut Log<FakeFlash>| log.clock_step(5, 60);
+    for marker in [&lap as &dyn Fn(&mut Log<FakeFlash>) -> _, &step] {
+        let mut log = mount(FakeFlash::new(4, 1));
+        begin(&mut log, START).unwrap();
+        for t in 0..5 {
+            log.heart_rate(t, None).unwrap();
+        }
+        for n in 2..=4 {
+            log.flash().fail_after(n);
+        }
+        assert_eq!(marker(&mut log), Err(Error::Flash(FakeError::Failed)));
+        assert_eq!(log.durable().unwrap().samples, 5);
+        for t in 5..5 + PER_QUAD - 1 {
+            log.heart_rate(t, None).unwrap();
+            assert_eq!(log.loss(), Some(Loss::Now), "{t}");
+        }
+        log.heart_rate(5 + PER_QUAD - 1, None).unwrap();
+        assert_eq!(log.loss(), Some(Loss::Earlier));
+    }
+}
+
+#[test]
+fn a_marker_saved_after_one_lost_ends_the_loss() {
+    let mut log = mount(FakeFlash::new(4, 1));
+    begin(&mut log, START).unwrap();
+    for n in 1..=3 {
+        log.flash().fail_after(n);
+    }
+    assert_eq!(log.lap(5), Err(Error::Flash(FakeError::Failed)));
+    assert_eq!(log.loss(), Some(Loss::Now));
+    log.lap(6).unwrap();
+    assert_eq!(log.loss(), Some(Loss::Earlier));
 }
 
 /// A place held from before a reset, on the page the reset was erasing, reads as nothing.
@@ -2118,8 +2194,7 @@ fn samples_a_failed_program_leaves_are_held_for_the_next() {
     for q in 3..6 {
         log.flash().mark_programmed(0, q);
     }
-    let failed = log.heart_rate(PER_QUAD - 1, Some(100));
-    assert_eq!(failed, Err(Error::Flash(FakeError::Reprogrammed)));
+    log.heart_rate(PER_QUAD - 1, Some(100)).unwrap();
     assert_eq!(u32::from(log.buffered()), PER_QUAD);
     log.heart_rate(PER_QUAD, Some(100)).unwrap();
     assert_eq!((log.buffered(), log.durable().unwrap().samples), (1, PER_QUAD));
@@ -2209,9 +2284,8 @@ fn a_sample_after_a_failed_page_change_keeps_every_second() {
         let mut issued = vec![Ev::Start(header(id))];
         record(&mut log, 0..change, &mut issued);
         log.flash().fail_after(failing);
-        let failed = log.heart_rate(change, Some(100));
-        assert_eq!(failed, Err(Error::Flash(FakeError::Failed)));
-        issued.push(Ev::Sample(change, 100));
+        record(&mut log, change..change + 1, &mut issued);
+        assert_eq!(u32::from(log.buffered()), PER_QUAD);
         record(&mut log, change + 1..change + 30, &mut issued);
         log.stop(change + 30).unwrap();
         issued.push(Ev::End(change + 30, Ending::Stopped));

@@ -122,6 +122,15 @@ impl Recording {
     }
 }
 
+/// That the flash lost something of a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loss {
+    /// Nothing has been saved since.
+    Now,
+    /// Something has, or the recording ended.
+    Earlier,
+}
+
 /// The log on its flash, recording one activity at a time.
 #[derive(Debug)]
 pub struct Log<F: Flash> {
@@ -133,6 +142,7 @@ pub struct Log<F: Flash> {
     pos: u16,
     rec: Option<Recording>,
     dropped: u32,
+    loss: Option<Loss>,
     /// Activities not archived with their header on each page, as a walk of the page counts
     /// them: kept as the log writes, so that taking a page and [`Log::headroom`] read none.
     unarchived: [u16; MAX_PAGES as usize],
@@ -203,6 +213,7 @@ impl<F: Flash> Log<F> {
             pos,
             rec: None,
             dropped: 0,
+            loss: None,
             unarchived,
             taken: 0,
             recent: recovery.recent,
@@ -379,6 +390,20 @@ impl<F: Flash> Log<F> {
         self.rec.map_or(0, |r| r.frames)
     }
 
+    /// What the flash lost of the activity being recorded, or of the last since [`Log::mount`].
+    #[must_use]
+    pub const fn loss(&self) -> Option<Loss> {
+        self.loss
+    }
+
+    /// `r`, noted if the flash lost what it was for.
+    fn kept<T>(&mut self, r: Result<T, Error<F::Error>>) -> Result<T, Error<F::Error>> {
+        if matches!(r, Err(Error::Flash(_))) {
+            self.loss = Some(Loss::Now);
+        }
+        r
+    }
+
     /// What of the activity being recorded flash holds.
     #[must_use]
     pub fn durable(&self) -> Option<Durable> {
@@ -494,6 +519,7 @@ impl<F: Flash> Log<F> {
         };
         let first_page = self.head.map_or(0, |(p, _)| p);
         self.set_unarchived_on(first_page, self.unarchived_on(first_page).saturating_add(1));
+        self.loss = None;
         let id = header.id();
         self.rec = Some(Recording {
             id,
@@ -540,7 +566,8 @@ impl<F: Flash> Log<F> {
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::Frame`] for a frame of the wrong
     /// length, [`Error::TimeWentBack`] for a second already recorded, [`Error::Unsupported`]
     /// from [`crate::format::SAMPLE_TIME_LIMIT`] on, [`Error::Full`] once the activity fills
-    /// the log (stop it; the sample was not recorded), or the flash's.
+    /// the log (stop it; the sample was not recorded), or the flash's, the sample lost. One that
+    /// the flash refused but RAM holds to try again is no error.
     pub fn sample(&mut self, elapsed: u32, frame: &[u8]) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
         if !r.running {
@@ -556,11 +583,9 @@ impl<F: Flash> Log<F> {
             return Err(Error::Unsupported);
         }
         let next = elapsed.saturating_add(1);
-        if r.frames >= r.per_quad {
-            self.flush()?;
-        }
-        if elapsed > r.cursor {
-            self.flush()?;
+        if r.frames >= r.per_quad || elapsed > r.cursor {
+            let flushed = self.flush();
+            self.kept(flushed)?;
         }
         let r = self.rec.as_mut().ok_or(Error::NotRecording)?;
         let at = usize::from(r.frames).saturating_mul(usize::from(r.frame_len));
@@ -570,13 +595,16 @@ impl<F: Flash> Log<F> {
         r.frames = r.frames.saturating_add(1);
         r.cursor = next;
         if r.frames >= r.per_quad {
-            if let Err(e) = self.flush() {
-                // Not recorded after all. After a flash error it may have been.
-                if let (Error::Full, Some(r)) = (&e, self.rec.as_mut()) {
-                    r.frames = r.frames.saturating_sub(1);
-                    r.cursor = elapsed;
+            match self.flush() {
+                Err(Error::Flash(_)) | Ok(()) => {}
+                Err(e) => {
+                    // Not recorded after all.
+                    if let Some(r) = self.rec.as_mut() {
+                        r.frames = r.frames.saturating_sub(1);
+                        r.cursor = elapsed;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
         }
         Ok(())
@@ -626,8 +654,8 @@ impl<F: Flash> Log<F> {
         if elapsed > DURATION_SECONDS_MAX {
             return Err(Error::Unsupported);
         }
-        self.flush()?;
-        self.place(entry, reserve, 1)?;
+        let placed = self.flush().and_then(|()| self.place(entry, reserve, 1));
+        self.kept(placed)?;
         if let Some(r) = self.rec.as_mut() {
             r.cursor = elapsed;
             r.durable.end = elapsed;
@@ -721,7 +749,11 @@ impl<F: Flash> Log<F> {
         }
         let placed = self.place(Entry::Marker { marker: Marker::Stop, elapsed }, false, 1);
         self.ended(elapsed);
-        flushed.and(placed.map(|_| ()))
+        let stopped = flushed.and(placed.map(|_| ()));
+        if self.loss.is_some() || stopped.is_err() {
+            self.loss = Some(Loss::Earlier);
+        }
+        stopped
     }
 
     /// The recording over at `elapsed`, its length the newest of [`Log::room_left`]'s.
@@ -784,6 +816,7 @@ impl<F: Flash> Log<F> {
             match programmed {
                 Ok(()) => {
                     self.pos = quad.saturating_add(span);
+                    self.loss = self.loss.map(|_| Loss::Earlier);
                     return Ok(entry);
                 }
                 Err(e) => {

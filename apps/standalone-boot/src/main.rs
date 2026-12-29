@@ -1148,10 +1148,11 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     if up == Page::AlarmEditor {
         return keep_up(if alarm::press(press, uart) { up } else { Page::Alarms });
     }
-    if let (true, Some(why)) = (up.records(), rtc::ended_noted()) {
-        let left = why.pressed(lit, made_ms, workout::end_shown_ms());
-        rtc::note_ended(left);
-        if left.is_none() {
+    let end = rtc::end_noted();
+    if up.records() && end.unseen().is_some() {
+        let left = end.pressed(lit, made_ms, workout::end_shown_ms());
+        rtc::note_end(left);
+        if left.unseen().is_none() {
             uart.write_line("[workout] the recording's end seen");
         }
         return keep_up(up);
@@ -1387,7 +1388,7 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
     match (page, workout) {
         (_, Some((recording, sport, rower, _))) => {
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
-            pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()).with_full_in(workout::full_in()), locale, pages::FACES)
+            pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()).with_full_in(workout::full_in()).with_loss(workout::loss()), locale, pages::FACES)
         }
         (Page::Battery, _) => {
             pages::compose_battery(charge, power::external_input(), None, Look::new(Side::worn(settings::worn()), locale))

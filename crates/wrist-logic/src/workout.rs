@@ -2,6 +2,9 @@
 //! a start gives once the log has room for only a few more, and the stop it asks the wearer to
 //! confirm, each tied to the recording it was asked of.
 
+use wrist_workout::Ending;
+pub use wrist_workout::Loss;
+
 use crate::pages::{LogicalButton, Press, Target, READ_MS};
 
 /// How long the stop's confirmation or a start's warning waits for Select, once the Select that
@@ -27,23 +30,64 @@ pub const fn full_in(left_s: u32) -> Option<u32> {
     if left_s <= LOW_S { Some(left_s.div_ceil(60)) } else { None }
 }
 
-/// Why a recording ended that nobody stopped.
+/// An end of a recording that the wearer is told of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
     /// It filled the log.
     Full,
     /// The log could not keep all of it.
     Lost,
+    /// A reset or a flat battery cut it.
+    Cut,
 }
 
-impl Ended {
-    /// What is still to be seen after a press made at `made_ms` with the face `lit` or not, this
-    /// up since `shown_ms`: in the dark, or before [`READ_MS`], it was not read.
+/// What the wearer knows of the last recording's end, kept across a reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notice {
+    /// It has not ended, as far as is known.
+    #[default]
+    Open,
+    Unseen(Ended),
+    Seen,
+}
+
+impl Notice {
+    /// After a recording ended by `why`, or by the wearer's stop, the log having `lost` some of it
+    /// or not.
     #[must_use]
-    pub const fn pressed(self, lit: bool, made_ms: u64, shown_ms: Option<u64>) -> Option<Self> {
-        match shown_ms {
-            Some(at) if lit && made_ms >= at.saturating_add(READ_MS) => None,
-            _ => Some(self),
+    pub const fn ended(why: Option<Ended>, lost: bool) -> Self {
+        match why {
+            _ if lost => Self::Unseen(Ended::Lost),
+            Some(why) => Self::Unseen(why),
+            None => Self::Seen,
+        }
+    }
+
+    /// At boot, with how the log's `last` recording ended. If this was lost, a cut told before is
+    /// told again.
+    #[must_use]
+    pub const fn at_boot(self, last: Option<Ending>) -> Self {
+        match (self, last) {
+            (Self::Open, Some(Ending::Open | Ending::ClosedAfterReset)) => Self::Unseen(Ended::Cut),
+            (known, _) => known,
+        }
+    }
+
+    /// After a press made at `made_ms` with the face `lit` or not, this up since `shown_ms`: in the
+    /// dark, or before [`READ_MS`], it was not read.
+    #[must_use]
+    pub const fn pressed(self, lit: bool, made_ms: u64, shown_ms: Option<u64>) -> Self {
+        match (self, shown_ms) {
+            (Self::Unseen(_), Some(at)) if lit && made_ms >= at.saturating_add(READ_MS) => Self::Seen,
+            (left, _) => left,
+        }
+    }
+
+    #[must_use]
+    pub const fn unseen(self) -> Option<Ended> {
+        match self {
+            Self::Unseen(why) => Some(why),
+            Self::Open | Self::Seen => None,
         }
     }
 }
@@ -724,20 +768,43 @@ mod tests {
 
     #[test]
     fn a_press_in_the_dark_leaves_an_end_to_be_seen() {
-        for why in [Ended::Full, Ended::Lost] {
-            assert_eq!(why.pressed(false, 9_000, Some(1_000)), Some(why));
-            assert_eq!(why.pressed(true, 9_000, Some(1_000)), None);
+        let unseen = Notice::Unseen(Ended::Cut);
+        assert_eq!([false, true].map(|lit| unseen.pressed(lit, 9_000, Some(1_000))), [unseen, Notice::Seen]);
+        assert_eq!([Notice::Open, unseen, Notice::Seen].map(Notice::unseen), [None, Some(Ended::Cut), None]);
+        for other in [Notice::Open, Notice::Seen] {
+            assert_eq!(other.pressed(true, 9_000, Some(1_000)), other);
         }
     }
 
     #[test]
     fn a_press_made_before_an_end_could_be_read_leaves_it_to_be_seen() {
-        for why in [Ended::Full, Ended::Lost] {
-            assert_eq!(why.pressed(true, 9_000, None), Some(why), "not up yet");
-            assert_eq!(why.pressed(true, 900, Some(1_000)), Some(why), "made before it");
-            assert_eq!(why.pressed(true, 999 + READ_MS, Some(1_000)), Some(why));
-            assert_eq!(why.pressed(true, 1_000 + READ_MS, Some(1_000)), None);
+        let unseen = Notice::Unseen(Ended::Full);
+        assert_eq!(unseen.pressed(true, 9_000, None), unseen, "not up yet");
+        assert_eq!(unseen.pressed(true, 900, Some(1_000)), unseen, "made before it");
+        assert_eq!(unseen.pressed(true, 999 + READ_MS, Some(1_000)), unseen);
+        assert_eq!(unseen.pressed(true, 1_000 + READ_MS, Some(1_000)), Notice::Seen);
+    }
+
+    #[test]
+    fn a_recording_open_at_boot_was_cut_unless_its_end_is_known() {
+        for cut in [Ending::Open, Ending::ClosedAfterReset] {
+            assert_eq!(Notice::default().at_boot(Some(cut)), Notice::Unseen(Ended::Cut));
+            for known in [Notice::Unseen(Ended::Full), Notice::Unseen(Ended::Cut), Notice::Seen] {
+                assert_eq!(known.at_boot(Some(cut)), known);
+            }
         }
+        for other in [None, Some(Ending::Stopped), Some(Ending::Cut)] {
+            assert_eq!(Notice::default().at_boot(other), Notice::Open);
+        }
+    }
+
+    #[test]
+    fn an_end_that_lost_some_says_so_whatever_ended_it() {
+        for why in [None, Some(Ended::Full), Some(Ended::Lost)] {
+            assert_eq!(Notice::ended(why, true), Notice::Unseen(Ended::Lost));
+        }
+        assert_eq!(Notice::ended(Some(Ended::Full), false), Notice::Unseen(Ended::Full));
+        assert_eq!(Notice::ended(None, false), Notice::Seen);
     }
 
     #[test]
