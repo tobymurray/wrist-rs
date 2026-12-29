@@ -119,7 +119,7 @@ impl Bench {
         let s = log.find(id).unwrap();
         assert!(!s.recording);
         let unit = &mut [Sector::ZERO; 8];
-        let seq = block_on(keep(
+        let kept = block_on(keep(
             &Alone::new(&mut self.archive),
             log.flash(),
             &s,
@@ -129,7 +129,7 @@ impl Bench {
         ))
         .unwrap();
         self.log = Some(log);
-        seq
+        kept.seq
     }
 
     /// The drive's files by name.

@@ -13,7 +13,7 @@ use wrist_workout::fit::{write_fit, write_fit_async, Creator, FitOptions, Render
 use wrist_workout::format::{Channels, Entry, Header, QUAD};
 use wrist_workout::raw::CopyError;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{raw, Flash, Log, Nonce, Start, Summary, Unreadable};
+use wrist_workout::{raw, Flash, Log, Mark, Nonce, Start, Summary, Unreadable};
 
 const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(60)));
 
@@ -97,10 +97,11 @@ fn a_copy_renders_the_file_the_log_does() {
         record(&mut log, channels, 40);
         let VecSink(fit) = write_fit(log.flash(), s.header.id(), &FIT, VecSink::default()).unwrap();
         let bytes = copied(log.flash(), &s).unwrap();
-        assert_eq!(bytes.len() as u32 + 16, s.bytes, "all but the mark's place");
+        assert_eq!(bytes.len() as u32, s.raw_bytes(), "all but the marks' places");
         let digest = block_on(raw::digest(log.flash(), &s, async || {})).unwrap();
         assert_eq!(digest, (bytes.len() as u32, wrist_flash::plan::crc32(&bytes)));
-        log.mark_archived(s.header.id()).unwrap();
+        log.mark(&s, Mark::GivenUp).unwrap();
+        log.mark(&s, Mark::Saved).unwrap();
         assert_eq!(copied(log.flash(), &s).unwrap(), bytes, "marked or not");
 
         let mut copy = raw::log_of(&bytes).unwrap();
@@ -169,7 +170,7 @@ fn a_file_written_in_steps_is_the_same() {
         };
         let slow = written(log.flash(), &s, pace).unwrap();
         // Of each pass.
-        assert!(steps.get() / 2 >= s.bytes / 16 - 1 + s.duration / 2, "after each message too");
+        assert!(steps.get() / 2 >= s.raw_bytes() / 16 + s.duration / 2, "after each message too");
         assert_eq!(slow.size, Some(fit.len() as u32));
         assert!(slow.bytes == fit);
     }
@@ -283,8 +284,8 @@ fn replaced_at<T>(at: u32, read: impl Fn(&mut Shared<'_>, &Summary, &dyn Fn()) -
     log.borrow_mut().stop(900).unwrap();
     let s = wrist_workout::read::find(&mut Shared(&flash), id).unwrap();
     // To the end of the third page.
-    begin(hr, 600 * 11);
-    log.borrow_mut().stop(600 * 11).unwrap();
+    begin(hr, 594 * 11);
+    log.borrow_mut().stop(594 * 11).unwrap();
     let pauses = Cell::new(0);
     let got = read(&mut Shared(&flash), &s, &|| {
         pauses.set(pauses.get() + 1);

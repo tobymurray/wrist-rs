@@ -1,5 +1,5 @@
-//! The random number each workout is named with, drawn before its start asks for it
-//! (`HARDWARE.md`, "Random number generator").
+//! The random number each workout and each claim of the archive is named with, drawn before it is
+//! asked for (`HARDWARE.md`, "Random number generator").
 
 use core::cell::Cell;
 
@@ -21,8 +21,8 @@ static DRAWN: Mutex<CriticalSectionRawMutex, Cell<Option<Nonce>>> = Mutex::new(C
 /// [`DRAWN`] was asked for.
 static TAKEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// The nonce for one start, used up even if that fails, and whether it was drawn: if none was
-/// ready, it is made of this watch, its clock and its uptime.
+/// The nonce for one start or claim, used up even if that fails, and whether it was drawn: if none
+/// was ready, it is made of this watch, its clock and its uptime.
 pub fn take() -> (Nonce, bool) {
     let drawn = DRAWN.lock(|d| d.take());
     TAKEN.signal(());

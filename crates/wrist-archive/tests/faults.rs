@@ -492,6 +492,7 @@ type Harm = Box<dyn Fn(&Rig)>;
 
 fn put(a: &mut Fake, log: &mut Log<FakeFlash>, s: &Summary) -> Result<u32, NotKept<Fault>> {
     block_on(keep(&Alone::new(a), log.flash(), s, &FIT, &mut [Sector::ZERO; 8], async || {}))
+        .map(|kept| kept.seq)
 }
 
 /// A workout being kept as the card goes away for a while, or fails a write it has made: each

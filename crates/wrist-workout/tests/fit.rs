@@ -422,7 +422,7 @@ proptest! {
 
 #[test]
 fn unknown_channels_are_not_rendered() {
-    use wrist_workout::format::Entry;
+    use wrist_workout::format::{Entry, MARKS};
     let mut f = FakeFlash::new(2, 1);
     let header = wrist_workout::Header {
         nonce: Nonce::new(1).unwrap(),
@@ -435,8 +435,8 @@ fn unknown_channels_are_not_rendered() {
     let ring = f.pages();
     *f.raw(0, 0).unwrap() = Entry::Page { seq: 1, continuing: None, ring }.encode();
     *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
-    // Quad-word 2 is the mark's.
-    *f.raw(0, 3).unwrap() = Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();
+    *f.raw(0, 2 + MARKS).unwrap() =
+        Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();
     let mut log = Log::mount(f).unwrap().0;
     let s = log.find(header.id()).unwrap();
     assert!(!s.readable());

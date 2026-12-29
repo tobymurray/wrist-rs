@@ -27,11 +27,12 @@
 //! - **Entries** (from the quad-word after the page header), each kind one of:
 //!   - an activity's header: its name ([`WorkoutId`]: its start in Unix seconds, and a random
 //!     number), FIT sport and sub-sport, its [`Channels`], and the zone offset in quarter hours
-//!     if known. Its kind is its format: a later format takes another kind. The quad-word after
-//!     it is left erased for its archived mark;
-//!   - the archived mark, programmed once when the activity has been copied off the watch or
-//!     given up ([`Log::mark_archived_at`]). Anything there but erased flash marks it, so a mark
-//!     a reset tore reads as marked or, cut before it changed a bit, as not;
+//!     if known. Its kind is its format: another layout takes another kind. The
+//!     [`format::MARKS`] quad-words after it are left erased for its marks;
+//!   - a mark ([`Mark`], by [`Log::mark`]): one fact about the activity, such as the archive's
+//!     record that has it, in the next of its places. One a reset tore says nothing, and the next
+//!     place is used. Whether the log alone has the activity is worked out from its marks and
+//!     what the archive holds now ([`Standing`]), never stored;
 //!   - samples: the first second's time, then up to [`format::SAMPLE_BYTES`] of one-second
 //!     frames, the count in the last byte of a quad-word they do not fill. A frame is the
 //!     header's channels; heart rate alone is one byte, [`NO_READING`] for a second without
@@ -55,9 +56,9 @@
 //! taking it drops every activity with entries there, never the one being recorded, which
 //! instead stops with [`Error::Full`] once it fills every page (a stop always fits).
 //!
-//! The ring is a buffer: activities are meant to be archived elsewhere and marked. One not marked
-//! is dropped all the same, and counted ([`Log::dropped_unarchived`]). [`Log::headroom`] says how
-//! far a recording can go before that, to warn before a start.
+//! The ring is a buffer: activities are meant to be copied elsewhere and marked. One the log
+//! alone has is dropped all the same, and counted ([`Log::dropped_alone`]). [`Log::headroom`] says
+//! how far a recording can go before that, to warn before a start.
 //!
 //! # A reset
 //!
@@ -90,6 +91,7 @@ pub mod fit;
 pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
+pub mod marks;
 mod name;
 pub mod raw;
 pub mod read;
@@ -100,5 +102,6 @@ pub mod sample;
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};
 pub use log::{Durable, Error, Log, Loss, Scan, Scanned, Start, MAX_PAGES};
+pub use marks::{Kept, Mark, Marks, Standing};
 pub use name::{Nonce, NotAPrefix, Pick, Prefix, WorkoutId};
 pub use read::{Ending, Event, Loc, Recovery, Summary};

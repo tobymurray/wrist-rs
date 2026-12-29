@@ -11,13 +11,12 @@ use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
-use wrist_archive::{blank, keep, look, pass, Again, AreaId, Found, NotKept, Shape, Then, Unit};
+use wrist_archive::{blank, keep, look, pass, Again, AreaId, Asks, Found, NextToKeep, NotKept, Shape, Then, Unit};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
-use wrist_flash::plan::crc32;
 use wrist_settings::failures::{Store, Text};
 use wrist_workout::fit::{software_version, Creator, FitOptions};
-use wrist_workout::Summary;
+use wrist_workout::{Kept, Summary};
 
 use crate::archive::{self, Area, Error, Watch, TURNS};
 use crate::bank2::{FAILURES, WORKOUT_LOG};
@@ -28,6 +27,14 @@ static WOKEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 pub fn wake() {
     WOKEN.signal(());
+}
+
+static ASKS: Asks = Asks::new();
+
+/// Has each finished workout but those given up looked for in the archive, marked as there or not.
+pub fn check_marks() {
+    ASKS.all();
+    wake();
 }
 
 /// The failures, in flash so that they outlast a restart.
@@ -99,11 +106,24 @@ pub fn unkept() -> bool {
     UNKEPT.load(Ordering::Relaxed)
 }
 
+fn tell(unkept: bool) {
+    if UNKEPT.swap(unkept, Ordering::Relaxed) != unkept {
+        crate::wake_display();
+    }
+}
+
+/// The wearer marked a workout: what could not be kept may be no loss now.
+pub async fn marked() {
+    if unkept() && !workout::any_alone().await {
+        tell(false);
+    }
+}
+
 /// Tries at a card that fails, and seconds between them.
 const TRIES: u32 = 3;
 const AGAIN_S: u64 = 10;
 
-/// Archives each finished workout the log holds that is not yet, the oldest first.
+/// Archives each finished workout the log holds that waits, the oldest first.
 #[embassy_executor::task]
 pub async fn run() -> ! {
     let uart = Uart::best_effort();
@@ -128,10 +148,7 @@ pub async fn run() -> ! {
             tried += 1;
             Timer::after_secs(AGAIN_S).await;
         };
-        let tells = again.tells(unkept()) && workout::next_unarchived(None).await.is_some();
-        if UNKEPT.swap(tells, Ordering::Relaxed) != tells {
-            crate::wake_display();
-        }
+        tell(again.tells(unkept()) && workout::any_alone().await);
     }
 }
 
@@ -151,15 +168,20 @@ async fn all(unit: &mut Unit, failed: &mut Failed, uart: Uart) -> Again {
         archive::write_error(uart, e);
         failed.note(format_args!("not mended: {e:?}"));
     }
-    let again = pass(workout::next_unarchived, async |s| {
+    let asks = ASKS.take();
+    let mut next = NextToKeep::new(asks);
+    let again = pass(async || workout::next_to_keep(&mut next).await, async |s| {
         let started = Instant::now();
         let kept = put(s, unit).await;
+        if kept.is_ok_and(|kept| s.marks.kept == Some(kept)) {
+            return Ok(());
+        }
         let mut out = uart.lines();
         let _ = write!(out, "[archive] workout {} ", s.header.nonce);
         let _ = match kept {
-            Ok(seq) => {
-                let told = if workout::mark_archived(s) { "" } else { ", but the log was not told" };
-                write!(out, "kept as {seq} in {} ms{told}", started.elapsed().as_millis())
+            Ok(kept) => {
+                let told = if workout::mark_kept(s, kept).await { "" } else { ", but the log was not told" };
+                write!(out, "kept as {} in {} ms{told}", kept.seq, started.elapsed().as_millis())
             }
             Err(e) => write!(out, "not kept: {e:?}"),
         };
@@ -172,6 +194,9 @@ async fn all(unit: &mut Unit, failed: &mut Failed, uart: Uart) -> Again {
         kept.map(drop)
     })
     .await;
+    if asks {
+        ASKS.ended(again);
+    }
     Again { later: again.later || mended.is_err_and(may_pass), ..again }
 }
 
@@ -180,7 +205,7 @@ fn may_pass(e: Error) -> bool {
     NotKept::from(e).then() != Then::Stop
 }
 
-async fn put(s: &Summary, unit: &mut Unit) -> Result<u32, NotKept<disk::Error>> {
+async fn put(s: &Summary, unit: &mut Unit) -> Result<Kept, NotKept<disk::Error>> {
     let options = FitOptions::new(Creator::una_watch(software_version(env!("CARGO_PKG_VERSION"))));
     keep(&Watch, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
 }
@@ -233,12 +258,8 @@ async fn try_claim(word: &[u8], uart: Uart) -> Result<(), Error> {
 
 const SLOTS: u32 = 4096;
 
-/// Unlike any other claim's: this watch, by its clock and its uptime.
+/// Unlike any other claim's.
 fn area_id() -> AreaId {
     let clock = rtc::now_civil().map_or(0, rtc::seconds_of);
-    let mut id = [0; 16];
-    id[..4].copy_from_slice(&crc32(uid::uid()).to_le_bytes());
-    id[4..8].copy_from_slice(&crc32(&clock.to_le_bytes()).to_le_bytes());
-    id[8..].copy_from_slice(&Instant::now().as_ticks().to_le_bytes());
-    AreaId(id)
+    AreaId::new(crate::nonce::take().0.get(), uid::uid(), clock, Instant::now().as_ticks())
 }

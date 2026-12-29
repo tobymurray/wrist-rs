@@ -250,7 +250,7 @@ impl<C: Card> Archive<C> {
     }
 
     /// Before anything is written: the area is this archive's still, and the head the newest record.
-    async fn settle(&mut self) -> Result<(), Error<C::Error>> {
+    pub(crate) async fn settle(&mut self) -> Result<(), Error<C::Error>> {
         self.index.recheck().await?;
         if self.newer != Newer::No {
             self.find_newest().await?;

@@ -277,8 +277,7 @@ fn record(
 /// then still the whole one, or an error once the ring took a page of it.
 ///
 /// Render a stopped activity, one not [`Summary::recording`]: its file is then the same
-/// every time, so it can be marked archived ([`crate::Log::mark_archived_at`]) once it has been
-/// sent whole.
+/// every time, so it can be marked saved ([`crate::Log::mark`]) once it has been sent whole.
 ///
 /// # Errors
 ///

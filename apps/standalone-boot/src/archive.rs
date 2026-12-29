@@ -14,9 +14,10 @@ use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_logic::maybe::Maybe;
 use wrist_workout::record::{local_start, Kind};
+use wrist_workout::Standing;
 
 use crate::uart::Uart;
-use crate::{disk, drive, rtc};
+use crate::{disk, drive, rtc, workout};
 
 pub type Error = wrist_archive::Error<disk::Error>;
 
@@ -49,11 +50,22 @@ static ARCHIVE: Lock<Maybe<Archive<Area>>> = Lock::new(Maybe::Empty);
 
 pub type Held = Locked<'static, Archive<Area>>;
 
-/// The archive, mounted if it is not yet.
+/// The archive, mounted if it is not yet, and the log told what it holds.
 pub async fn hold() -> Result<Held, Error> {
     let mut held = ARCHIVE.lock().await;
     if held.as_ref().is_none() {
-        *held = Maybe::Full(Archive::mount(Area, RUN.first, RUN.sectors, &TURNS).await?);
+        match Archive::mount(Area, RUN.first, RUN.sectors, &TURNS).await {
+            Ok(archive) => *held = Maybe::Full(archive),
+            Err(e) => {
+                if e == Error::Unclaimed {
+                    workout::archive_is(Standing::Nothing);
+                }
+                return Err(e);
+            }
+        }
+    }
+    if let Some(archive) = held.as_ref() {
+        workout::archive_is(archive.standing());
     }
     Ok(held.map(|held| match held {
         Maybe::Full(archive) => archive,
@@ -81,6 +93,7 @@ impl Shared for Watch {
 pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
     let mut held = ARCHIVE.lock().await;
     *held = Maybe::Empty;
+    workout::archive_is(Standing::Nothing);
     wrist_archive::claim(&mut Area, RUN.first, shape, area, &mut [Sector::ZERO; 8]).await
 }
 
@@ -115,11 +128,13 @@ pub async fn command(args: &[u8], uart: Uart) {
 #[cfg(feature = "emmc-write")]
 async fn give_up(uart: Uart) -> Result<(), Error> {
     let turn = TURNS.workout().await;
-    let gone = hold().await?.give_up_unread(turn).await?;
+    let gone = hold().await?.give_up_unread(turn).await;
+    // It may have given some up and then failed.
+    crate::keep::check_marks();
+    let gone = gone?;
     let mut out = uart.lines();
-    let _ = write!(out, "[archive] {gone} given up");
+    let _ = write!(out, "[archive] {gone} given up; any the log still has are archived again, but for those marked given up");
     out.write_line("");
-    crate::keep::wake();
     Ok(())
 }
 
@@ -183,6 +198,13 @@ async fn status(uart: Uart) -> Result<(), Error> {
         room.records
     );
     out.write_line("");
+    drop(out);
+    let waiting = workout::waiting().await;
+    if waiting > 0 {
+        let mut out = uart.lines();
+        let _ = write!(out, "[archive] {waiting} of the log's workouts are not in it");
+        out.write_line("");
+    }
     Ok(())
 }
 

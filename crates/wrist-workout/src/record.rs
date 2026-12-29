@@ -4,7 +4,7 @@
 
 use fit_encoder::{Sport, SubSport};
 
-use crate::format::{Channels, NO_READING};
+use crate::format::{Channels, NO_READING, START_QUADS};
 use crate::Start;
 
 /// A workout the watch can start.
@@ -196,7 +196,7 @@ impl From<Kind> for Plan {
 }
 
 /// What a start and its stop take of [`crate::Log::headroom`].
-const START_AND_STOP: u32 = 4;
+const START_AND_STOP: u32 = START_QUADS as u32 + 2;
 
 const TYPICAL_SECONDS: u32 = 3600;
 
@@ -430,13 +430,13 @@ mod tests {
     fn entries_are_the_room_a_recording_takes() {
         let kind = Plan::from(Kind::Cardio);
         assert_eq!(kind.room(5), seconds_of_room(5, Channels::HEART_RATE));
-        assert_eq!(kind.entries(0), 4);
-        assert_eq!(kind.entries(1), 5);
-        assert_eq!(kind.entries(11), 5);
-        assert_eq!(kind.entries(12), 6);
-        assert_eq!(kind.entries(3600), 328 + 4);
+        assert_eq!(kind.entries(0), 7);
+        assert_eq!(kind.entries(1), 8);
+        assert_eq!(kind.entries(11), 8);
+        assert_eq!(kind.entries(12), 9);
+        assert_eq!(kind.entries(3600), 328 + 7);
         assert_eq!(kind.room(kind.entries(3600)), 3608);
-        assert_eq!(kind.entries(u32::MAX), u32::MAX.div_ceil(11) + 4);
+        assert_eq!(kind.entries(u32::MAX), u32::MAX.div_ceil(11) + 7);
     }
 
     /// Only cardio records a route, whose seconds take more room.
@@ -467,8 +467,8 @@ mod tests {
         let mut r = Recent::new();
         assert_eq!(r.room_left(1_000, plan), 1_000 / plan.typical(), "none kept: the typical size");
         r.push(110, 0);
-        assert_eq!(plan.entries(110), 14);
-        assert_eq!(r.room_left(1_000, plan), 71);
+        assert_eq!(plan.entries(110), 17);
+        assert_eq!(r.room_left(1_000, plan), 58);
         r.push(221, 0);
         assert_eq!(
             r.room_left(1_000, plan),
@@ -510,7 +510,7 @@ mod tests {
         let (cardio, rowing) = (Plan::from(Kind::Cardio), Plan::from(Kind::Rowing));
         assert_eq!(r.room_left(2_030, cardio), 6);
         assert_eq!(r.room_left(2_030, rowing), 0);
-        assert_eq!(r.room_left(3_604 * 5, rowing), 5);
+        assert_eq!(r.room_left(3_607 * 5, rowing), 5);
     }
 
     #[test]
@@ -521,14 +521,14 @@ mod tests {
             r.push(seconds, page);
         }
         r.forget(1);
-        assert_eq!(r.room_left(3_040, plan), 10, "200 and 400 kept, in order");
+        assert_eq!(r.room_left(3_070, plan), 10, "200 and 400 kept, in order");
         r.push(600, 4);
         r.push(800, 5);
-        assert_eq!(r.room_left(5_040, plan), 10, "room for the newest again: 200, 400, 600, 800");
+        assert_eq!(r.room_left(5_070, plan), 10, "room for the newest again: 200, 400, 600, 800");
         r.push(1_000, 6);
-        assert_eq!(r.room_left(7_040, plan), 10, "200 the oldest kept: 400, 600, 800, 1000");
+        assert_eq!(r.room_left(7_070, plan), 10, "200 the oldest kept: 400, 600, 800, 1000");
         r.forget(9);
-        assert_eq!(r.room_left(7_040, plan), 10, "none there");
+        assert_eq!(r.room_left(7_070, plan), 10, "none there");
         for page in [3, 4, 5, 6] {
             r.forget(page);
         }
@@ -540,10 +540,10 @@ mod tests {
         let hr = Channels::HEART_RATE;
         let per_quad = u32::from(hr.frames_per_quad().unwrap());
         assert_eq!(seconds_of_room(0, hr), 0);
-        assert_eq!(seconds_of_room(4, hr), 0);
-        assert_eq!(seconds_of_room(5, hr), per_quad);
+        assert_eq!(seconds_of_room(7, hr), 0);
+        assert_eq!(seconds_of_room(8, hr), per_quad);
         let page = u32::from(ENTRIES_PER_PAGE);
-        assert_eq!(seconds_of_room(page, hr), (page - 4) * per_quad);
+        assert_eq!(seconds_of_room(page, hr), (page - 7) * per_quad);
         assert_eq!(seconds_of_room(u32::MAX, hr), u32::MAX);
         assert_eq!(seconds_of_room(100, Channels::from_bits(0x8000)), 0);
     }

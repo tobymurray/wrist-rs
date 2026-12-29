@@ -142,9 +142,10 @@ drive and the FIT files do, and labels them cardio, squash, volleyball, or rowin
 sport's workout page does, opened from the sport list on the face's Select.
 `tools/wrist-fit.py ID` saves one as a FIT file, ID being its first four digits or more,
 rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
-and marks it archived once the file is whole. A full log drops its oldest workouts, archived or
-not; once only a few more fit before one not archived goes, Select on the workout page warns
-first, and `workout list` says how many fit and how many it dropped.
+and marks it saved once the file is whole. A full log drops its oldest workouts, wherever else they
+are; once only a few more fit before one neither archived nor saved goes, Select on the workout page
+warns first, and `workout list` says how many fit, how many such it dropped and where else each is.
+`workout mark given-up ID` lets one go without a copy.
 
 `disk` names the eMMC and what is on it. `drive usr` shows the host the stock firmware's files as
 a read-only USB drive, to be backed up, and `drive on` the FIT files of wrist-rs's own archive,
@@ -153,11 +154,12 @@ either.
 
 A build with `--features emmc-write`, as releases are, has `archive claim`, which makes the archive on the eMMC, in
 the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes ahead only if all of
-that run is blank, or if told `discard`. Each finished workout then goes there from the log. If a record
-that no longer reads stops that, `archive give up` loses the record and goes on.
+that run is blank, or if told `discard`. Each finished workout then goes there from the log, saved or not,
+unless given up, and goes again if the archive has let go of it or is another since. If a record that
+no longer reads stops that, `archive give up` loses the record and goes on.
 
 A workout that still fails to go there after a few tries shows `archive failed` on the workout
-page until it does or is marked archived. `archive` then says how many tries have failed and why
+page until it does or is marked saved or given up. `archive` then says how many tries have failed and why
 the last did, which outlasts a restart, and `archive check`, in any build, reads every record and
 lists those that are not as they were written.
 
