@@ -532,12 +532,11 @@ impl Simulator {
     }
 
     fn pick(&mut self) {
+        let recording = self.recording();
         let Some((target, picker, _)) = &mut self.picker else { return };
         let target = *target;
-        let kept = target == Target::Rower && self.session.is_some_and(|s| s.sport.records_rower());
-        match picker.pick() {
+        match picker.pick_unless_held(target.kept_by(recording)) {
             None | Some(Choice::ChosenPage) => return,
-            Some(Choice::Sensor(_) | Choice::Forget) if kept => {}
             Some(Choice::LookAgain) => return self.open_picker(target),
             Some(Choice::Sensor(i)) => {
                 self.chosen[target.slot()] = Some(i);
@@ -985,7 +984,7 @@ impl Simulator {
             Scan::Refused => PickerScan::Refused,
             Scan::Off => PickerScan::Off,
         };
-        pages::Picker { target: *target, page, ..pages::Picker::window(&rows, picker.selected(), scan) }
+        pages::Picker { target: *target, page, held: picker.refused(target.kept_by(self.recording())), ..pages::Picker::window(&rows, picker.selected(), scan) }
     }
 }
 

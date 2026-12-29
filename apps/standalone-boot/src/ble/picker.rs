@@ -11,6 +11,7 @@ use wrist_logic::pages::{Page, Target};
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, POOL};
 
 use super::{Hr, Link, Request, REQUESTS};
+use crate::workout::recording;
 
 const PICKER_SCAN_S: u8 = 10;
 
@@ -62,7 +63,7 @@ pub fn step(by: i8) {
 
 /// Select on the picker: the target's page to leave for, once a row was taken.
 pub fn pick() -> Option<Page> {
-    let (target, choice, rows) = with(|target, p| (target, p.pick(), p.rows()))?;
+    let (target, choice, rows) = with(|target, p| (target, p.pick_unless_held(target.kept_by(recording())), p.rows()))?;
     let hr = match choice {
         Some(Choice::Sensor(a)) => {
             let name = rows.iter().flatten().find_map(|&Row::Sensor { address, name, .. }| (address == a).then_some(name));
@@ -168,7 +169,7 @@ fn view_of(target: Target, p: &Picker<Address>) -> View {
         try_again: p.chosen_rows().contains(&ChosenRow::TryAgain),
         selected: p.chosen_rows().iter().position(|&r| r == at).unwrap_or(0),
     });
-    View { target, page, ..View::window(&rows[..n], p.selected(), scan) }
+    View { target, page, held: p.refused(target.kept_by(recording())), ..View::window(&rows[..n], p.selected(), scan) }
 }
 
 impl Link<'_> {

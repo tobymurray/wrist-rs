@@ -100,6 +100,25 @@ fn the_chosen_sensors_page_not_stopped() {
     assert_eq!(lines, ["HEART RATE", "Polar H10 720C3224", "> forget it", "Back: the list"]);
 }
 
+/// A refused change is told in the hint's place, over the list and the chosen sensor's page,
+/// whole in either typeface and clear of the rows.
+#[test]
+fn a_held_rower_says_so_in_the_hints_place() {
+    use wrist_display::glass::pages::{ATKINSON, POPPINS};
+    let page = ChosenPage { label: Label::new("PM5 431337826 Row"), try_again: true, selected: 1 };
+    for faces in [&ATKINSON, &POPPINS] {
+        for scan in [PickerScan::Looking, PickerScan::Done, PickerScan::Refused] {
+            for page in [None, Some(page)] {
+                let p = Picker { target: wrist_logic::pages::Target::Rower, page, held: true, ..Picker::window(&[row(1), row(2), row(3)], 2, scan) };
+                let (glass, short) = compose_picker(&p, &EN_GB, faces);
+                assert_eq!((glass.lines().last().map(Placed::text), short), (Some("not during a row"), 0));
+                let ink: Vec<_> = glass.lines().map(Placed::ink_rows).collect();
+                assert!(ink.windows(2).all(|w| w[0].end <= w[1].start), "{ink:?}");
+            }
+        }
+    }
+}
+
 /// Every line of the picker, selected or not, stays clear of the next.
 #[test]
 fn the_rows_do_not_overlap() {
