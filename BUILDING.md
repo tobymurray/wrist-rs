@@ -169,8 +169,8 @@ Select chooses. The page then shows
 `Connecting PM5` until the PM5 sends fresh status; Select waits instead of scanning again,
 and Back leaves the page with the connection still being made. Once it shows `PM5 connected`,
 Select starts, laps and stops as on the other workout pages. If the PM5 stops answering, Select
-retries it. Holding Back opens the picker to choose another PM5, retry it or forget it, and
-Back there returns to the workout page. The choice lasts until reset. On the console,
+retries it. The settings' `rower` row opens the picker to choose another PM5, retry it or forget
+it; while a row is recorded it can only be retried. The choice lasts until reset. On the console,
 `ble scan` lists the PM5, `ble pm5 <address> (random)` (or `(public)`, as printed) chooses it,
 `ble pm5 off` lets it go, and `workout start rowing` starts a row.
 

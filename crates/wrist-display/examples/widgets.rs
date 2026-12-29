@@ -96,7 +96,7 @@ fn main() {
         for (ground, scheme) in [("dark", *scheme), ("white", scheme.white())] {
             for (side_name, side) in [("right", Side::Right), ("left", Side::Left)] {
                 for (name, draw) in CASES {
-                    let mut sheet = Sheet::new(Look { scheme: &scheme, side, locale: &EN_GB });
+                    let mut sheet = Sheet::new(Look { scheme: &scheme, side, locale: &EN_GB, under: false });
                     draw(&mut sheet);
                     let (glass, short) = sheet.done();
                     if short != 0 {

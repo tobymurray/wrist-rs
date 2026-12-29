@@ -1,9 +1,9 @@
 //! How often a live reading, such as a strap's heart rate, is redrawn: battery first.
 
-use crate::pages::{Page, GLANCE_MS};
+use crate::pages::Page;
 
 /// How long after the wearer looks at the watch a live reading is redrawn every second.
-pub const LOOK_MS: u64 = GLANCE_MS;
+pub const LOOK_MS: u64 = 10_000;
 
 /// How often a changed reading redraws the page it is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

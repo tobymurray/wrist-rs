@@ -15,6 +15,7 @@ pub mod gnss;
 pub mod haptic;
 pub mod maybe;
 pub mod pages;
+pub mod path;
 pub mod picker;
 pub mod power;
 pub mod record;

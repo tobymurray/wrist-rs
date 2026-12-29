@@ -80,7 +80,9 @@ pub fn check(what: &str, g: &Glass, look: Look) {
 pub fn looks(l: &Locale, f: &mut impl FnMut(&str, Look)) {
     for scheme in Scheme::ALL.into_iter().flat_map(|s| [*s, s.white()]) {
         for side in SIDES {
-            f(&format!("{} on {:?}, {side:?}, {}", scheme.name, scheme.base.ground, l.tag), Look { scheme: &scheme, side, locale: l });
+            for under in [false, true] {
+                f(&format!("{} on {:?}, {side:?}, under {under}, {}", scheme.name, scheme.base.ground, l.tag), Look { scheme: &scheme, side, locale: l, under });
+            }
         }
     }
 }

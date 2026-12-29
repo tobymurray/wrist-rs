@@ -377,12 +377,12 @@ fn write_us_as_ms(uart: &mut Lines, label: &str, us: u32) {
 
 pub async fn write_page(uart: Uart) {
     let uart = &mut uart.lines();
-    let (page, back) = crate::nav_now();
+    let (nav, change) = crate::nav_now();
     uart.write_str("[glass] page ");
-    uart.write_str(page.name());
-    if let Some(at) = back {
+    uart.write_str(nav.page().name());
+    if let Some(at) = change {
         let ms = at.saturating_duration_since(Instant::now()).as_millis();
-        write_ms(uart, ", back to the face in ", u32::try_from(ms).unwrap_or(u32::MAX));
+        write_ms(uart, ", changes in ", u32::try_from(ms).unwrap_or(u32::MAX));
     }
     uart.write_line("");
     uart.pace().await;

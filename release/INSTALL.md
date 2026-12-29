@@ -132,8 +132,9 @@ decodes it if this release wrote it: `.venv/bin/python tools/wrist-crash.py mani
 
 ## Bluetooth
 
-The radio is off until you turn it on. Press Down from the face until the page reads
-**BLUETOOTH**, then Select: it reads `discoverable` while it waits for a computer. Select
+The radio is off until you turn it on. From the face, press Up, then Down to `Bluetooth`, then
+Select; on the page titled **BLUETOOTH**, Select turns it on: it reads `discoverable` while it
+waits for a computer. Select
 again turns it off, and the choice survives restarts and updates.
 
 Once a computer has paired, the page reads `bonded only`: the watch answers the computers it
@@ -200,8 +201,8 @@ what to do, in one line, when they can't reach the watch.
 
 ## A heart-rate strap
 
-With Bluetooth on, and the strap worn so that it advertises, press Down from the face to the
-sensor page, after **BLUETOOTH**, then Select: the watch lists the heart-rate straps it hears,
+With Bluetooth on, and the strap worn so that it advertises, press Down on the face to the
+sensor page, then Select: the watch lists the heart-rate straps it hears,
 nearest first. Up and Down move, Select chooses, and Back leaves without choosing. The rate
 then shows on the face and, large, on the sensor page. Select there opens the list again with
 your strap first; Select on it offers `forget it`, and `try again` once the watch has stopped

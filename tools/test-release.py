@@ -573,8 +573,8 @@ spec.loader.exec_module(gate)
 class GateScript(unittest.TestCase):
     """tools/gate.py's reading of the watch's output, and its drive work."""
 
-    def test_page_cycle(self):
-        self.assertEqual(gate.page_cycle(), ['face', 'alarms', 'battery', 'bluetooth', 'sensor', 'system', 'about'])
+    def test_glances(self):
+        self.assertEqual(gate.glances(), ['sensor', 'alarms', 'battery'])
 
     def test_a_damaged_copy_fails_the_payload_crc(self):
         l, a = raw(LOADER), raw(APP)
@@ -969,7 +969,10 @@ class GateScript(unittest.TestCase):
         `drop_at`th prompt, 0 as it opens, for five minutes, and `returns` or not."""
         away, sleep, real = [0], time.sleep, time.time
         now = lambda: real() + away[0]
-        cycle = gate.page_cycle()
+        cycle = gate.glances()
+        face = {'Down': cycle[0], 'Up': 'utilities', 'Select': 'sports', 'Back': 'face'}
+        lists = {('utilities', 'Up'): 'utilities, on settings', ('utilities, on settings', 'Select'): 'settings',
+                 ('settings', 'Up'): 'settings, on about', ('settings, on about', 'Select'): 'about'}
         watch = {'prompts': 0, 'opens': 0, 'boot': now() - 100, 'out': [], 'gone': False, 'light': False, 'page': 'face'}
 
         class Port:
@@ -988,9 +991,7 @@ class GateScript(unittest.TestCase):
             away[0] += 300
             if restarts:
                 watch.update(boot=boot, light=False)
-            # The sensor page alone stays up that long.
-            if restarts or watch['page'] != 'sensor':
-                watch['page'] = 'face'
+            watch['page'] = 'face'
             watch['gone'] = True
             sleep(0.02)
 
@@ -1010,15 +1011,24 @@ class GateScript(unittest.TestCase):
                 return 'n'
             if 'Back until' in prompt:
                 watch['page'] = 'face'
+            elif 'Back held' in prompt:
+                watch['page'] = 'face'
+                watch['out'].append('[button] long press Back: 1000 ms\n[page] face\n')
             elif m := re.search(r'a short press of (\w+): ', prompt):
                 if 'the ring' in prompt:
                     then = ('[alarm] dismissed by short press Down after 2 s; face lit for 3 s, page unchanged\n'
                             '[haptic] alarm stopped after 900 ms')
                 else:
                     then = "the console's light off" if watch['light'] else 'face lit for 3 s'
-                    at = cycle.index(watch['page']) if watch['page'] in cycle else 0
-                    watch['page'] = {'Down': cycle[(at + 1) % len(cycle)], 'Up': cycle[at - 1], 'Back': 'face',
-                                     'Select': 'sports'}[m[1]]
+                    page, button = watch['page'], m[1]
+                    if button == 'Back':
+                        watch['page'] = 'utilities, on settings' if page == 'settings' else 'face'
+                    elif page == 'face':
+                        watch['page'] = face[button]
+                    elif page in cycle and button != 'Select':
+                        watch['page'] = cycle[(cycle.index(page) + (1 if button == 'Down' else -1)) % len(cycle)]
+                    else:
+                        watch['page'] = lists[page, button]
                 watch['light'] = False
                 watch['out'].append(f'[button] short press {m[1]}: 60 ms\n{then}\n[page] {watch["page"]}\n')
             elif 'page alone' in prompt:

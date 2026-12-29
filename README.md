@@ -23,22 +23,27 @@ Installing replaces the watch's kernel, at your own risk.
 ## What it does
 
 - Shows the time, the day and date, and the battery's charge.
-- Lights the face when you press a button. Up and Down step to the alarms, battery, Bluetooth,
-  sensor, system and about pages. Select on the face lists the sports, the one under the cursor in
-  the middle; Up and Down scroll, Select opens that sport's workout page, and Back returns to
-  the face. While a workout records, Select on the face goes straight to it. The alarms,
-  battery, Bluetooth, system and about pages and the sport list return to the face within
-  seconds. The sensor and workout pages, the strap list and setting an alarm stay up for minutes. A pairing keeps the
-  Bluetooth page up, and an active recording keeps any workout page up.
+- Lights the face when you press a button. From the face, Down opens the glances (heart rate, alarms,
+  battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The settings hold
+  the heart strap, the rowing machine, how the watch is worn, and the version. Up and Down go round
+  each of them; Select opens the row marked, Back goes back one step,
+  and holding Back returns to the face. An arrow before a list's name says Back goes to another list
+  rather than to the face. While a workout records, Select on the face goes straight to
+  it; otherwise holding Select there opens the last sport. Left alone, a glance returns to
+  the face after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
+  sensor list, setting an alarm and a workout not yet started stay up for ten minutes, and a
+  recording for as long as it runs. An alarm or a pairing covers whatever is up, then gives it back,
+  except a sensor list, whose search it ends.
 - Can be worn on either wrist. Select on the system page changes the wear from the left wrist
   to the right, with the buttons' sides swapped, then upside down, with both sides and ends
   swapped and the picture turned half a turn, then back. Each change moves Select, so the page
-  says which corner to press next; Back still returns to the face. The console's `wear` does
+  says which corner to press next; Back still goes back to the settings. The console's `wear` does
   the same. Holding any button still resets into the bootloader whatever the wear. The setting
   survives restarts.
-- Any number of alarms, each once, every day, on weekdays or at weekends. Select on the alarms
-  page adds one, or lists them in the order of the day to edit, turn off or delete: Up and Down
-  change the hour, then the minute by five, or by one when held, then the days. The console and
+- Any number of alarms, each once, every day, on weekdays or at weekends. Alarms under the
+  utilities, or Select on their glance, adds one, or lists them in the order of the day to edit,
+  turn off or delete: Up and Down change the hour, then the minute by five, or by one when held,
+  then the days. The console and
   `tools/wrist-time.py --alarm HH:MM` set them too. An alarm buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
   updates.
@@ -56,7 +61,7 @@ Installing replaces the watch's kernel, at your own risk.
   The console's `ble scan` lists the
   Bluetooth LE devices around it, and `ble selftest` checks the radio against its driver's model
   with no device connected. A Bluetooth heart-rate strap, chosen from a list with Select on the
-  sensor page or by `hr <address>` (as `ble scan` prints it) on the console, stays connected and
+  heart rate or under the settings, or by `hr <address>` (as `ble scan` prints it) on the console, stays connected and
   shows its rate on the face and the sensor page. On battery the face takes a new rate with its
   redraw each minute, and every second for a short while after a press; on a cable and on the sensor page,
   every second. Above the date the face shows Bluetooth's rune
@@ -69,7 +74,7 @@ Installing replaces the watch's kernel, at your own risk.
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
   workout kinds as cardio training, squash under racket, volleyball with the generic sub-sport,
   and indoor rowing. A row also records distance, speed, stroke rate and power from a Concept2
-  PM5 chosen on its workout page; [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
+  PM5 chosen on its workout page or under the settings; [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
   On watches with the GPS module, hold Select on the idle cardio workout page to toggle GPS, then tap
   Select to start. A hollow pin means searching and a solid pin means the watch has a fix.
   GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.

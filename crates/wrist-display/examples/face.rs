@@ -209,7 +209,7 @@ fn main() {
         [page, soc, input, look @ .., _] if page == "battery" => {
             let soc_pct = arg(soc).map(|s| s.parse().expect("a percentage"));
             let side = if look.iter().any(|l| l == "left") { Side::Left } else { Side::Right };
-            compose_battery(ChargeNow { pct: soc_pct, unanswered_s: None }, arg(input).map(|s| s == "usb"), None, Look::new(side, &EN_GB))
+            compose_battery(ChargeNow { pct: soc_pct, unanswered_s: None }, arg(input).map(|s| s == "usb"), Some((2, 3)), Look::new(side, &EN_GB))
         }
         [page, form @ .., _] if page == "workout" => compose_workout(&workout(form), &EN_GB, FACES),
         [page, when, _] if page == "restart" => {

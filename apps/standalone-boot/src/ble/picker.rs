@@ -48,7 +48,7 @@ fn changing(f: impl FnOnce(&mut Picker<Address>)) {
     }
 }
 
-/// The picker open for `target`, from its page, and its scan asked for.
+/// The picker open for `target`, and its scan asked for.
 pub fn open(target: Target) {
     PICKER.lock(|p| *p.borrow_mut() = Maybe::Full((target, Picker::open())));
     if REQUESTS.try_send(Request::PickerScan).is_err() {
@@ -61,8 +61,8 @@ pub fn step(by: i8) {
     changing(|p| p.step(isize::from(by)));
 }
 
-/// Select on the picker: the target's page to leave for, once a row was taken.
-pub fn pick() -> Option<Page> {
+/// Select on the picker: its target, once a row was taken and the picker is done.
+pub fn pick() -> Option<Target> {
     let (target, choice, rows) = with(|target, p| (target, p.pick_unless_held(target.kept_by(recording())), p.rows()))?;
     let hr = match choice {
         Some(Choice::Sensor(a)) => {
@@ -91,7 +91,7 @@ pub fn pick() -> Option<Page> {
         return None;
     }
     close();
-    Some(target.page())
+    Some(target)
 }
 
 /// The sensor at `address` was taken for `slot`: its name kept, if it came with one.
@@ -108,7 +108,7 @@ pub fn back() -> bool {
     left
 }
 
-/// Back on the picker, or its page timed out: its scan stopped, nothing chosen.
+/// The picker closed, if it is open, and its scan stopped.
 pub fn close() {
     if PICKER.lock(|p| p.borrow_mut().take()).is_some() {
         let _ = REQUESTS.try_send(Request::PickerClosed);

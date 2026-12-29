@@ -54,10 +54,23 @@ alarms-select-next = Select: next
 alarms-hold-minute = hold: 1 min
 alarms-select-saves = Select saves
 
-## The list of sports
+## The lists of pages
 
-# Its heading.
+# Their headings and their rows.
+list-utilities = utilities
 list-start = start
+list-alarms = alarms
+list-bluetooth = Bluetooth
+list-settings = settings
+list-strap = heart strap
+list-rower = rower
+list-wear = worn on
+list-about = about
+# Under the alarms, when there are some and none will ring.
+list-none-due = none due
+# Under the heart strap's row.
+list-chosen = chosen
+list-none-chosen = none chosen
 
 # The sports, as rows.
 sport-cardio = cardio
@@ -194,7 +207,7 @@ sensor-incompatible = not this kind of sensor
 sensor-busy = radio busy
 sensor-busy-hint = it carries on after
 
-## Choosing a sensor, from the sensor page's Select
+## Choosing a sensor
 
 # The picker's title, in capitals like the pages' titles.
 picker-title = CHOOSE
