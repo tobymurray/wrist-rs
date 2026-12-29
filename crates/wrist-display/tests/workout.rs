@@ -3,9 +3,9 @@ use core::num::NonZeroU8;
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
 use wrist_logic::workout::{Ended, Loss, Refusal, RowerState};
-use wrist_display::glass::pages::{compose, compose_workout, NextRoute, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
+use wrist_display::glass::pages::{compose_workout, NextRoute, Recording, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
-use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
+use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol};
 use wrist_display::glass::text::{Placed, Tint};
 use wrist_display::l10n::Msg;
 
@@ -109,8 +109,8 @@ fn running_rowing_shows_connection_loss_even_with_a_held_heart_rate() {
 fn ready_shows_the_strap_the_room_and_select() {
     let heart = symbol(Shape::Heart, Mark::Solid).to_string();
     assert_eq!(texts(&Workout::of(&live(72, None), READY)), [&heart, "WORKOUT", "72 bpm", "6 h 7 min left", "Select starts"]);
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, READY)), ["WORKOUT", "none chosen", "6 h 7 min left", "Select starts"]);
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Ready { room_s: None, refused: None, route: None })), ["WORKOUT", "none chosen", "Select starts"]);
+    assert_eq!(texts(&Workout::of(&Sensor::NONE, READY)), ["WORKOUT", "no strap", "6 h 7 min left", "Select starts"]);
+    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Ready { room_s: None, refused: None, route: None })), ["WORKOUT", "no strap", "Select starts"]);
 }
 
 /// The sport pages share the workout layout and change its title.
@@ -136,7 +136,7 @@ fn a_stale_reading_is_no_heart_rate() {
     assert_eq!(w.bpm, None);
     assert_eq!(texts(&w)[2], "no heart rate");
     let unstable = Sensor { state: Some(Msg::SensorUnstable), ..live(90, Some(7)) };
-    assert_eq!(texts(&Workout::of(&unstable, READY))[2], "signal unstable");
+    assert_eq!(texts(&Workout::of(&unstable, READY))[2], "weak signal");
 }
 
 /// A refused start says why in amber where Select's hint was.
@@ -215,48 +215,6 @@ fn a_held_select_asks_to_stop() {
     assert_eq!(texts(&w), ["WORKOUT", "Stop?", "select: stop", "back: keep going"]);
 }
 
-/// The face's only change while recording is the mark over everything else.
-#[test]
-fn the_face_marks_a_recording_and_changes_nothing_else() {
-    let status = Status { soc_pct: Some(80), ..Status::default() };
-    let (plain, _) = compose(&status, &EN_GB, FACES);
-    let (marked, short) = compose(&Status { recording: true, ..status }, &EN_GB, FACES);
-    assert_eq!(short, 0);
-    let mut lines = marked.lines();
-    let mark = lines.next().unwrap();
-    assert_eq!(mark.text(), RECORDING.to_string());
-    assert!(plain.lines().all(|l| mark.ink_rows().end <= l.ink_rows().start));
-    assert!(lines.eq(plain.lines()), "the rest of the face as it was");
-}
-
-/// While a route records, the receiver's pin follows the mark: hollow until a fix, solid with
-/// one, amber once it is lost or the receiver does not answer.
-#[test]
-fn the_face_pins_the_receiver_beside_the_mark() {
-    let status = Status { soc_pct: Some(80), recording: true, ..Status::default() };
-    let (plain, _) = compose(&status, &EN_GB, FACES);
-    for (route, mark, tint) in [
-        (Gnss::Starting, Mark::Hollow, Tint::Ink),
-        (Gnss::Searching { s: 83 }, Mark::Hollow, Tint::Ink),
-        (Gnss::Fixed { sats: NonZeroU8::new(8) }, Mark::Solid, Tint::Ink),
-        (Gnss::Fixed { sats: None }, Mark::Solid, Tint::Ink),
-        (Gnss::Lost { s: 12 }, Mark::Hollow, Tint::Amber),
-        (Gnss::Silent, Mark::Hollow, Tint::Amber),
-    ] {
-        let (glass, short) = compose(&Status { route: Some(route), ..status }, &EN_GB, FACES);
-        assert_eq!(short, 0);
-        let mut lines = glass.lines();
-        let line = lines.next().unwrap();
-        assert_eq!(line.text(), format!("{RECORDING} {}", symbol(Shape::Gps, mark)), "{route:?}");
-        let tints: Vec<Tint> = line.glyphs().map(|g| g.tint).collect();
-        assert_eq!(tints.last(), Some(&tint), "{route:?}");
-        assert_eq!(tints.first(), Some(&Tint::Ink), "{route:?}");
-        assert!(lines.eq(plain.lines().skip(1)), "the rest of the face as it was");
-    }
-    let (unmarked, _) = compose(&Status { recording: false, route: Some(Gnss::Starting), ..status }, &EN_GB, FACES);
-    assert!(unmarked.lines().all(|l| !l.text().contains(symbol(Shape::Gps, Mark::Hollow))), "no pin without a recording");
-}
-
 /// The receiver's pin beside the strap's; before a start, whether the next records a route, and
 /// during one, the receiver's state in words under the time, amber until it has a fix.
 #[test]
@@ -312,7 +270,7 @@ fn a_workout_not_archived_is_said_before_the_next_and_not_during_it() {
         for room_s in [Some(540), None] {
             let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s, refused: None, route }).with_unarchived(true);
             let shown = texts(&w);
-            assert_eq!(shown[..3], ["WORKOUT", "none chosen", "archive failed"]);
+            assert_eq!(shown[..3], ["WORKOUT", "no strap", "archive failed"]);
             assert_eq!(shown.last().unwrap(), "Select starts");
             assert_eq!(gps.is_some(), shown.iter().any(|l| l.contains("GPS on")));
             let (glass, short) = compose_workout(&w, &EN_GB, FACES);

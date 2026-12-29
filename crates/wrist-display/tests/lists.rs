@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use wrist_ble::policy::status::PhoneStatus;
 use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::pages::{BUILT_IN, EN_GB};
 use wrist_display::glass::scheme::Scheme;
@@ -64,7 +65,7 @@ fn rows(tuning: Tuning) -> Vec<(Page, Items, usize)> {
 }
 
 fn values(tuning: Tuning, wear: WearOrientation, on: bool) -> Values {
-    Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, radio: on, strap: on, wear, tuning, gps: on }
+    Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, phone: if on { PhoneStatus::Connected } else { PhoneStatus::Off }, strap: on, wear, tuning, gps: on }
 }
 
 #[test]
@@ -201,4 +202,14 @@ fn a_list_is_drawn_as_it_was_last_seen_and_repainted_the_same() {
     }
     repaints(&all.iter().map(|(_, glass)| *glass).collect::<Vec<_>>());
     pinned("lists", all);
+}
+
+#[test]
+fn bluetooths_row_says_what_its_page_does() {
+    let faults = PhoneStatus::Fault { cause: wrist_ble::policy::chip::FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) };
+    for (phone, says) in [(PhoneStatus::Off, "off"), (faults, "failed"), (PhoneStatus::Securing, "on"), (PhoneStatus::Connected, "on")] {
+        let values = Values { phone, ..values(Tuning::default(), WearOrientation::LeftWrist, true) };
+        let (glass, _) = compose_list(Page::Utilities, &[wrist_logic::pages::Item::Open(Page::Bluetooth)], 0, &values, Look::new(Side::Right, &EN_GB));
+        assert!(glass.lines().any(|l| l.text() == says), "{phone:?}: {says}");
+    }
 }

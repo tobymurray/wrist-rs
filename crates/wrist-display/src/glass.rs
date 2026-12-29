@@ -1,7 +1,10 @@
 //! The watch face, as bytes for the panel driver.
 
+pub mod alarms;
 mod blit;
+pub mod bluetooth;
 pub mod dump;
+pub mod face;
 #[rustfmt::skip]
 #[allow(clippy::doc_markdown)]
 pub mod faces;
@@ -11,10 +14,11 @@ pub mod pages;
 pub mod peers;
 pub mod scene;
 pub mod scheme;
+pub mod sensor;
 pub mod sheet;
 pub mod stress;
-pub mod switch;
 pub mod symbols;
+pub mod system;
 pub mod text;
 pub mod widgets;
 

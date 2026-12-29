@@ -30,6 +30,8 @@ pub struct Scheme {
     pub name: &'static str,
     /// The screen's ground, and what is written on it.
     pub base: Paint,
+    /// A second large figure on the ground, told from the first by its place too.
+    pub second: Abgr2222,
     pub face: Paint,
     pub glances: Paint,
     pub start: Paint,
@@ -46,11 +48,11 @@ const fn on(ground: Abgr2222) -> Paint {
 
 const ALARM: Paint = Paint { ink: c(3, 3, 3), ground: c(3, 0, 0) };
 
-pub const CORAL: Scheme = Scheme { name: "coral", base: DARK, face: on(c(3, 1, 0)), glances: on(c(0, 2, 3)), start: on(c(0, 3, 0)), utilities: on(c(3, 0, 3)), alarm: ALARM };
+pub const CORAL: Scheme = Scheme { name: "coral", base: DARK, second: c(3, 1, 0), face: on(c(3, 1, 0)), glances: on(c(0, 2, 3)), start: on(c(0, 3, 0)), utilities: on(c(3, 0, 3)), alarm: ALARM };
 
 /// Places told apart with any kind of colour blindness.
 pub const DISTINCT: Scheme =
-    Scheme { name: "distinct", base: DARK, face: on(c(2, 1, 0)), glances: on(c(1, 2, 3)), start: on(c(3, 3, 0)), utilities: on(c(2, 0, 3)), alarm: ALARM };
+    Scheme { name: "distinct", base: DARK, second: c(2, 1, 0), face: on(c(2, 1, 0)), glances: on(c(1, 2, 3)), start: on(c(3, 3, 0)), utilities: on(c(2, 0, 3)), alarm: ALARM };
 
 impl Scheme {
     pub const ALL: [&'static Self; 2] = [&CORAL, &DISTINCT];
@@ -58,7 +60,7 @@ impl Scheme {
     /// The same on a white ground.
     #[must_use]
     pub const fn white(self) -> Self {
-        Self { base: self.base.reversed(), ..self }
+        Self { base: self.base.reversed(), second: c(0, 1, 2), ..self }
     }
 
     #[must_use]
@@ -98,7 +100,7 @@ mod tests {
                 assert_ne!(a.ground, scheme.alarm.ground, "{}: red is for alarms", scheme.name);
                 assert_ne!(a.ground, scheme.base.ground, "{}: the strip is seen", scheme.name);
             }
-            for p in places.into_iter().chain([scheme.base, scheme.alarm]) {
+            for p in places.into_iter().chain([scheme.base, scheme.alarm, Paint { ink: scheme.second, ..scheme.base }]) {
                 assert!(light(p.ink).abs_diff(light(p.ground)) >= 7, "{}: {p:?}", scheme.name);
             }
         }

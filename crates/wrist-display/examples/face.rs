@@ -3,15 +3,15 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording face.raw
-//!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording gps:fix:8 face.raw
+//!     cargo run -p wrist-display --example face -- ringing 09:11 ringing.raw
 //!     cargo run -p wrist-display --example face -- battery 100 usb battery.raw
 //!     cargo run -p wrist-display --example face -- system mirrored system.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
-//!     cargo run -p wrist-display --example face -- bluetooth bonded-only - 2 bt.raw
-//!     cargo run -p wrist-display --example face -- bluetooth secure - pair-by:14:32 bt.raw
+//!     cargo run -p wrist-display --example face -- bluetooth on - 2 bt.raw
+//!     cargo run -p wrist-display --example face -- bluetooth secure - pairing:14:32 bt.raw
 //!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 clock workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:on workout.raw
@@ -30,10 +30,12 @@
 //! `gps:fix:SATELLITES` (0 for unsaid), `gps:lost:SECONDS` or `gps:silent`.
 
 use wrist_ble::policy::phone::Ask;
+use wrist_display::glass::bluetooth::compose_bluetooth;
+use wrist_display::glass::face::{compose_face, compose_ringing};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
-    NextRoute, Recording, Restart, Status, Workout, EN_GB, FACES,
+    compose_battery, compose_workout, render, About, Admission, Bluetooth, Clock, Date, KeyNotice, NextRoute, Recording, Restart, Status, WindowEnd, Workout, EN_GB, FACES,
 };
+use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::symbols::{Mark, Shape, Symbol};
 use wrist_display::glass::text::Tint;
@@ -42,7 +44,7 @@ use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
 use wrist_logic::gnss::State as Gnss;
-use wrist_logic::pages::Kind;
+use wrist_logic::pages::{Kind, OnBluetooth};
 use wrist_logic::power::ChargeNow;
 use wrist_logic::wear::WearOrientation;
 use wrist_logic::workout::{Ended, Loss, Refusal};
@@ -132,7 +134,8 @@ fn workout(form: &[String]) -> Workout {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording [gps:STATE]] OUT.raw");
+    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM] [missed] [see-bluetooth] [recording] OUT.raw");
+    eprintln!("       face ringing HH:MM|- OUT.raw");
     eprintln!("       face battery PERCENT usb|cell [left] OUT.raw");
     eprintln!("       face system left|mirrored|inverted OUT.raw");
     eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
@@ -146,12 +149,16 @@ fn usage() -> ! {
 }
 
 /// `HH:MM` as a time of day.
-fn hours_minutes(t: &str) -> wrist_display::l10n::Clock {
+fn hours_minutes(t: &str) -> Clock {
     let (h, m) = t.split_once(':').expect("HH:MM");
-    wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
+    Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
 }
 
-/// The Bluetooth page for the link's word, the prompt and the bonded count or notice.
+/// As worn on the left wrist, with no page under it but the face.
+const LOOK: Look = Look::new(Side::Right, &EN_GB);
+
+/// The Bluetooth page for the link, the prompt and the bonded count or notice; its pairing row
+/// chosen for a window.
 fn bluetooth(link: &str, prompt: &str, bonded: &str) -> (wrist_display::glass::text::Glass, wrist_display::glass::pages::Short) {
     let ask = arg(prompt).map(|p| match p.split_once(':') {
         Some(("compare", v)) => Ask::Compare(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
@@ -165,7 +172,7 @@ fn bluetooth(link: &str, prompt: &str, bonded: &str) -> (wrist_display::glass::t
             "off" => PhoneStatus::Off,
             "starting" => PhoneStatus::Unreachable { reason: Unreachable::Starting, since },
             "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
-            "discoverable" | "bonded-only" => PhoneStatus::Discoverable { interval_ms: None },
+            "discoverable" => PhoneStatus::Discoverable { interval_ms: None },
             "connecting" => PhoneStatus::Securing,
             "pairing" => PhoneStatus::Pairing { ask, left: since },
             "secure" => PhoneStatus::Connected,
@@ -173,7 +180,7 @@ fn bluetooth(link: &str, prompt: &str, bonded: &str) -> (wrist_display::glass::t
                 cause: wrist_ble::policy::chip::FaultCause::StartFailed,
                 retry_at: wrist_ble::Instant(0),
             },
-            _ => panic!("off, starting, on, discoverable, bonded-only, connecting, pairing, secure or failed"),
+            _ => panic!("off, starting, on, discoverable, connecting, pairing, secure or failed"),
         }
     };
     let key = match bonded {
@@ -181,24 +188,16 @@ fn bluetooth(link: &str, prompt: &str, bonded: &str) -> (wrist_display::glass::t
         "lost-bond" => Some(KeyNotice::LostBond),
         _ => None,
     };
-    // A held radio's retry, `retry:HH:MM`, in place of the count.
     let retry = bonded.strip_prefix("retry:").map(hours_minutes);
-    // The wearer's pairing window, `pair-by:HH:MM`, in place of the count.
-    let by = bonded.strip_prefix("pair-by:").map(hours_minutes);
-    let pairing = match by {
-        Some(by) => Admission::Until(WindowEnd::At(by)),
-        None if link == "bonded-only" => Admission::Locked,
-        None => Admission::Open,
-    };
+    let by = bonded.strip_prefix("pairing:").map(hours_minutes);
+    let pairing = by.map_or(Admission::Locked, |by| Admission::Until(WindowEnd::At(by)));
     let bonded = arg(bonded).filter(|_| key.is_none() && retry.is_none() && by.is_none()).map(|n| n.parse().expect("a count"));
-    compose_bluetooth(&Bluetooth { phone, bonded, key, retry, pairing }, &EN_GB, FACES)
+    let up = phone.ask().map_or(OnBluetooth::Rows(usize::from(by.is_some() || key.is_some())), OnBluetooth::Asks);
+    compose_bluetooth(&Bluetooth { phone, bonded, key, retry, pairing }, up, LOOK)
 }
 
 fn main() {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let recording = args.first().is_some_and(|a| a != "workout") && args.iter().any(|a| a == "recording");
-    let route = args.iter().filter(|_| recording).find_map(|a| gnss(a));
-    args.retain(|a| !recording || (a != "recording" && !a.starts_with("gps:")));
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let stress = matches!(args.first().map(String::as_str), Some("stress"));
     let (glass, short) = match args.as_slice() {
         [page, kind, step, _] if page == "stress" => compose_stress(
@@ -218,31 +217,31 @@ fn main() {
                 "turned" => (Restart::Now, Rotation::Half),
                 s => (Restart::In(s.parse().expect("now, turned or seconds")), Rotation::Upright),
             };
-            compose_restart(r, rotation, &EN_GB, FACES)
+            compose_restart(r, rotation, LOOK)
         }
         [page, wear, _] if page == "system" => {
-            compose_system(WearOrientation::parse(wear).expect("left, mirrored or inverted"), &EN_GB, FACES)
+            let wear = WearOrientation::parse(wear).expect("left, mirrored or inverted");
+            compose_system(wear, Look::new(Side::worn(wear), &EN_GB))
         }
-        [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
+        [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, LOOK),
         [page, link, prompt, bonded, _] if page == "bluetooth" => bluetooth(link, prompt, bonded),
-        [time, date, soc, _] | [time, date, soc, _, _] => {
-            let nums = |s: &str, sep| -> Vec<u16> { s.split(sep).map(|n| n.parse().expect("a number")).collect() };
-            let byte = |n: u16| u8::try_from(n).expect("a field under 256");
-            let clock = arg(time).map(|t| {
-                let t = nums(t, ':');
-                Clock { h: byte(t[0]), m: byte(t[1]), s: 0 }
-            });
+        [page, time, _] if page == "ringing" => compose_ringing(arg(time).map(hours_minutes), LOOK),
+        [time, date, soc, says @ .., _] => {
             let date = arg(date).map(|d| {
-                let d = nums(d, '-');
+                let d: Vec<u16> = d.split('-').map(|n| n.parse().expect("a number")).collect();
+                let byte = |n: u16| u8::try_from(n).expect("a field under 256");
                 Date { year: d[0], month: byte(d[1]), day: byte(d[2]) }
             });
-            let soc_pct = arg(soc).map(|s| s.parse().expect("a percentage"));
-            let see_bluetooth = args.len() == 5 && args[3] == "see-bluetooth";
-            let alarm = args.get(3).filter(|_| args.len() == 5 && !see_bluetooth).and_then(|a| arg(a)).map(|t| {
-                let t = nums(t, ':');
-                Clock { h: byte(t[0]), m: byte(t[1]), s: 0 }
-            });
-            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default(), recording, route }, &EN_GB, FACES)
+            let has = |word| says.iter().any(|s| s == word);
+            compose_face(&Status {
+                clock: arg(time).map(hours_minutes),
+                date,
+                soc_pct: arg(soc).map(|s| s.parse().expect("a percentage")),
+                alarm: says.iter().any(|s| s.contains(':')),
+                missed: has("missed"),
+                see_bluetooth: has("see-bluetooth"),
+                recording: has("recording"),
+            }, LOOK)
         }
         _ => usage(),
     };

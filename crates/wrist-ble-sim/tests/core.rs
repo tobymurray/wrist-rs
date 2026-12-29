@@ -164,33 +164,28 @@ fn a_passkey_wanted_is_given_by_the_core() {
 }
 
 /// A comparison whose outcome was lost with other events, then found encrypted by the resync:
-/// the page asks nothing, Select is the radio's switch again, and an answer is not passed on.
+/// the page asks nothing, then goes, and an answer is not passed on.
 #[test]
 fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
-    use wrist_display::glass::pages::{compose_bluetooth, Bluetooth, ATKINSON, EN_GB};
-    use wrist_logic::pages::{action, Action, LogicalButton, Page, Press};
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     phone_up(&mut h, 0, link);
     let value = wrist_ble::SixDigits::from_low_digits(42_517);
     h.at(1_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(value) })));
-    let select = Press { button: LogicalButton::Select, long: false };
-    let page = |h: &Harness| {
-        let phone = status(&h.core.state, h.now).phone;
-        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open }, &EN_GB, &ATKINSON);
-        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask()))
-    };
-    let (asked, press) = page(&h);
-    assert!(asked.iter().any(|t| t == "042517") && asked.iter().any(|t| t == "select: it matches"), "{asked:?}");
-    assert_eq!(press, Some(Action::Compare(value, true)));
+    let mut pages = Pages::new();
+    let (asked, _) = pages.pass(&h);
+    assert_eq!(asked, ["pairing", "042", "517", "same code?"]);
     h.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(2_000, Input::Snapshot(Ok(snapshot_with(link, Some(true)))));
     assert_eq!(status(&h.core.state, h.now).phone, PhoneStatus::Connected);
-    let (shown, press) = page(&h);
-    assert!(!shown.iter().any(|t| t == "042517" || t == "select: it matches"), "{shown:?}");
-    assert_eq!(press, Some(Action::ToggleBluetooth));
+    let (shown, _) = pages.pass(&h);
+    assert_eq!(shown, ["Bluetooth", "pairing over", "phone linked"]);
+    let settled = 2_000 + wrist_logic::pages::SETTLE_MS;
+    // Nobody pressed at the page, so it has gone, and its question with it.
+    assert_eq!(pages.select(&mut h, settled), None);
+    assert_ne!(pages.nav.page(), wrist_logic::pages::Page::Bluetooth);
     let ops = h.ops.len();
-    h.at(3_000, Input::Answer(value, true));
+    h.at(settled + 1_000, Input::Answer(value, true));
     assert_eq!(h.ops[ops..], [], "a stale answer reached the chip");
 }
 
@@ -210,10 +205,13 @@ impl Pages {
         wrist_logic::pages::Pairings::of(status(&h.core.state, h.now).links)
     }
 
-    /// The display's pass at the harness's time: the Bluetooth page's lines, and whether it has
-    /// its switch.
+    /// The display's pass at the harness's time: the Bluetooth page's words, and whether the radio's
+    /// switch is among them.
     fn pass(&mut self, h: &Harness) -> (Vec<String>, bool) {
-        use wrist_display::glass::pages::{compose_bluetooth, compose_bluetooth_withheld, Bluetooth, ATKINSON, EN_GB};
+        use wrist_display::glass::bluetooth::compose_bluetooth;
+        use wrist_display::glass::pages::{Bluetooth, EN_GB};
+        use wrist_display::glass::sheet::{Look, Side};
+        use wrist_display::glass::text::Across;
         use wrist_logic::pages::{held, Page};
         let pairing = Self::pairing(h);
         if let Some(page) = held(pairing.ask(), false, false) {
@@ -222,18 +220,20 @@ impl Pages {
         self.nav.tick(h.now.0, pairing, None);
         assert_eq!(self.nav.page(), Page::Bluetooth);
         let bt = Bluetooth { phone: status(&h.core.state, h.now).phone, bonded: Some(1), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open };
-        let (glass, _) = match self.nav.withheld(h.now.0) {
-            Some(why) => compose_bluetooth_withheld(&bt, why, &EN_GB, &ATKINSON),
-            None => compose_bluetooth(&bt, &EN_GB, &ATKINSON),
-        };
-        (glass.lines().map(|l| l.text().to_owned()).collect(), glass.switch().is_some())
+        let (glass, short) = compose_bluetooth(&bt, self.nav.bluetooth(h.now.0, pairing), Look::new(Side::Right, &EN_GB));
+        assert_eq!(short, 0);
+        let words: Vec<_> = glass.lines().filter(|l| !matches!(l.across, Across::Middle(_))).map(|l| l.text().to_owned()).filter(|t| t.is_ascii()).collect();
+        let switch = words.iter().any(|w| w == "turn off");
+        (words, switch)
     }
 
     /// A Select made and let go at `ms`.
     fn select(&mut self, h: &mut Harness, ms: u64) -> Option<wrist_logic::pages::Action> {
         use wrist_logic::pages::{LogicalButton, Press};
         h.now = Instant(ms);
-        self.nav.pressed(Press { button: LogicalButton::Select, long: false }, ms, ms, Self::pairing(h), None).action
+        let (press, pairing) = (Press { button: LogicalButton::Select, long: false }, Self::pairing(h));
+        self.nav.arrive(press, ms, ms, pairing, None);
+        self.nav.pressed(press, ms, ms, pairing, None).action
     }
 
     /// The wearer's yes at `ms` to digits already drawn: the page takes it and the core is given
@@ -243,7 +243,7 @@ impl Pages {
         h.at(ms, Input::Answer(value, true));
         assert_eq!(Self::pairing(h), wrist_logic::pages::Pairing::Waiting.into());
         let (lines, switch) = self.pass(h);
-        assert!(!switch && lines.len() == 3 && lines[1].ends_with("pairing"), "{lines:?}");
+        assert!(!switch && lines == ["Bluetooth", "pairing"], "{lines:?}");
     }
 }
 
@@ -253,7 +253,7 @@ fn comparing(link: ConnHandle, value: wrist_ble::SixDigits) -> (Harness, Pages) 
     h.at(1_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(value) })));
     let mut pages = Pages::new();
     let (lines, switch) = pages.pass(&h);
-    assert!(!switch && lines.iter().any(|l| l == "select: it matches") && pages.nav.comparing(), "{lines:?}");
+    assert!(!switch && lines.iter().any(|l| l == "same code?") && pages.nav.comparing(), "{lines:?}");
     (h, pages)
 }
 
@@ -271,18 +271,18 @@ fn a_select_just_after_the_other_device_finishes_the_pairing_is_not_the_switch()
         assert_eq!(pages.select(&mut h, answered + after), None, "{after} ms after the answer");
         h.at(answered + after, Input::Tick);
         let (lines, switch) = pages.pass(&h);
-        assert!(!switch && lines.len() == 3 && lines[1].ends_with("pairing"), "{lines:?}");
+        assert!(!switch && lines == ["Bluetooth", "pairing"], "{lines:?}");
     }
     let encrypted = answered + 3_516;
     h.at(encrypted, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     h.at(encrypted + 123, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Complete })));
     let (lines, switch) = pages.pass(&h);
-    assert!(!switch && lines[1] == "pairing over" && lines[2].ends_with("secure link") && lines[3] == "1 bonded", "{lines:?}");
+    assert!(!switch && lines[1..] == ["pairing over", "phone linked"], "{lines:?}");
     assert_eq!(pages.select(&mut h, encrypted + 797), None);
     assert_eq!(pages.select(&mut h, encrypted + 123 + SETTLE_MS - 1), None);
     h.at(encrypted + 123 + SETTLE_MS, Input::Tick);
     let (lines, switch) = pages.pass(&h);
-    assert!(switch && lines.len() == 3 && lines[1].ends_with("secure link"), "{lines:?}");
+    assert!(switch && lines[2] == "phone linked", "{lines:?}");
     assert_eq!(pages.select(&mut h, encrypted + 123 + SETTLE_MS), Some(Action::ToggleBluetooth));
 }
 
@@ -301,15 +301,15 @@ fn a_compared_pairing_leaves_the_switch_alone_until_it_has_ended_and_settled() {
     // Each: whether the wearer says yes, what happens after and when, the last ending the
     // pairing, and the link's word then.
     for (ending, says_yes, steps, word) in [
-        ("it matches, the link encrypted later", true, vec![(yes + 3_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }))], "secure link"),
-        ("it matches, the other device slow to its limit", true, vec![(yes + 25_000, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }))], "secure link"),
+        ("it matches, the link encrypted later", true, vec![(yes + 3_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }))], "phone linked"),
+        ("it matches, the other device slow to its limit", true, vec![(yes + 25_000, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }))], "phone linked"),
         ("it matches, then the other device fails", true, vec![(yes + 3_500, pairing(PairingStep::Failed(None)))], "connecting"),
-        ("it matches, then the link drops", true, vec![(yes + 3_500, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }))], "discoverable"),
+        ("it matches, then the link drops", true, vec![(yes + 3_500, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }))], "no phone"),
         ("it matches, then nothing more", true, vec![(yes + u64::from(PAIRING_OUTCOME.0) + 1, Input::Tick)], "connecting"),
         ("no match, the chip's failure later", false, vec![(yes, Input::Answer(value, false)), (yes + 400, pairing(PairingStep::Failed(None)))], "connecting"),
         ("the phone gives up", false, vec![(15_000, pairing(PairingStep::Failed(None)))], "connecting"),
         ("the chip times out", false, vec![(15_000, pairing(PairingStep::TimedOut))], "connecting"),
-        ("the link drops", false, vec![(15_000, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }))], "discoverable"),
+        ("the link drops", false, vec![(15_000, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }))], "no phone"),
         ("no answer, the chip's timeout later", false, vec![(unanswered, Input::Tick), (unanswered + 2_000, pairing(PairingStep::TimedOut))], "connecting"),
     ] {
         let (mut h, mut pages) = comparing(link, value);
@@ -322,7 +322,7 @@ fn a_compared_pairing_leaves_the_switch_alone_until_it_has_ended_and_settled() {
                 h.at(at, input);
                 let (lines, switch) = pages.pass(&h);
                 assert_eq!((pages.nav.withheld(at), pages.nav.comparing(), switch), (Some(Withheld::Finishing), false, false), "{ending}");
-                assert!(lines.len() == 3 && lines[1].ends_with("pairing"), "{ending}: {lines:?}");
+                assert_eq!(lines, ["Bluetooth", "pairing"], "{ending}");
             } else {
                 // The switch is still withheld a moment before the end, however long that took.
                 if !pages.nav.comparing() {
@@ -333,11 +333,11 @@ fn a_compared_pairing_leaves_the_switch_alone_until_it_has_ended_and_settled() {
         }
         let (lines, switch) = pages.pass(&h);
         assert_eq!((pages.nav.withheld(ends), pages.nav.comparing(), switch), (Some(Withheld::Over), false, false), "{ending}");
-        assert!(lines[1] == "pairing over" && lines[2].ends_with(word) && lines[3] == "1 bonded" && lines.len() == 4, "{ending}: {lines:?}");
+        assert_eq!(lines, ["Bluetooth", "pairing over", word], "{ending}");
         assert_eq!(pages.select(&mut h, ends + SETTLE_MS - 1), None, "{ending}");
         h.at(ends + SETTLE_MS, Input::Tick);
         let (lines, switch) = pages.pass(&h);
-        assert!(switch && lines.len() == 3, "{ending}: {lines:?}");
+        assert!(switch, "{ending}: {lines:?}");
         assert_eq!(pages.select(&mut h, ends + SETTLE_MS), Some(Action::ToggleBluetooth), "{ending}");
     }
 }

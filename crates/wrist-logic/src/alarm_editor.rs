@@ -1,7 +1,6 @@
 //! Setting the alarms on the watch: what the editor shows, and what each press does.
 
 use crate::pages::{LogicalButton, Press};
-use crate::picker::{window_start, ROWS};
 use crate::time::alarms::{Alarm, Alarms, Days, DAY};
 
 const NEW_AT: u16 = 7 * 60;
@@ -180,38 +179,26 @@ pub enum Shown {
     Alarm(Alarm),
 }
 
-/// The rows a list shows, and which of them is the one marked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The row marked, and those Up and Down lead to: never one row on both sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rows {
-    pub rows: [Option<Shown>; ROWS],
-    pub marked: Option<usize>,
+    pub before: Option<Shown>,
+    pub marked: Shown,
+    pub after: Option<Shown>,
 }
 
 impl Rows {
     /// The editor's list with the cursor on `row`.
     #[must_use]
     pub fn list(alarms: &Alarms, row: ListRow) -> Self {
-        let at = match row {
-            ListRow::New => 0,
-            ListRow::At(at) => 1 + alarms.iter().take_while(|a| a.at < at).count(),
+        let shown = |row| match row {
+            ListRow::New => Shown::New,
+            ListRow::At(at) => alarms.get(at).map_or(Shown::New, Shown::Alarm),
         };
-        Self::window(core::iter::once(Shown::New).chain(alarms.iter().map(Shown::Alarm)), alarms.len() + 1, Some(at))
-    }
-
-    /// The alarms alone, around the one at `next`, which rings next.
-    #[must_use]
-    pub fn overview(alarms: &Alarms, next: Option<u16>) -> Self {
-        Self::window(alarms.iter().map(Shown::Alarm), alarms.len(), next.map(|next| alarms.iter().take_while(|a| a.at < next).count()))
-    }
-
-    /// The rows shown of `all`, `len` of them.
-    fn window(all: impl Iterator<Item = Shown>, len: usize, marked: Option<usize>) -> Self {
-        let start = window_start(len, marked.unwrap_or(0));
-        let mut out = Self { rows: [None; ROWS], marked: marked.map(|m| m - start) };
-        for (slot, row) in out.rows.iter_mut().zip(all.skip(start)) {
-            *slot = Some(row);
-        }
-        out
+        let beside = |forward| shown(step(alarms, row, forward));
+        let (n, new) = (alarms.len(), row == ListRow::New);
+        let (before, after) = (n > 1 || !new, n > 1 || (n == 1 && new));
+        Self { before: before.then(|| beside(false)), marked: shown(row), after: after.then(|| beside(true)) }
     }
 }
 

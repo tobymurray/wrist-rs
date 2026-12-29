@@ -88,9 +88,10 @@ cargo build --release
 cargo clippy --release
 ```
 
-`python3 tools/test-release.py`, which needs `pyelftools`, tests the release recipe, and
-`cargo test -p wrist-display --features preview` renders the face to PNGs under
-`target/tmp/wrist-display/`.
+`python3 tools/test-release.py`, which needs `pyelftools`, tests the release recipe.
+`cargo run -p wrist-display --example pages -- target/pages` writes raw frames of the
+pages on the host, which [`tools/wrist-frame.py`](tools/wrist-frame.py) `--raw` makes PNGs; the
+[lists and widgets](crates/wrist-display/README.md) have examples of their own.
 
 After editing [`l10n/`](l10n), `cargo run -p wrist-l10n-gen` regenerates the messages
 and locale tables; `cargo test --workspace` fails until it has been run.
@@ -258,10 +259,7 @@ them, `bluetoothctl remove <address>` and pair again.
 The watch can also scan for any Bluetooth LE device: `ble scan [s]` lists advertisers by
 address, signal, name and services. `hr <address>`, as the scan prints it, keeps that heart-rate
 strap chosen until `hr off`, reconnecting after a reset; `hr` alone shows its status and rate, and `hr retry`
-looks for it again once it has stopped. `page hr cable|battery|auto` forces the cable's
-(every second) or the battery's way of redrawing a new rate on the face whatever the power
-source, though on a cable the face still redraws with the charge every 10 s. `page hr` shows
-the cadence in force.
+looks for it again once it has stopped.
 
 [`tools/ble-suite.py`](tools/ble-suite.py) runs the Bluetooth regression scenarios
 unattended against a bonded watch on USB, judges each from the console, and writes its log

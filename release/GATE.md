@@ -54,8 +54,8 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    the cable at about half way and plugging it back in: the next `update` is accepted. Once
    more, killing the tool half way: about 5 s later the console prints `[update] error: no
    data for 5 s; transfer abandoned`, answers `version`, and the next `update` is accepted.
-5. The face: day and date, the time, the charge, inside the ring, and the minute rolls
-   over on time. The time survived the update. `.venv/bin/python tools/wrist-time.py`
+5. The face: the hours over the minutes, the battery, the day and date on the strip, and the
+   minute rolls over on time. The time survived the update. `.venv/bin/python tools/wrist-time.py`
    prints `[rtc] set` and `[rtc] zone …, N change(s) kept`; `cmd time` shows the zone and
    its changes, and still shows them after `reset`. Then a forced change: with `T` fifteen
    seconds ahead as UTC seconds since 1970 (`date +%s`), `cmd "time zone <offset> T
@@ -90,7 +90,7 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    `cmd "press down hold 5"` does five steps. On a watch with the GPS module,
    `cmd "set cardio gps on"`; after the next reset `cmd "set cardio gps"` still says
    `gps on, default off`; then `cmd "set cardio default"`. The alarm, worn:
-   `cmd "alarm test"` rings it, `[alarm] ringing`, the face lit and showing `ALARM`, the motor
+   `cmd "alarm test"` rings it, `[alarm] ringing`, the face lit and showing `alarm`, the motor
    buzzing; a short press of Down stops both, `[alarm] dismissed by short press Down after … s;
    face lit for 3 s, page unchanged` and `[haptic] alarm stopped after … ms`, and the page up before is back. Hold Back until
    the watch restarts, then let go: it comes back to the face with the time still right, and
@@ -140,14 +140,14 @@ when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 installed, on a computer with Bluetooth on.
 
 19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Up, Down
-    and Select open the Bluetooth page, then Select: the page reads `discoverable` (`bonded only` on a watch that
-    keeps a bond), or `connecting` or `secure link` when a bonded computer nearby reconnects at
-    once (BlueZ does), and `cmd ble` `advertising as UNA` (`advertising as UNA to bonded
-    centrals` on a watch that keeps a bond). `cmd reset`: once it is back, `cmd ble` reads the
+    and Select open the Bluetooth page, then Select on `turn on`: the row becomes `turn off`, over
+    `no phone`, or `phone linked` when a bonded computer nearby reconnects at once (BlueZ
+    does), and `cmd ble` reads `advertising as UNA` (`advertising as UNA to bonded centrals` on
+    a watch that keeps a bond). `cmd reset`: once it is back, `cmd ble` reads the
     same again.
 20. `ble ping` answers `pong`. If this computer isn't bonded yet: on Linux, `ble --pair`
     first, which opens pairing on the watch itself; on macOS, on a watch that keeps another
-    computer's bond, `cmd "ble pairing open"` (or hold Select on the Bluetooth page) first, then
+    computer's bond, `cmd "ble pairing open"` (or `pair a phone` on the Bluetooth page) first, then
     the ping starts a pairing, and the Bluetooth page shows six digits to confirm with Select.
     `cmd "ble bonds"` lists at least one.
     Then pair afresh, the computer's answer coming seconds after the watch's. On Linux,
@@ -156,9 +156,9 @@ installed, on a computer with Bluetooth on.
     still on` for a Select just after the pairing and `the radio is off` for one 3 s later,
     and ends `paired, bonded and trusted`. On macOS, with the watch forgotten there and
     `cmd "ble pairing open"` sent: `ble ping`, Select on the watch's digits, and the Mac's
-    dialog left a few seconds; the page reads `pairing` with no switch until the dialog is
-    accepted, then `pairing over`, and a Select then leaves `cmd ble` reading `connected` or
-    `advertising`.
+    dialog left a few seconds; the page reads `pairing`, with nothing for Select to do, until the
+    dialog is accepted, then `pairing over`, and a Select then leaves `cmd ble` reading
+    `connected` or `advertising`.
 21. Turn Bluetooth off on every phone, and every other computer, paired with the watch: one that
     keeps connecting takes the console from this computer. `ble "boot;version"` answers
     `state boot` and the build. `.venv/bin/python tools/wrist-time.py --ble` prints
@@ -180,8 +180,9 @@ installed, on a computer with Bluetooth on.
     disconnect it, then `ble ping` brings the computer back: `pong`. With both gone, `cmd ble` reads
     `advertising as UNA to bonded centrals`, and its counts `failures none`, `chip restarts none`,
     `alarms none` and `phone hang-ups` with no reason but `13`.
-23. On the Bluetooth page, Select: it reads `off`, `cmd ble` `off (chip asleep)`, and `ble
-    ping` says no watch is found. The radio stays off for section B.
+23. On the Bluetooth page, Select on `turn off`: the row becomes `turn on`, over
+    `now off`, `cmd ble` reads `off (chip asleep)`, and `ble ping` says no watch is found. The radio
+    stays off for section B.
 
 ### F. The archive
 
@@ -222,7 +223,7 @@ rest is unplugging, waiting and plugging back in.
     real floor, if you have one.
     Then the alarm on battery, after those figures, since its ring adds wakes: `cmd "alarm
     HH:MM"` two or three minutes ahead, by the watch's clock, answers `rings in 2 min` (or
-    3). Unplug and wear the watch: at that minute it buzzes and the face shows `ALARM`, and a
+    3). Unplug and wear the watch: at that minute it buzzes and the face shows `alarm`, and a
     short press stops it. Plug back in: `cmd alarm` reads `HH:MM off, once` and more `RTC interrupts this boot` than before, `cmd power` `[crash] no retained
     failure`. `cmd "alarm del
     HH:MM"` deletes it.

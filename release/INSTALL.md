@@ -133,18 +133,19 @@ decodes it if this release wrote it: `.venv/bin/python tools/wrist-crash.py mani
 ## Bluetooth
 
 The radio is off until you turn it on. From the face, press Up, then Down to `Bluetooth`, then
-Select; on the page titled **BLUETOOTH**, Select turns it on: it reads `discoverable` while it
-waits for a computer. Select
-again turns it off, and the choice survives restarts and updates.
+Select, and Select again on `turn on`: the row becomes `turn off`, over `no phone` while the
+watch waits for a computer. Select there turns it off, and the choice survives restarts and
+updates.
 
-Once a computer has paired, the page reads `bonded only`: the watch answers the computers it
-has paired with and no others, and more than one can be connected at once. To pair another, hold
-Select on the page, or send `ble pairing open` on the console
-(`.venv/bin/python tools/wrist-cmd.py "ble pairing open"` with the cable in). The page then shows
-`pair by` a time a few minutes on, under `discoverable`, or under the link's word while a computer
-is connected. Until then, or until a computer pairs, any computer can connect, one at a time: a
-paired one is disconnected, and connects again afterwards. Pairing doesn't open while an update
-is arriving over Bluetooth. Holding Select again, or `ble pairing close`, ends it sooner.
+Once a computer has paired, the watch answers the computers it has paired with and no others,
+and more than one can be connected at once. To pair another, press Down until `pair a phone` is
+marked, then Select, or send `ble pairing open` on the console
+(`.venv/bin/python tools/wrist-cmd.py "ble pairing open"` with the cable in). The row then reads
+`stop pairing`, over `until` a time a few minutes on, unless `forget and pair` or `pair again` is
+there. Until then, or until a computer pairs, any
+computer can connect, one at a time: a paired one is disconnected, and connects again afterwards.
+Pairing doesn't open while an update is arriving over Bluetooth. Select on `stop pairing`, or
+`ble pairing close`, ends it sooner.
 If the watch can't read which computers it has paired with, the console says so and it pairs
 none until it reads them, trying again by itself. Until the first read, none can connect either;
 opening pairing lets one already paired in meanwhile.
@@ -190,10 +191,10 @@ previous version back. The loader is updated only over USB.
 
 `ble bonds`, on the console, lists the bonded computers; `ble forget <address>` removes one.
 Forget the watch on that computer too. The watch keeps 4 bonds: a fifth computer's pairing
-fails until one is forgotten. If the face shows `see Bluetooth`, the Bluetooth page says why.
-`forget & pair`: a computer has a key the watch no longer has; forget the watch in its
-Bluetooth settings (`bluetoothctl remove <address>` on Linux) and pair again. While the page
-reads `bonded only`, a computer the watch has forgotten can't connect and no new notice shows:
+fails until one is forgotten. If the face says `Bluetooth` across its top, that page says why.
+`forget and pair`: a computer has a key the watch no longer has; forget the watch in its
+Bluetooth settings (`bluetoothctl remove <address>` on Linux) and pair again. While only
+paired computers can connect, one the watch has forgotten can't, and no new notice shows:
 open pairing, forget the watch on that computer, and pair again. `pair again`: a
 computer lost its key for the watch and its pairing failed; pair again from it. Either goes once
 that computer has a secure link again, or when Bluetooth is turned off. The tools say
@@ -204,7 +205,7 @@ what to do, in one line, when they can't reach the watch.
 With Bluetooth on, and the strap worn so that it advertises, press Down on the face to the
 sensor page, then Select: the watch lists the heart-rate straps it hears,
 nearest first. Up and Down move, Select chooses, and Back leaves without choosing. The rate
-then shows on the face and, large, on the sensor page. Select there opens the list again with
+then shows, large, on the sensor page. Select there opens the list again with
 your strap first; Select on it offers `forget it`, and `try again` once the watch has stopped
 looking for it.
 

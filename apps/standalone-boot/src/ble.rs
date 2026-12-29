@@ -94,7 +94,7 @@ use wrist_ble::policy::phone::{Ask, PhoneLink, Security, Slot, MAX_PHONES};
 use wrist_ble::policy::peripheral::fresh_for;
 use wrist_ble::policy::profile::{Kind, HEART_RATE};
 use wrist_ble::policy::status::{next_change, Admission, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
-use wrist_display::glass::peers::{phone_link, Row, Sensor};
+use wrist_display::glass::{bluetooth::phone_word, peers::Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_ble::policy::Holder;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
@@ -108,7 +108,6 @@ use wrist_bluenrg2::transport::{self, Counts};
 use wrist_flash::update::Transfer;
 use wrist_flash::vectors::Target;
 use wrist_logic::maybe::Maybe;
-use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::KeyNotice;
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Sink, Write, Writes};
@@ -815,6 +814,8 @@ fn key_notice(f: impl FnOnce(&mut KeyNotice)) {
         core::mem::discriminant(&before) != core::mem::discriminant(&key)
     });
     if changed {
+        let trouble = KEY.lock(|c| c.get()).shown();
+        crate::nav(|nav| nav.key_trouble(trouble));
         crate::redraw(wrist_logic::pages::Page::Face);
         redraw();
     }
@@ -841,10 +842,11 @@ pub fn toggle() {
     let _ = REQUESTS.try_send(if off { Request::On } else { Request::Off });
 }
 
-/// Pairing opened to centrals with no bond, or closed if the wearer's window is open, as
-/// `ble pairing open|close`.
+/// Select on the page's pairing row.
 pub fn toggle_pairing() {
-    let _ = REQUESTS.try_send(Request::Pairing(window_left().is_none()));
+    if let Some(open) = page().pairing_select() {
+        let _ = REQUESTS.try_send(Request::Pairing(open));
+    }
 }
 
 /// The seconds left in the wearer's window, while one is open: one past its end is over.
@@ -3139,18 +3141,11 @@ fn set_state(state: u8) {
     }
 }
 
-/// The glyph row, the phone for the Bluetooth page's rune and the sensor page as the core's status
-/// last had them.
-static ROW: Mutex<CriticalSectionRawMutex, Cell<Row>> = Mutex::new(Cell::new(Row::EMPTY));
+/// The phone for the Bluetooth page, and the sensor page, as the core's status last had them.
 static PHONE: Mutex<CriticalSectionRawMutex, Cell<PhoneStatus>> = Mutex::new(Cell::new(PhoneStatus::Off));
 /// Each phone's link's pairing, as the core last had them; empty for none.
 static PAIRINGS: Mutex<CriticalSectionRawMutex, Cell<Maybe<wrist_logic::pages::Pairings>>> = Mutex::new(Cell::new(Maybe::Empty));
 static SENSOR: Mutex<CriticalSectionRawMutex, Cell<Sensor>> = Mutex::new(Cell::new(Sensor::NONE));
-
-/// The face's glyph row.
-pub fn row() -> Row {
-    ROW.lock(|c| c.get())
-}
 
 /// What the sensor page shows.
 pub fn sensor() -> Sensor {
@@ -3173,9 +3168,8 @@ pub fn heart_rate(now_ms: u64) -> Option<u8> {
     wrist_workout::record::heart_rate(HEART_RATE_READ.lock(|c| c.get()), now_ms, fresh)
 }
 
-/// `s`, as it was at `now`, on the face and the Bluetooth and sensor pages, each redrawn only if
-/// what it shows has changed; a new number alone on the face waits for its next redraw unless
-/// the reading's cadence is every second.
+/// `s`, as it was at `now`, on the Bluetooth and sensor pages, each redrawn only if what it shows
+/// has changed.
 fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
     pm5::publish(s, now.0);
     STRAP.lock(|c| c.set(Strap::of(s)));
@@ -3187,15 +3181,7 @@ fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
         _ => None,
     });
     HEART_RATE_READ.lock(|h| h.set(reading));
-    let (row, sensor) = (Row::of(s), Sensor::of(s));
-    let was = ROW.lock(|r| r.replace(row));
-    if was != row {
-        if was.without_numbers() != row.without_numbers() || crate::reading_cadence() == Cadence::EverySecond {
-            crate::redraw(wrist_logic::pages::Page::Face);
-        } else if crate::page_up() == wrist_logic::pages::Page::Face {
-            crate::glass::reading_held();
-        }
-    }
+    let sensor = Sensor::of(s);
     let pairing = match s.pairing {
         Admission::Locked => PAIRING_LOCKED,
         Admission::Open { left: None } => PAIRING_OPEN,
@@ -3207,10 +3193,9 @@ fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
     let was = PHONE.lock(|p| p.replace(s.phone));
     let pairings = wrist_logic::pages::Pairings::of(s.links);
     if PAIRINGS.lock(|p| p.replace(Maybe::Full(pairings))).get().unwrap_or_default() != pairings {
-        // The Bluetooth page is held up while a pairing asks, and its switch held back until a
-        // compared one ends.
+        // The Bluetooth page waits on them ([`wrist_logic::pages::Nav::withheld`]).
         crate::wake_display();
-    } else if phone_link(was) != phone_link(s.phone) {
+    } else if phone_word(was) != phone_word(s.phone) {
         redraw();
     }
     if SENSOR.lock(|p| p.replace(sensor)) != sensor {

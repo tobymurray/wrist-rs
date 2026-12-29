@@ -15,12 +15,17 @@ use wrist_ble::{Instant, Millis, SixDigits};
 use wrist_display::glass::pages::{
     self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, NextRoute, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
 };
-use wrist_display::glass::peers::{Row, Sensor};
+use wrist_display::glass::alarms::{compose_alarm_editor, compose_alarms};
+use wrist_display::glass::bluetooth::compose_bluetooth;
+use wrist_display::glass::face::{compose_face, compose_ringing};
+use wrist_display::glass::peers::Sensor;
+use wrist_display::glass::sensor::{compose_picker, compose_sensor};
+use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
 use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::text::{Across, Glass};
 use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
-use wrist_logic::alarm_editor::{Editor, Rows};
+use wrist_logic::alarm_editor::Editor;
 use wrist_logic::buttons::{self, Buttons, Sampled};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::haptic::ALARM_FOR_MS;
@@ -355,7 +360,7 @@ impl sim::Watch for Simulator {
             }
             PHONE => self.phone_now(PHONES[index]),
             BONDED => self.bonded = u8::try_from(value).unwrap_or(0),
-            NOTICE => self.key = [None, Some(KeyNotice::OldKey), Some(KeyNotice::LostBond)][index],
+            NOTICE => self.key_now([None, Some(KeyNotice::OldKey), Some(KeyNotice::LostBond)][index]),
             STRAP => self.sensor_now(Target::HeartRate, STRAP_STATES[index]),
             RATE => self.rate = word,
             SPORT => self.choose(Sport::ALL[index]),
@@ -546,7 +551,9 @@ impl Simulator {
             Action::Tune(change) => self.tune(change),
             Action::ToggleBluetooth => self.phone_now(if self.phone == Phone::Off { Phone::Starting } else { Phone::Off }),
             Action::TogglePairing => {
-                self.window_until = (self.window_until.is_none() && self.radio_up() && self.bonded > 0).then(|| self.now + u64::from(PAIRING_WINDOW.0));
+                if let Some(open) = self.bluetooth(self.core().phone).pairing_select() {
+                    self.window_until = open.then(|| self.now + u64::from(PAIRING_WINDOW.0));
+                }
             }
             Action::Compare(_, yes) => self.phone_now(if yes { Phone::Finishing } else { Phone::Discoverable }),
             Action::OpenPicker(target) => self.open_picker(target),
@@ -862,7 +869,7 @@ impl Simulator {
             }
         }
         if matches!(phone, Phone::Off | Phone::Fault) {
-            self.key = None;
+            self.key_now(None);
         }
         match &mut self.picker {
             Some((_, p, since)) if up && !was_up => (*p, *since) = (Picker::open(), self.now),
@@ -871,9 +878,14 @@ impl Simulator {
         }
     }
 
+    fn key_now(&mut self, key: Option<KeyNotice>) {
+        self.key = key;
+        self.nav.key_trouble(key.is_some());
+    }
+
     fn paired(&mut self) {
         self.bonded = (self.bonded + 1).min(8);
-        self.key = None;
+        self.key_now(None);
         self.window_until = None;
         self.phone_now(Phone::Connected);
     }
@@ -998,35 +1010,32 @@ impl Simulator {
 
     fn glass(&self) -> Glass {
         let (locale, faces) = (&EN_GB, FACES);
+        let look = self.look();
         if let Some(restart) = self.restart {
-            return pages::compose_restart(restart, Rotation::of(self.wear), locale, faces).0;
+            return compose_restart(restart, Rotation::of(self.wear), look).0;
         }
         let core = self.core();
         let next = self.checked.zip(self.minute());
         let ring = next.and_then(|(checked, now)| self.alarms.next_ring(checked, now));
-        let today = ring.filter(|&(_, minutes)| minutes <= u32::from(DAY)).map(|(a, _)| Clock::at(a.at));
-        let look = self.look();
+        let clock = self.clock.map(|c| Clock { h: c.hour, m: c.minute, s: c.second });
         let (glass, _) = match self.nav.page() {
-            Page::Face => pages::compose(
+            Page::Face if self.ringing_since.is_some() => compose_ringing(clock, look),
+            Page::Face => compose_face(
                 &pages::Status {
-                    clock: self.clock.map(|c| Clock { h: c.hour, m: c.minute, s: c.second }),
+                    clock,
                     date: self.clock.map(|c| Date { year: c.year, month: c.month, day: c.day }),
                     soc_pct: Some(self.charge),
-                    alarm: today,
-                    ringing: self.ringing_since.is_some(),
+                    alarm: ring.is_some_and(|(_, minutes)| minutes <= u32::from(DAY)),
                     missed: self.missed(),
                     see_bluetooth: self.key.is_some() || self.phone == Phone::Fault,
-                    row: Row::of(&core),
                     recording: self.session.is_some(),
-                    route: self.session.filter(|s| s.gps).map(|_| self.gnss()),
                 },
-                locale,
-                faces,
+                look,
             ),
             list @ (Page::SportPicker | Page::Utilities | Page::Settings | Page::SetUp(_) | Page::Advanced(_)) => {
                 let values = Values {
                     alarms: self.alarms.summary(next),
-                    radio: !matches!(self.phone, Phone::Off | Phone::Fault),
+                    phone: core.phone,
                     strap: self.strap != Strap::None,
                     wear: self.wear,
                     tuning: self.tuning,
@@ -1035,17 +1044,14 @@ impl Simulator {
                 self.nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(list, &rows, at, &values, look))
             }
             Page::Edit(scope, setting) => compose_edit(scope, setting, self.nav.rows().map_or(0, |(_, at)| at), &self.tuning, look),
-            Page::Alarms => pages::compose_alarms(&Rows::overview(&self.alarms, ring.map(|(a, _)| a.at)), locale, faces),
+            Page::Alarms => compose_alarms(self.alarms.summary(next), self.nav.glance_at(), look),
             Page::AlarmEditor => {
                 let rings_in = |alarm| next.and_then(|(checked, now)| self.alarms.minutes_to_ring(alarm, checked, now));
-                pages::compose_alarm_editor(&self.editor.view(&self.alarms, rings_in), locale, faces)
+                compose_alarm_editor(&self.editor.view(&self.alarms, rings_in), look)
             }
             Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), self.nav.glance_at(), look),
-            Page::Bluetooth => match self.nav.withheld(self.now) {
-                Some(why) => pages::compose_bluetooth_withheld(&self.bluetooth(core.phone), why, locale, faces),
-                None => pages::compose_bluetooth(&self.bluetooth(core.phone), locale, faces),
-            },
-            Page::Sensor => pages::compose_sensor(&Sensor::of(&core), locale, faces),
+            Page::Bluetooth => compose_bluetooth(&self.bluetooth(core.phone), self.nav.bluetooth(self.now, self.pairings()), look),
+            Page::Sensor => compose_sensor(&Sensor::of(&core), self.nav.glance_at(), look),
             Page::Workout => {
                 let workout = pages::Workout {
                     bpm: (self.radio_up() && matches!(self.strap, Strap::Live | Strap::Unstable)).then_some(self.rate),
@@ -1053,11 +1059,11 @@ impl Simulator {
                 };
                 pages::compose_workout(&workout.titled(self.sport()).with_rower(self.rower_state()), locale, faces)
             }
-            Page::Picker(_) => pages::compose_picker(&self.picker_view(), locale, faces),
-            Page::System => pages::compose_system(self.wear, locale, faces),
+            Page::Picker(_) => compose_picker(&self.picker_view(), look),
+            Page::System => compose_system(self.wear, look),
             Page::About => {
                 let image = sim::image!();
-                pages::compose_about(&About { version: image.version, build: image.build, crc: image.crc }, locale, faces)
+                compose_about(&About { version: image.version, build: image.build, crc: image.crc }, look)
             }
         };
         glass

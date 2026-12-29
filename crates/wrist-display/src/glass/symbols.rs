@@ -1,5 +1,5 @@
-//! The glyph row's symbols: a small face drawn here from outlines, which every [`Font`] falls back
-//! to for the code points it lacks. Each symbol stands on the baseline.
+//! Symbols drawn among words: a small face drawn here from outlines, which every [`Font`] falls
+//! back to for the code points it lacks. Each symbol stands on the baseline.
 //!
 //! [`Font`]: crate::glass::text::Font
 

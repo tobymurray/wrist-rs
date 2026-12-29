@@ -186,25 +186,28 @@ fn a_long_press_anywhere_but_the_minute_does_nothing() {
 }
 
 #[test]
-fn the_lists_keep_the_marked_row_in_view() {
-    let times = |r: Rows| r.rows.map(|r| r.map(|s| if let Shown::Alarm(a) = s { a.at } else { 9999 }));
-    let mut alarms = Alarms::new();
-    assert_eq!((times(Rows::list(&alarms, ListRow::New)), Rows::overview(&alarms, None)), ([Some(9999), None, None], Rows::default()));
-    for h in 1..=5 {
-        alarms.set(Alarm::new(h, 0, Days::ONCE).unwrap());
+fn the_rows_beside_the_one_marked_are_where_up_and_down_lead() {
+    let mut w = Watch::with(&[]);
+    for n in 0..=5 {
+        let mut rows = vec![ListRow::New];
+        rows.extend(w.alarms.iter().map(|a| ListRow::At(a.at)));
+        for &row in &rows {
+            let list = |button| match Editor::List(row).press(Press { button, long: false }, &w.alarms).0 {
+                Some(Editor::List(to)) => Rows::list(&w.alarms, to).marked,
+                other => panic!("{other:?}"),
+            };
+            let Rows { before, marked, after } = Rows::list(&w.alarms, row);
+            assert_eq!(marked, if let ListRow::At(at) = row { Shown::Alarm(w.alarms.get(at).unwrap()) } else { Shown::New });
+            let beside = match (n, row) {
+                (0, _) => (None, None),
+                (1, ListRow::New) => (None, Some(list(Down))),
+                (1, _) => (Some(list(Up)), None),
+                _ => (Some(list(Up)), Some(list(Down))),
+            };
+            assert_eq!((before, after), beside, "{row:?} of {n}");
+        }
+        w.alarms.set(Alarm::new(n + 1, 0, Days::ONCE).unwrap());
     }
-    for (row, shown, marked) in [
-        (ListRow::New, [9999, 60, 120], 0),
-        (ListRow::At(60), [9999, 60, 120], 1),
-        (ListRow::At(180), [120, 180, 240], 1),
-        (ListRow::At(300), [180, 240, 300], 2),
-    ] {
-        let rows = Rows::list(&alarms, row);
-        assert_eq!((times(rows), rows.marked), (shown.map(Some), Some(marked)), "{row:?}");
-    }
-    let rows = Rows::overview(&alarms, Some(240));
-    assert_eq!((times(rows), rows.marked), ([Some(180), Some(240), Some(300)], Some(1)));
-    assert_eq!(times(Rows::overview(&alarms, None)), [Some(60), Some(120), Some(180)]);
 }
 
 #[test]

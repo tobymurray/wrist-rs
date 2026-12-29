@@ -32,10 +32,12 @@ pub enum Icon {
     Under,
     /// Changes it to the next in place.
     Next,
+    /// Says it is not so.
+    Refuse,
 }
 
 impl Icon {
-    pub const ALL: [Self; 10] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under, Self::Next];
+    pub const ALL: [Self; 11] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under, Self::Next, Self::Refuse];
 
     /// The character that draws it in [`FONT`].
     #[must_use]
@@ -58,6 +60,7 @@ impl Icon {
             Self::Battery => &BATTERY,
             Self::Under => &UNDER,
             Self::Next => &NEXT,
+            Self::Refuse => &REFUSE,
         }
     }
 }
@@ -377,6 +380,31 @@ const BATTERY: Art = [
     "                      ",
     "                      ",
     "                      ",
+    "                      ",
+    "                      ",
+];
+
+const REFUSE: Art = [
+    "                      ",
+    "                      ",
+    "  ###            ###  ",
+    "  ####          ####  ",
+    "  #####        #####  ",
+    "   #####      #####   ",
+    "    #####    #####    ",
+    "     #####  #####     ",
+    "      ##########      ",
+    "       ########       ",
+    "        ######        ",
+    "        ######        ",
+    "       ########       ",
+    "      ##########      ",
+    "     #####  #####     ",
+    "    #####    #####    ",
+    "   #####      #####   ",
+    "  #####        #####  ",
+    "  ####          ####  ",
+    "  ###            ###  ",
     "                      ",
     "                      ",
 ];

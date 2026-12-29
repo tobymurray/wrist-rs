@@ -58,6 +58,10 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
+use wrist_display::glass::alarms::{compose_alarm_editor, compose_alarms};
+use wrist_display::glass::face::{compose_face, compose_ringing};
+use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
+use wrist_display::glass::{bluetooth::compose_bluetooth, sensor::{compose_picker, compose_sensor}};
 use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
@@ -66,7 +70,6 @@ use wrist_display::glass::text::Glass;
 use wrist_display::panel::Rotation;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
-use wrist_logic::cadence::Cadence;
 use wrist_logic::console::Heartbeat;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::power::ChargeNow;
@@ -837,28 +840,6 @@ fn show_page(page: Page) {
     }
 }
 
-/// When the wearer last looked at the watch, in the image's milliseconds.
-static LOOKED: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
-
-/// The wearer looked at the watch, so a live reading is redrawn now and then every second for a
-/// while ([`wrist_logic::cadence`]).
-pub fn looked() {
-    LOOKED.lock(|l| l.set(Some(now_ms())));
-    wake_display();
-}
-
-/// How often a new reading redraws the page up now.
-pub fn reading_cadence() -> Cadence {
-    let now = wrist_logic::cadence::Now {
-        ms: now_ms(),
-        page: NAV.lock(|n| n.get().page()),
-        on_battery: power::on_battery(),
-        workout: workout::recording().is_some(),
-        looked_at_ms: LOOKED.lock(|c| c.get()),
-    };
-    glass::reading_choice().cadence(&now)
-}
-
 /// The page up.
 pub fn page_up() -> Page {
     NAV.lock(|n| n.get().page())
@@ -1162,7 +1143,7 @@ fn keep_up(page: Page) {
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm or a recording's
 /// end seen, the light, and the pages' move. `compare_lit`: the light is a comparison's ([`compare_light`]), not the console's to turn off.
 fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_until: &mut Option<Instant>, compare_lit: bool) {
-    looked();
+    wake_display();
     if RESTART.swap(0, Ordering::Relaxed) != 0 {
         *light_until = Some(Instant::now() + LIT_FOR);
         wake_display();
@@ -1205,7 +1186,7 @@ fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_unti
 /// A held Up or Down's next step, its first having been a press: the pages' move, and a light the
 /// press lit kept on.
 fn on_repeat(uart: Uart, button: wrist_logic::pages::LogicalButton, light_until: &mut Option<Instant>) {
-    looked();
+    wake_display();
     if light_until.is_some() {
         *light_until = Some(Instant::now() + LIT_FOR);
     }
@@ -1466,10 +1447,9 @@ fn workout_view() -> WorkoutView {
 
 /// What the lists' rows say.
 fn list_values() -> Values {
-    use wrist_ble::policy::status::PhoneStatus;
     Values {
         alarms: alarm::summary(),
-        radio: !matches!(ble::page().phone, PhoneStatus::Off | PhoneStatus::Fault { .. }),
+        phone: ble::page().phone,
         strap: ble::sensor() != wrist_display::glass::peers::Sensor::NONE,
         wear: settings::worn(),
         tuning: settings::tuning(),
@@ -1479,44 +1459,34 @@ fn list_values() -> Values {
 
 /// The page, or the reset's screen or the console's stress screen in its place.
 fn compose_page(nav: &Nav, charge: ChargeNow, workout: Option<WorkoutView>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
+    let locale = &pages::EN_GB;
+    let (page, under) = (nav.page(), nav.under(workout::recording()).is_some());
+    let look = Look { under, ..Look::new(Side::worn(settings::worn()), locale) };
     if let Some(r) = restart {
-        return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
+        return compose_restart(r, rotation, look);
     }
     if let Some((kind, step, _)) = glass::stress() {
         return wrist_display::glass::stress::compose_stress(kind, step, pages::FACES);
     }
-    let locale = &pages::EN_GB;
-    let (page, under) = (nav.page(), nav.under(workout::recording()).is_some());
-    let look = Look { under, ..Look::new(Side::worn(settings::worn()), locale) };
     match (page, workout) {
         (_, Some((recording, sport, rower, _))) => {
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
             pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()).with_full_in(workout::full_in()).with_loss(workout::loss()), locale, pages::FACES)
         }
         (Page::Battery, _) => pages::compose_battery(charge, power::external_input(), nav.glance_at(), look),
-        (Page::Bluetooth, _) => match nav.withheld(now_ms()) {
-            Some(why) => pages::compose_bluetooth_withheld(&ble::page(), why, locale, pages::FACES),
-            None => pages::compose_bluetooth(&ble::page(), locale, pages::FACES),
-        },
-        (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
-        (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        (Page::Bluetooth, _) => compose_bluetooth(&ble::page(), nav.bluetooth(now_ms(), pairing()), look),
+        (Page::Sensor, _) => compose_sensor(&ble::sensor(), nav.glance_at(), look),
+        (Page::Picker(_), _) => compose_picker(&ble::picker::view(), look),
         (Page::Edit(scope, setting), _) => compose_edit(scope, setting, nav.rows().map_or(0, |(_, at)| at), &settings::tuning(), look),
         (Page::SportPicker | Page::Utilities | Page::Settings | Page::SetUp(_) | Page::Advanced(_), _) => {
             nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(page, &rows, at, &list_values(), look))
         }
-        (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
-        (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
-        (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
-        (Page::About, _) => pages::compose_about(
-            &pages::About {
-                version: version::VERSION,
-                build: version::BUILD_ID,
-                crc: version::crc(),
-            },
-            locale,
-            pages::FACES,
-        ),
-        _ => pages::compose(&glass::status(charge.pct), locale, pages::FACES),
+        (Page::Alarms, _) => compose_alarms(alarm::summary(), nav.glance_at(), look),
+        (Page::AlarmEditor, _) => compose_alarm_editor(&alarm::editor(), look),
+        (Page::System, _) => compose_system(settings::worn(), look),
+        (Page::About, _) => compose_about(&pages::About { version: version::VERSION, build: version::BUILD_ID, crc: version::crc() }, look),
+        (Page::Face, _) if alarm::ringing() => compose_ringing(rtc::now_civil().map(|c| pages::Clock { h: c.hour, m: c.minute, s: c.second }), look),
+        _ => compose_face(&glass::status(charge.pct), look),
     }
 }
 
@@ -1547,8 +1517,7 @@ async fn show(
         cost.layout.add(c);
         embassy_futures::yield_now().await;
     }
-    // The switch is drawn under the text, so a frame whose switch moved is drawn whole.
-    let before = drawn.is_some_and(|d| d.switch() == composed.switch()).then_some(&*shown);
+    let before = drawn.is_some().then_some(&*shown);
     let c = busy::cycles();
     let changed = scene.changed_columns(before);
     cost.changed.add(c);
@@ -1556,7 +1525,7 @@ async fn show(
     for columns in wrist_display::glass::text::strips(&changed, STRIP) {
         let t = Instant::now();
         let c = busy::cycles();
-        pages::repaint(fb, scene, before, columns, composed.switch());
+        pages::repaint(fb, scene, before, columns);
         cost.render.add(c);
         glass::note_max(&glass::MAX_RENDER_US, elapsed_us(t));
         embassy_futures::yield_now().await;

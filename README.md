@@ -18,34 +18,40 @@ Installing replaces the watch's kernel, at your own risk.
 [Releases](https://github.com/tobymurray/wrist-rs/releases) ·
 [Install guide](release/INSTALL.md)
 
-<img src="site/face.png" width="240" alt="The watch face: the day and date above the time in large digits, the battery's charge below, inside a ring">
+<img src="site/face.png" width="240" alt="The watch face: the hours over the minutes in large digits, and a strip down the right side with the battery, the day and an alarm's bell">
 
 ## What it does
 
-- Shows the time, the day and date, and the battery's charge.
-- Lights the face when you press a button. From the face, Down opens the glances (heart rate, alarms,
-  battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The settings hold
-  GPS for every sport (on a watch with its module), the heart strap, the rower, how the watch is worn, and the version. Up and
-  Down go round each of them, eight steps a second when held; Select opens the row marked, Back goes
-  back one step, and holding Back returns to the face. An arrow before a list's name says Back goes
-  to another page rather than to the face. While a workout records, Select on the face goes straight
-  to it; otherwise holding Select there opens the last sport. Left alone, a glance returns to the
-  face after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
+- Shows the time, the hours over the minutes, and on a strip beside the buttons the battery's
+  level, the day and the date, and a bell while an alarm is due within a day. The charge is a
+  number there once it runs low, and always on the battery's glance; while a workout records,
+  the way back to it has the battery's place, and one running low takes the bell's.
+- Lights the face when you press a button. From the face, Down opens the glances (heart rate,
+  alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The
+  settings hold GPS for every sport (on a watch with its module), the heart strap, the rower,
+  how the watch is worn, and the version. Up and Down go round each of them, eight steps a
+  second when held; Select opens the row marked, Back goes back one step, and holding Back
+  returns to the face. Every page but a workout has a strip beside Select and Back, on
+  whichever side they are worn, that shows what Select does, in one colour for glances, one for
+  sports and one for utilities. An arrow before a list's name says Back goes to another page
+  rather than to the face. While a workout records, Select on the face goes straight to it;
+  otherwise holding Select there opens the last sport. Left alone, a glance returns to the face
+  after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
   sensor list, setting an alarm and a workout not yet started stay up for ten minutes, and a
-  recording for as long as it runs. An alarm or a pairing covers whatever is up, then gives it back,
-  except a sensor list, whose search it ends.
+  recording for as long as it runs. An alarm or a pairing covers whatever is up, then gives it
+  back, except a sensor list, whose search it ends.
 - Can be worn on either wrist. Select on the system page changes the wear from the left wrist
   to the right, with the buttons' sides swapped, then upside down, with both sides and ends
-  swapped and the picture turned half a turn, then back. Each change moves Select, so the page
-  says which corner to press next; Back still goes back to the settings. The console's `wear` does
+  swapped and the picture turned half a turn, then back. Each change moves Select, and the strip
+  is drawn beside it; Back still goes back to the settings. The console's `wear` does
   the same. Holding any button still resets into the bootloader whatever the wear. The setting
   survives restarts.
 - Any number of alarms, each once, every day, on weekdays or at weekends. Alarms under the
   utilities, or Select on their glance, adds one, or lists them in the order of the day to edit,
   turn off or delete: Up and Down change the hour, then the minute, then the days. The console and
-  `tools/wrist-time.py --alarm HH:MM` set them too. An alarm buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
-  daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
-  updates.
+  `tools/wrist-time.py --alarm HH:MM` set them too. An alarm buzzes, lights the face
+  and shows `alarm` until any button or a minute stops it, follows daylight saving, says
+  `missed` if the watch was down at its time, and survives restarts and updates.
 - Keeps time through restarts and updates; [`tools/wrist-time.py`](tools/wrist-time.py) sets it from your computer,
   with the next daylight-saving changes.
 - Installs updates over USB into a second slot, and goes back to the previous version if
@@ -55,21 +61,18 @@ Installing replaces the watch's kernel, at your own risk.
 - The console, updates and the clock (`wrist-time.py --ble`) over Bluetooth, for a computer it is
   bonded to. The radio stays off until you turn it on, on the Bluetooth page, which also confirms
   a pairing ([INSTALL.md](release/INSTALL.md#bluetooth)). Once the watch keeps a bond, only
-  bonded computers can connect; holding Select on the Bluetooth page, or `ble pairing open` on the
+  bonded computers can connect; *pair a phone* on the Bluetooth page, or `ble pairing open` on the
   USB console, lets a new one pair for a few minutes, disconnecting the others meanwhile.
   The console's `ble scan` lists the
   Bluetooth LE devices around it, and `ble selftest` checks the radio against its driver's model
   with no device connected. A Bluetooth heart-rate strap, chosen from a list with Select on the
   heart rate or under the settings, or by `hr <address>` (as `ble scan` prints it) on the console, stays connected and
-  shows its rate on the face and the sensor page. On battery the face takes a new rate with its
-  redraw each minute, and every second for a short while after a press; on a cable and on the sensor page,
-  every second. Above the date the face shows Bluetooth's rune
-  only when the phone's link is news: blue linked, white while it connects or pairs, amber struck
-  through when the radio stops after a fault. The Bluetooth page shows the same rune beside its
-  state, and grey at rest, when the face shows none.
+  shows its rate on its own glance, every second. The face says `Bluetooth` across its top
+  when that page has something to tell: a pairing key that no longer matches, or a radio
+  stopped after a fault.
 - Records a workout's heart rate from the strap into flash, started with Select on the
   sport's workout page, lapped with Select, and stopped by holding Select and
-  pressing it again. The face marks a recording with a dot, and
+  pressing it again. While it records the face's strip leads back to it, and
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
   workout kinds as cardio training, squash under racket, volleyball with the generic sub-sport,
   and indoor rowing. A row also records distance, speed, stroke rate and power from a Concept2

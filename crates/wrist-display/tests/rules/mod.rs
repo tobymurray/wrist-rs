@@ -102,7 +102,7 @@ pub fn repaints(frames: &[Glass]) {
             let after = &frames[i * stride % frames.len()];
             let next = Scene::of(after);
             for columns in strips(&next.changed_columns(Some(&scene)), 16) {
-                assert!(repaint(&mut fb, &next, Some(&scene), columns, after.switch()));
+                assert!(repaint(&mut fb, &next, Some(&scene), columns));
             }
             let wrong: Vec<_> = fb.iter().zip(pixels(after)).enumerate().filter(|(_, (a, b))| **a != *b).map(|(at, (a, b))| (at % 240, at / 240, *a, b)).collect();
             assert!(wrong.is_empty(), "{stride}: frame {i}: {:?} of {}, {after:?}", &wrong[..wrong.len().min(8)], wrong.len());
@@ -114,6 +114,7 @@ pub fn repaints(frames: &[Glass]) {
 /// That each of `drawn` is, to the pixel, the one last looked at: `tests/drawn/NAME.txt` keeps a
 /// sum of each. After a change that is meant, look at the pictures the examples write, then
 /// write the sums again with `DRAWN=write cargo test -p wrist-display`.
+#[allow(dead_code, reason = "not every page is pinned")]
 pub fn pinned(name: &str, drawn: impl IntoIterator<Item = (String, Glass)>) {
     let sum = |g: &Glass| {
         let mut fb = vec![0; (WIDTH * HEIGHT) as usize];

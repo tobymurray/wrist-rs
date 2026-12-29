@@ -192,8 +192,8 @@ def air_failure(kind, name=NAME, address=None, detail="", paired=None, linux=sys
         return f"this computer is not bonded to {name}: {pair}"
     if paired is None:
         return (f"{name} did not secure the link: if this computer has not paired with it, run again and confirm "
-                f"the six digits on the watch's Bluetooth page; if the watch shows `see Bluetooth`, {forget}, then {pair}; otherwise run again")
-    return (f"{name} did not secure the link: if the watch shows `see Bluetooth` it has lost this computer's key, "
+                f"the six digits on the watch's Bluetooth page; if the watch's face says `Bluetooth`, {forget}, then {pair}; otherwise run again")
+    return (f"{name} did not secure the link: if the watch's face says `Bluetooth` it has lost this computer's key, "
             f"so {forget}, then {pair}; otherwise run again")
 
 

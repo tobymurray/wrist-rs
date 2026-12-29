@@ -1,0 +1,114 @@
+dark Bluetooth, an old key by pairing: a12d94eb7e4778f1
+dark Bluetooth, an old key: 96e7f362d63e8590
+dark Bluetooth, off by pairing: 4204af85aae19ebf
+dark Bluetooth, off: 1f6648dec1054b4f
+dark Bluetooth, pairing marked: 1e6410fdae3a7d51
+dark Bluetooth, pairing open: 1fad16ac9d36298c
+dark Bluetooth: 453666bfa82dd63c
+dark a chosen strap: 4b02691d2cc52500
+dark a pairing over: f71089d8de512826
+dark a pairing's digits compared: 883174fc3f3322e3
+dark a pairing's digits to type: cdcbb80d61254f53
+dark about: 4db7b540d24d1b6b
+dark alarm ringing: 534f668173090569
+dark alarms, one marked: 4f87ffbf21609519
+dark alarms: 06a809ad6b232666
+dark an alarm chosen: d4f139bc13a8ffba
+dark an alarm's days: 7fff13d1c31a3ee5
+dark an alarm's hour: 35c977986db3ab10
+dark an alarm's minute: c5d4f901dd260cd0
+dark face, low and recording: 2940b3bd7d630a20
+dark face, nothing known: a6712fedcf05abd1
+dark face, with news: f9498836602b0cab
+dark face: e633627555fc6916
+dark heart rate, finding one: 9651485ef38a3ad5
+dark heart rate, no strap: b7659db74029d6ac
+dark heart rate, old: 94f25c7df4a94d05
+dark heart rate, weak: 81f709d60ba1c551
+dark heart rate: 373495c36a069233
+dark next alarm: 24b2caf5d9f9c92e
+dark no alarm: c7e4d112e43faec7
+dark picker, an address: 9425d21f33ef64b0
+dark picker, another marked: 2be5940d6f4686fa
+dark picker, looking: 502d8635af19d3b6
+dark picker, the chosen marked: 71a25d257bb77272
+dark picker, the radio off: ddd2e83345535fba
+dark restart in 3: 2a32451c13a2dfa2
+dark restarting: e3f21c05eb6c2f47
+dark worn on: 350469365ed2809d
+left Bluetooth, an old key by pairing: 79b719af4ff83e5b
+left Bluetooth, an old key: b24572aaba9d5748
+left Bluetooth, off by pairing: 478ef80935357c39
+left Bluetooth, off: 91d36d29613eb395
+left Bluetooth, pairing marked: 4fe4d9060e534533
+left Bluetooth, pairing open: a62d87f5694b6bd4
+left Bluetooth: d4bd7b7c604844a0
+left a chosen strap: 33afd23b37fde94c
+left a pairing over: 7ab7c27ef4ea3650
+left a pairing's digits compared: f1e492a96cf90663
+left a pairing's digits to type: ecc6ed233388b25f
+left about: f5dfdcca81b67e41
+left alarm ringing: 534f668173090569
+left alarms, one marked: a87d649e71104d79
+left alarms: f7c92c85ff75bb18
+left an alarm chosen: 753c82a20e9cd004
+left an alarm's days: 50bfabe7c2f2f1df
+left an alarm's hour: c0eba289d2375ab0
+left an alarm's minute: f70000b555f837a0
+left face, low and recording: 1494b0938fe08030
+left face, nothing known: 185190d50747644f
+left face, with news: 47bbd11b8783bd0d
+left face: f5d30bf888bf090a
+left heart rate, finding one: 74758011540d6d99
+left heart rate, no strap: e1f8571a9b1b6032
+left heart rate, old: f088237d5be58a41
+left heart rate, weak: 4b5b37204754c731
+left heart rate: ddebee58ed8df4db
+left next alarm: 149ab2e1aba149ee
+left no alarm: e0df12ec674dde4f
+left picker, an address: 3b893d2b0c7daebc
+left picker, another marked: cf36f3f9a9c3f5f6
+left picker, looking: 1c30e13743c4aed8
+left picker, the chosen marked: 3876f3bc8cd4a716
+left picker, the radio off: ca63569660528f2a
+left restart in 3: 2a32451c13a2dfa2
+left restarting: e3f21c05eb6c2f47
+left worn on: aa684d9d9058c50b
+light Bluetooth, an old key by pairing: d0c1edf99986f5bb
+light Bluetooth, an old key: f35dfff4098a41aa
+light Bluetooth, off by pairing: 55e39a3c04e290f5
+light Bluetooth, off: f11839483bf9da81
+light Bluetooth, pairing marked: 3e18a45f62082b63
+light Bluetooth, pairing open: 68d44e6b6133e67e
+light Bluetooth: db50802df308ebd6
+light a chosen strap: 67eb2cc0040def96
+light a pairing over: 7fef0e05a23a6788
+light a pairing's digits compared: 3e9acc5df4ea74f1
+light a pairing's digits to type: 7876b299d94b22c5
+light about: 8e9364ca52e650e5
+light alarm ringing: 534f668173090569
+light alarms, one marked: 015a57365207b4ef
+light alarms: a5083c1529cccd48
+light an alarm chosen: f46e62761fce280c
+light an alarm's days: 45142e834586ddf7
+light an alarm's hour: c2dae1fd32bea2b4
+light an alarm's minute: 71f7bd0b1cb35ee8
+light face, low and recording: b449674e45c09424
+light face, nothing known: e688743a12c500bc
+light face, with news: f94f1dfef32c67ca
+light face: a701ad426331fcae
+light heart rate, finding one: 0898585083a65edd
+light heart rate, no strap: 0f764017e6161b08
+light heart rate, old: 62b93609c87ee02d
+light heart rate, weak: 0fd9f85ed1013101
+light heart rate: cc93404e55c70e63
+light next alarm: 706164afda866bca
+light no alarm: 5d046131c19e5177
+light picker, an address: c769294fc72b62b2
+light picker, another marked: b42396ea99c54354
+light picker, looking: 90759d1eb9a53060
+light picker, the chosen marked: 8475dcb1cb8fd030
+light picker, the radio off: 185754641fc6e5b0
+light restart in 3: 5bfad792391687d2
+light restarting: ed5e96d148f2633f
+light worn on: 098da94ed57db18b
