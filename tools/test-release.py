@@ -278,6 +278,7 @@ class Packaging(unittest.TestCase):
         largest = int(rust('crates/wrist-ble/src/lib.rs', 'ATT_MAX_MTU'))
         self.assertEqual((tool_constant('wrist-ble.py', 'DEFAULT_MTU'), tool_constant('wrist-ble.py', 'ATT_HEADER')), (default, header))
         self.assertEqual(tool_constant('wrist-ble.py', 'VALUE_LEN'), largest - header)
+        self.assertEqual(tool_constant('wrist-sync.py', 'MOST_ROOM'), largest - header)
         self.assertEqual(rust('crates/wrist-bluenrg2/src/wake/ble/server.rs', 'CONSOLE_VALUE_LEN'), 'wrist_ble::ATT_MAX_VALUE')
         self.assertEqual(rust('crates/wrist-ble/src/lib.rs', 'ATT_MAX_VALUE'), f'ATT_MAX_MTU - {header}')
         self.assertEqual(rust(ble, 'DEFAULT_MTU'), 'bluenrg2::ATT_DEFAULT_MTU')

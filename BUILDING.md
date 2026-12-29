@@ -248,6 +248,10 @@ watch's number over the USB console.
 .venv/bin/python tools/wrist-time.py --ble             # the clock, zone and --alarm, with no cable
 ```
 
+[`tools/wrist-sync.py`](tools/wrist-sync.py) saves the watch's finished workouts as FIT files
+over Bluetooth, over the sync service a phone uses
+([PROTOCOL.md](crates/wrist-sync-proto/PROTOCOL.md)); it needs no Rust toolchain.
+
 `wrist-time.py --ble` connects and secures the link before it sends the time on a second
 boundary, then reads the clock back. A console tool gets either link from
 [`tools/wrist_port.py`](tools/wrist_port.py)'s `open_link`.
