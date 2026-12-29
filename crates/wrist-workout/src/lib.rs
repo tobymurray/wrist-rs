@@ -14,7 +14,7 @@
 //! never `0xFF`, so erased flash is never an entry, while the payload may hold `0xFF` freely.
 //!
 //! - **Page header** (the first quad-word, and a copy in the last, programmed at boot if it
-//!   reads erased, so that an ECC error in one loses nothing unless a reset spoiled the copy):
+//!   reads erased; either makes the page, so that one unreadable or never written loses nothing):
 //!   magic `WKLG`, [`format::FORMAT_VERSION`], the page's sequence number in the ring, and the
 //!   activity it continues. A page of another version or of a ring of another size is not read
 //!   and is erased when the ring next needs it.
