@@ -4,13 +4,15 @@
 
 mod common;
 
+use core::cell::Cell;
+
 use common::{claim, keep, list, Workout as _};
 use embassy_futures::block_on;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Tear};
 use wrist_archive::{
-    blank, look, Archive, AreaId, Error, Facts, Found, Holds, New, Raw, Record, Sector, Shape,
-    SECTOR,
+    blank, look, Archive, AreaId, Blank, Error, Facts, Found, Holds, New, Raw, Record, Sector,
+    Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -587,24 +589,53 @@ fn an_area_someone_else_formatted_is_not_an_archive() {
     assert_eq!(card.sector(0), table.0);
 }
 
-#[test]
-fn an_area_is_blank_only_if_every_sector_is() {
-    let sectors = 8 * 5 + 3;
-    let holding = |other: Option<u32>| {
-        let mut card = FakeCard::new(sectors);
-        for at in 0..sectors {
-            let s = if at % 2 == 0 { Sector::ZERO } else { Sector([0xFF; SECTOR]) };
-            card.plant(at, &[s]).unwrap();
-        }
-        if let Some(at) = other {
-            let mut s = Sector::ZERO;
-            s.0[SECTOR - 1] = 1;
-            card.plant(at, &[s]).unwrap();
-        }
-        block_on(blank(&mut card, sectors, &mut [Sector::ZERO; 8])).unwrap()
-    };
-    assert!(holding(None));
+/// What a look over the area comes to, and how many pieces it found blank.
+fn looked_over(card: &mut FakeCard, sectors: u32, known: Option<u32>) -> (Blank, u32) {
+    let pieces = Cell::new(0);
+    let found = block_on(blank(card, sectors, &mut [Sector::ZERO; 8], known, async || {
+        pieces.set(pieces.get() + 1);
+    }));
+    (found.unwrap(), pieces.get())
+}
+
+fn blank_card(sectors: u32) -> FakeCard {
+    let mut card = FakeCard::new(sectors);
     for at in 0..sectors {
-        assert!(!holding(Some(at)), "{at}");
+        let s = if at % 2 == 0 { Sector::ZERO } else { Sector([0xFF; SECTOR]) };
+        card.plant(at, &[s]).unwrap();
     }
+    card
+}
+
+#[test]
+fn an_area_is_blank_only_if_every_sector_reads_and_is() {
+    // Past the superblocks, whose sectors tell whether the card answers.
+    let sectors = 1024 + 8 * 2 + 3;
+    assert_eq!(looked_over(&mut blank_card(sectors), sectors, None), (Blank::Yes, 131));
+    for at in (0..20).chain(1015..sectors) {
+        let mut card = blank_card(sectors);
+        let mut s = Sector::ZERO;
+        s.0[SECTOR - 1] = 1;
+        card.plant(at, &[s]).unwrap();
+        assert_eq!(looked_over(&mut card, sectors, None), (Blank::Not(at), at / 8));
+        assert_eq!(looked_over(&mut card, sectors, Some(at)), (Blank::Not(at), 0), "at once");
+        let mut card = blank_card(sectors);
+        card.kill(at);
+        assert_eq!(looked_over(&mut card, sectors, None), (Blank::Unread(at), at / 8));
+        assert_eq!(looked_over(&mut card, sectors, Some(at)), (Blank::Unread(at), 0));
+    }
+    // What was in the way has gone, or was in no such area: all of it is read.
+    for known in [0, 9, sectors - 1] {
+        assert_eq!(looked_over(&mut blank_card(sectors), sectors, Some(known)), (Blank::Yes, 132));
+    }
+    assert_eq!(looked_over(&mut blank_card(sectors), sectors, Some(sectors)), (Blank::Yes, 131));
+}
+
+#[test]
+fn an_area_whose_card_goes_away_is_not_said_to_be_blank_or_not() {
+    let sectors = 1024 + 8;
+    let mut card = blank_card(sectors);
+    card.vanish(1000);
+    let looked = block_on(blank(&mut card, sectors, &mut [Sector::ZERO; 8], None, async || {}));
+    assert_eq!(looked, Err(Fault::Failed));
 }

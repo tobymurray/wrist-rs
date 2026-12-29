@@ -47,7 +47,7 @@ usb-log = ["dep:log", "embassy-usb/log"]
 ble-probe = []
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.
 ble-trace = []
-# Writes to the eMMC: `archive claim`, and finished workouts to the archive it makes.
+# Writes to the eMMC: the archive, made there if its place is blank, and finished workouts to it.
 emmc-write = ["wrist-disk/write"]
 
 [[bin]]

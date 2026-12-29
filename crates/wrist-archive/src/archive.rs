@@ -8,7 +8,9 @@ use crate::index::{self, Begun, Holding, Index, Mark, Says, Slot};
 use crate::sector::{
     AreaId, Capture, Chunk, Commit, Committed, Facts, Finish, Intent, Of, Raw, Run,
 };
-use crate::shape::{chunk_unit, is_marks, stream_units, units_of, Shape, UNIT_BYTES, UNIT_SECTORS};
+use crate::shape::{
+    chunk_unit, is_marks, stream_units, units_of, Shape, SUPERBLOCKS, UNIT_BYTES, UNIT_SECTORS,
+};
 use crate::turns::{Pin, Reader, Turn, Turns};
 
 /// Slots past the head looked at for a record the search missed.
@@ -74,26 +76,49 @@ pub async fn look<C: Card>(card: &mut C, place: u32, sectors: u32) -> Result<Fou
     Ok(index::survey(card, place, sectors).await?.found)
 }
 
-/// Whether all `sectors` of an area are zeros or ones, so that a claim there loses nothing.
+/// Whether an area holds nothing that a claim there would lose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blank {
+    /// Every sector reads, and is zeros or ones.
+    Yes,
+    /// This sector is not.
+    Not(u32),
+    /// This one does not read, on a card that does.
+    Unread(u32),
+}
+
+/// Reads all `sectors` of an area, up to the first that is not blank or does not read, but first
+/// those around `known`, one found so earlier. Awaits `pace` after each piece.
 ///
 /// # Errors
 ///
-/// The card's.
-pub async fn blank<C: Card>(card: &mut C, sectors: u32, unit: &mut Unit) -> Result<bool, C::Error> {
-    let mut at = 0;
-    while at < sectors {
-        let left = sectors.saturating_sub(at).min(UNIT_SECTORS);
-        let Some(part) = usize::try_from(left).ok().and_then(|n| unit.get_mut(..n)) else {
-            return Ok(false);
-        };
-        card.read(at, part).await?;
-        if !part.iter().all(Sector::is_blank) {
-            return Ok(false);
+/// The card's, if it no longer answers.
+pub async fn blank<C: Card>(
+    card: &mut C,
+    sectors: u32,
+    unit: &mut Unit,
+    known: Option<u32>,
+    pace: impl AsyncFn(),
+) -> Result<Blank, C::Error> {
+    let whole = |at: u32| at.saturating_sub(at.wrapping_rem(UNIT_SECTORS));
+    let known = known.filter(|&at| at < sectors).map(whole);
+    #[allow(clippy::cast_possible_truncation, reason = "8")]
+    for at in known.into_iter().chain((0..sectors).step_by(UNIT_SECTORS as usize)) {
+        let end = at.saturating_add(UNIT_SECTORS).min(sectors);
+        let part = unit.iter_mut().zip(at..end).count();
+        let part = unit.get_mut(..part).unwrap_or_default();
+        if card.read(at, part).await.is_err() || !part.iter().all(Sector::is_blank) {
+            for at in at..end {
+                match index::read_or_dead(card, at, &SUPERBLOCKS).await? {
+                    Some(s) if s.is_blank() => {}
+                    Some(_) => return Ok(Blank::Not(at)),
+                    None => return Ok(Blank::Unread(at)),
+                }
+            }
         }
-        at = at.saturating_add(UNIT_SECTORS);
-        embassy_futures::yield_now().await;
+        pace().await;
     }
-    Ok(true)
+    Ok(Blank::Yes)
 }
 
 /// Makes the area at `place` an empty archive, whatever it held, blanking its index through `unit`

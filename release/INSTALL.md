@@ -223,15 +223,17 @@ is kept: the watch warns half an hour before, and says why it ended until you pr
 with the screen lit. It also says when it can't save a recording, which it keeps trying to do, and
 when a restart or a flat battery cut one short; what was saved by then is kept.
 
-The archive, on the watch's eMMC, has room for many more. Claim its place once:
+The archive, on the watch's eMMC, has room for many more. The watch makes it within a minute or so of
+its first start, if its place is blank, and copies the log's workouts there, then each one you
+finish. To check:
 
 ```sh
 .venv/bin/python tools/wrist-cmd.py "archive claim" 60
 ```
 
-It ends `claimed`, in under a minute. The log's workouts go there, then each one you finish. If something else is in its place, `archive claim discard` puts the archive
-there, and what was there is lost: your workouts, if the watch says it is, or may be, an archive,
-but for those still in the log.
+It ends `claimed`, or `not claimed: it is an archive already`. If something else is in its place, the
+watch leaves that alone. `archive claim discard` then puts the archive there, and what was there is
+lost: your workouts, if the watch says it is, or may be, an archive, but for those still in the log.
 
 To copy workouts off, with the cable in:
 

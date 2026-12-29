@@ -88,13 +88,22 @@ impl Shared for Watch {
     }
 }
 
-/// Makes the run an empty archive, whatever it held: one mounted from it before is let go.
+/// Makes the run an empty archive, whatever it held: one mounted from it before is let go. With
+/// `blank`, only if it still looks blank, as another claim may have come since it was looked over;
+/// what it holds if not.
 #[cfg(feature = "emmc-write")]
-pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
+pub async fn claim(shape: Shape, area: AreaId, blank: bool) -> Result<Option<Found>, Error> {
     let mut held = ARCHIVE.lock().await;
+    if blank {
+        let found = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)?;
+        if found != Found::Blank {
+            return Ok(Some(found));
+        }
+    }
     *held = Maybe::Empty;
     workout::archive_is(Standing::Nothing);
-    wrist_archive::claim(&mut Area, RUN.first, shape, area, &mut [Sector::ZERO; 8]).await
+    wrist_archive::claim(&mut Area, RUN.first, shape, area, &mut [Sector::ZERO; 8]).await?;
+    Ok(None)
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
@@ -178,6 +187,10 @@ async fn status(uart: Uart) -> Result<(), Error> {
             }
             let mut out = uart.lines();
             let _ = write!(out, "[archive] none; its place holds: {}", words(&found));
+            #[cfg(feature = "emmc-write")]
+            if let Some(at) = crate::keep::in_the_way().await.filter(|_| found == Found::Blank) {
+                let _ = write!(out, " where one starts, but not at sector {at}");
+            }
             out.write_line("");
             return Ok(());
         }

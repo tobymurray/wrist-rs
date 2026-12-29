@@ -1,4 +1,5 @@
-//! Claims the archive's run, and moves each finished workout there from the log.
+//! Claims the archive's run, by itself if that is blank, and copies each finished workout there
+//! from the log.
 
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -11,10 +12,10 @@ use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
-use wrist_archive::{blank, keep, look, pass, Again, AreaId, Asks, Found, NextToKeep, NotKept, Shape, Then, Unit};
+use wrist_archive::{blank, keep, look, pass, Again, AreaId, Asks, Blank, Found, NextToKeep, NotKept, Shape, Then, Unit};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
-use wrist_settings::failures::{Store, Text};
+use wrist_settings::failures::{Store, Text, Write};
 use wrist_workout::fit::{software_version, Creator, FitOptions};
 use wrist_workout::{Kept, Summary};
 
@@ -87,16 +88,25 @@ impl Failed {
             return;
         }
         let at = rtc::now_civil().and_then(|c| u32::try_from(rtc::seconds_of(c)).ok()).unwrap_or(0);
-        let mut store = FAILED.lock().await;
-        let mut write = store.begin(self.count, at, self.last);
-        loop {
-            match write.step(&mut store, &mut { FAILURES }) {
-                Ok(false) => yield_now().await,
-                Ok(true) => return,
-                Err(e) => return crate::settings::failure(uart, "[archive] failures", e),
-            }
+        store(uart, |store| store.begin(self.count, at, self.last)).await;
+    }
+}
+
+async fn store(uart: Uart, begin: impl FnOnce(&mut Store) -> Write) {
+    let mut store = FAILED.lock().await;
+    let mut write = begin(&mut store);
+    loop {
+        match write.step(&mut store, &mut { FAILURES }) {
+            Ok(false) => yield_now().await,
+            Ok(true) => return,
+            Err(e) => return crate::settings::failure(uart, "[archive] failures", e),
         }
     }
+}
+
+/// The sector last found to keep the archive's place from being claimed.
+pub async fn in_the_way() -> Option<u32> {
+    FAILED.lock().await.value().in_the_way
 }
 
 /// A finished workout could not be kept, however often it was tried.
@@ -129,6 +139,8 @@ pub async fn run() -> ! {
     let uart = Uart::best_effort();
     let mut unit = [Sector::ZERO; 8];
     let (mut seen, mut pinned) = (0, false);
+    // Whether its place was looked over since boot, and left alone.
+    let mut refused = false;
     loop {
         if pinned {
             select(WOKEN.wait(), TURNS.unpinned(&mut seen)).await;
@@ -139,7 +151,7 @@ pub async fn run() -> ! {
         let mut tried = 1;
         let again = loop {
             let mut failed = Failed { count: 0, last: Text::EMPTY };
-            let again = all(&mut unit, &mut failed, uart).await;
+            let again = all(&mut unit, &mut failed, &mut refused, uart).await;
             failed.save(uart).await;
             pinned |= again.unpinned;
             if !again.later || tried == TRIES {
@@ -153,8 +165,19 @@ pub async fn run() -> ! {
 }
 
 /// One pass over the log; when to make it again.
-async fn all(unit: &mut Unit, failed: &mut Failed, uart: Uart) -> Again {
-    let mended = match archive::hold().await {
+async fn all(unit: &mut Unit, failed: &mut Failed, refused: &mut bool, uart: Uart) -> Again {
+    let mut held = archive::hold().await.map(drop);
+    if held == Err(Error::Unclaimed) && !*refused {
+        held = claim(false, unit, quiet, uart).await.and_then(|there| {
+            *refused = !there;
+            if there { Ok(()) } else { Err(Error::Unclaimed) }
+        });
+    }
+    let held = match held {
+        Ok(()) => archive::hold().await,
+        Err(e) => Err(e),
+    };
+    let mended = match held {
         Ok(mut archive) => archive.repair().await.map(drop),
         Err(Error::Unclaimed) => return Again::default(),
         Err(e) => {
@@ -229,31 +252,74 @@ async fn try_claim(word: &[u8], uart: Uart) -> Result<(), Error> {
         uart.write_line("[archive] not claimed: the drive is up (`drive off`)");
         return Ok(());
     }
-    match look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)? {
-        Found::Archive(_) => {
-            uart.write_line("[archive] not claimed: it is an archive already");
-            return Ok(());
-        }
-        found @ (Found::Version(_) | Found::Unread) if word != DISCARD => {
-            let mut out = uart.lines();
-            out.write_str("[archive] not claimed: its place holds ");
-            out.write_str(archive::words(&found));
-            out.write_line("; `archive claim discard` loses the workouts in it");
-            return Ok(());
-        }
-        _ => {}
+    if claim(word == DISCARD, &mut [Sector::ZERO; 8], yield_now, uart).await? {
+        wake();
     }
-    if word != DISCARD {
-        uart.write_line("[archive] checking that its place is blank, under a minute");
-        if !blank(&mut Area, RUN.sectors, &mut [Sector::ZERO; 8]).await.map_err(Error::Card)? {
-            uart.write_line("[archive] not claimed: something is there; `archive claim discard` puts the archive in its place");
-            return Ok(());
-        }
-    }
-    archive::claim(Shape::new(RUN.sectors, SLOTS).ok_or(Error::TooLarge)?, area_id()).await?;
-    uart.write_line("[archive] claimed");
-    wake();
     Ok(())
+}
+
+/// Waits while a workout is recorded, or a computer has the card.
+async fn quiet() {
+    yield_now().await;
+    while workout::recording().is_some() || drive::shown() != drive::Shown::Nothing {
+        // A stop wakes it.
+        select(WOKEN.wait(), Timer::after_secs(10)).await;
+    }
+}
+
+/// Makes the archive's run an empty archive if all of it reads and is blank, or, to `discard`,
+/// whatever it holds but an archive; whether there is one now. It looks over the run at `pace`, and
+/// another claim may come meanwhile.
+async fn claim(discard: bool, unit: &mut Unit, pace: impl AsyncFn(), uart: Uart) -> Result<bool, Error> {
+    let found = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)?;
+    if matches!(found, Found::Archive(_)) || !discard && found != Found::Blank {
+        return Ok(not_claimed(&found, uart));
+    }
+    if !discard {
+        let known = in_the_way().await;
+        uart.write_line("[archive] checking that its place is blank: up to a minute of reading, not counting pauses");
+        let looked = match blank(&mut Area, RUN.sectors, unit, known, pace).await.map_err(Error::Card)? {
+            Blank::Yes => None,
+            Blank::Not(at) => Some((at, "is not blank")),
+            Blank::Unread(at) => Some((at, "does not read")),
+        };
+        let found = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)?;
+        if found != Found::Blank {
+            return Ok(not_claimed(&found, uart));
+        }
+        let at = looked.map(|(at, _)| at);
+        // So that the next boot need only look there.
+        if at != known {
+            store(uart, |store| store.begin_in_the_way(at)).await;
+        }
+        if let Some((at, why)) = looked {
+            let mut out = uart.lines();
+            let _ = write!(out, "[archive] not claimed: sector {at} of its place {why}; `archive claim discard` puts the archive there");
+            out.write_line("");
+            return Ok(false);
+        }
+    }
+    let shape = Shape::new(RUN.sectors, SLOTS).ok_or(Error::TooLarge)?;
+    if let Some(found) = archive::claim(shape, area_id(), !discard).await? {
+        return Ok(not_claimed(&found, uart));
+    }
+    uart.write_line("[archive] claimed");
+    Ok(true)
+}
+
+/// Says that `found` keeps the archive's place from being claimed; whether it is an archive.
+fn not_claimed(found: &Found, uart: Uart) -> bool {
+    let mut out = uart.lines();
+    let _ = match found {
+        Found::Archive(_) => write!(out, "[archive] not claimed: it is an archive already"),
+        _ => write!(
+            out,
+            "[archive] not claimed: its place holds {}; `archive claim discard` loses what is there",
+            archive::words(found)
+        ),
+    };
+    out.write_line("");
+    matches!(found, Found::Archive(_))
 }
 
 const SLOTS: u32 = 4096;

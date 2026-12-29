@@ -1,4 +1,5 @@
-//! The archive's failures: how many, and the last. Their journal is like the settings'.
+//! The archive's failures: how many, the last, and what keeps its place from being claimed. Their
+//! journal is like the settings'.
 
 use core::fmt;
 
@@ -50,10 +51,12 @@ pub struct Failures {
     /// The last one's local time, seconds since 1970, or 0 with the clock not set.
     pub at: u32,
     pub last: Text,
+    /// The sector of its place last found not blank, or not to read.
+    pub in_the_way: Option<u32>,
 }
 
 impl Failures {
-    pub const NONE: Self = Self { count: 0, at: 0, last: Text::EMPTY };
+    pub const NONE: Self = Self { count: 0, at: 0, last: Text::EMPTY, in_the_way: None };
 }
 
 const FRAME: Frame = Frame { magic: *MAGIC, version: VERSION };
@@ -65,6 +68,7 @@ fn encode(f: &Failures, sequence: u64) -> Encoded {
     let b = record.as_flattened_mut();
     b[16..20].copy_from_slice(&f.count.to_le_bytes());
     b[20..24].copy_from_slice(&f.at.to_le_bytes());
+    b[24..28].copy_from_slice(&f.in_the_way.map_or(0, |at| at.saturating_add(1)).to_le_bytes());
     b[32..CHECKED].copy_from_slice(&f.last.0);
     FRAME.seal(&mut record, sequence);
     record
@@ -72,11 +76,16 @@ fn encode(f: &Failures, sequence: u64) -> Encoded {
 
 fn decode(payload: &[[u8; 16]]) -> Option<Failures> {
     let (head, last) = payload.split_first()?;
-    let [count, at, ..] = head.as_chunks::<4>().0 else { return None };
+    let [count, at, in_the_way, _] = head.as_chunks::<4>().0 else { return None };
     let last = Text(last.as_flattened().try_into().ok()?);
     // The console prints it as it is.
     let printable = last.0[..last.len()].iter().all(|b| matches!(b, b' '..=b'~'));
-    printable.then_some(Failures { count: u32::from_le_bytes(*count), at: u32::from_le_bytes(*at), last })
+    printable.then_some(Failures {
+        count: u32::from_le_bytes(*count),
+        at: u32::from_le_bytes(*at),
+        last,
+        in_the_way: u32::from_le_bytes(*in_the_way).checked_sub(1),
+    })
 }
 
 pub struct Store {
@@ -112,7 +121,15 @@ impl Store {
 
     /// `count` more, the last of them `last` at `at`.
     pub fn begin(&mut self, count: u32, at: u32, last: Text) -> Write {
-        let value = Failures { count: self.value.count.saturating_add(count), at, last };
+        self.write(Failures { count: self.value.count.saturating_add(count), at, last, ..self.value })
+    }
+
+    /// Sector `at` is in the way of a claim, or none is.
+    pub fn begin_in_the_way(&mut self, at: Option<u32>) -> Write {
+        self.write(Failures { in_the_way: at, ..self.value })
+    }
+
+    fn write(&mut self, value: Failures) -> Write {
         let writing = self.journal.begin(RECORD_QUADS);
         // What flash does not take is still told until a restart.
         self.value = value;

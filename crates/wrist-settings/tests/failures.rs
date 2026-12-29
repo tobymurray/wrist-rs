@@ -59,6 +59,22 @@ fn the_count_goes_on_and_the_last_is_kept_over_restarts_and_rollovers() {
 }
 
 #[test]
+fn what_is_in_the_way_and_the_failures_are_kept_apart() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = Store::recover(&mut f);
+    for at in [Some(0), Some(204_799), None] {
+        add(&mut s, &mut f, 1, "one").unwrap();
+        let count = s.value().count;
+        let mut w = s.begin_in_the_way(at);
+        while !w.step(&mut s, &mut f).unwrap() {}
+        add(&mut s, &mut f, 1, "two").unwrap();
+        s = Store::recover(&mut f);
+        assert_eq!((s.value().in_the_way, s.value().count), (at, count + 1));
+        assert_eq!((s.value().last.as_str(), s.value().at), ("two", 1_798_000_000));
+    }
+}
+
+#[test]
 fn a_cut_at_any_step_keeps_the_record_before() {
     let mut f = FakeFlash::new(2, 3);
     add(&mut Store::recover(&mut f), &mut f, 1, "one").unwrap();
