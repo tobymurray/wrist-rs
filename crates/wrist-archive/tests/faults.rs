@@ -384,7 +384,7 @@ fn a_sector_misread_at_a_mount_moves_neither_end() {
 /// lets go what it would have.
 #[test]
 fn a_search_of_a_long_index_is_not_misled_by_one_sector() {
-    let shape = Shape::new(INDEX + 4 * 64 + 8 * 120, 64).unwrap();
+    let shape = common::shape(64, 112);
     let all: Vec<Made> = (1..=102).map(|id| made(id, 40, 16)).collect();
     for n in [40, 101] {
         let mut card = FakeCard::new(shape.sectors());

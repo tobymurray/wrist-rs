@@ -12,8 +12,8 @@ use fat::Reader;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
 use wrist_archive::{
-    Archive, AreaId, Capture, Card as _, End, Error, Facts, File, Growing, New, Raw, Reader as Who,
-    Record, Sector, Shape, Unit, What, SECTOR,
+    Archive, AreaId, Capture, Card as _, End, Error, Facts, File, Growing, New, Part, Raw,
+    Reader as Who, Record, Sector, Shape, Unit, What, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -57,7 +57,7 @@ fn capture(id: u32) -> Capture {
 
 fn open<'a>(a: &mut Fake, units: &'a mut [Unit; 2], id: u32) -> Result<Growing<'a>, Error<Fault>> {
     block_on(async {
-        let turn = a.turns().stream().await;
+        let turn = a.turns().turn().await;
         a.open(turn, units, capture(id)).await
     })
 }
@@ -277,7 +277,7 @@ fn past_the_marks(then: impl FnOnce(&mut Fake)) -> Fake {
 
 /// Begins a workout and leaves it.
 fn unfinished(a: &mut Fake, id: u32) {
-    let turn = block_on(a.turns().workout());
+    let turn = block_on(a.turns().turn());
     drop(block_on(a.draft(turn, &mut [Sector::ZERO; 8], new(id, 0).0)).unwrap());
 }
 
@@ -908,8 +908,9 @@ fn a_sector_that_does_not_read_for_a_while_costs_nothing_once_it_does() {
     workout(&mut a, 10, 5 * UNIT).unwrap();
     let after = check(&mut a);
     let mut refused = 0;
-    for at in
-        (0..DATA).filter(|at| [0, 1024].contains(at) || *at >= 2048).chain(DATA..shape().sectors())
+    for at in (0..DATA)
+        .filter(|at| [0, 1024].contains(at) || *at >= 2048)
+        .chain(DATA..common::end(SLOTS, UNITS))
     {
         for (how, times) in [(Sick::Errors, 1000), (Sick::Errors, 2), (Sick::Lies, 1)] {
             let what = format!("{at} {how:?} {times}");
@@ -969,7 +970,7 @@ fn a_part_whose_only_mark_does_not_read_is_not_said_to_be_gone() {
     assert_eq!(ids(&check(&mut mount(card))), [1]);
 }
 
-/// An area of one unit has no room for a chunk and its mark, and one of two has.
+/// A ring of one unit has no room for a chunk and its mark, and one of two has.
 #[test]
 fn an_area_too_small_for_a_part_takes_none() {
     for units in [1, 2] {
@@ -1043,13 +1044,13 @@ fn a_part_at_the_end_of_the_area_goes_on_in_its_next() {
     assert_eq!(block_on(a.close(&mut g, 5)), Ok(2));
     assert_eq!(block_on(a.close(&mut g, 5)), Err(Error::Lost), "it was closed");
     assert_eq!(ids(&check(&mut a)), [1, 2]);
-    // The next starts the area over, and the first goes.
+    // The next starts the ring over, and the first goes.
     assert_eq!(stream(&mut a, 3, 100), Ok(3));
     assert_eq!(ids(&check(&mut a)), [2, 3]);
     assert_eq!(a.dropped(), 1);
 }
 
-/// Before the end of the area there is not room for enough: a part does not begin there.
+/// Before the end of the ring there is not room for enough: a part does not begin there.
 #[test]
 fn no_part_begins_with_only_a_few_chunks_to_take() {
     for (before, first) in [(20, 1), (21, 1), (22, 0)] {
@@ -1327,7 +1328,7 @@ fn what_another_archive_took_the_place_of_is_lost() {
     let mut unit = EMPTY[0];
     let (new, all) = new(2, 10);
     let mut d = block_on(async {
-        let turn = a.turns().workout().await;
+        let turn = a.turns().turn().await;
         a.draft(turn, &mut unit, new).await
     })
     .unwrap();
@@ -1346,13 +1347,18 @@ fn a_draft_is_not_written_to_another_area() {
     let mut a = mount(claimed());
     let mut unit = EMPTY[0];
     let (new, all) = new(1, 10);
-    let turn = block_on(a.turns().workout());
+    let turn = block_on(a.turns().turn());
     let mut d = block_on(a.draft(turn, &mut unit, new)).unwrap();
     let mut card = claimed();
     claim(&mut card, PLACE, shape(), AreaId([5; 16])).unwrap();
-    let mut other =
-        block_on(Archive::mount(card, PLACE, shape().sectors(), wrist_archive::fake::turns()))
-            .unwrap();
+    let mut other = block_on(Archive::mount(
+        card,
+        PLACE,
+        shape().sectors(),
+        Part::Mixed,
+        wrist_archive::fake::turns(),
+    ))
+    .unwrap();
     workout(&mut other, 7, 10).unwrap();
     assert_eq!(block_on(other.write(&mut d, &all)), Err(Error::Lost));
     assert_eq!(block_on(a.write(&mut d, &all)), Ok(()));
@@ -1458,7 +1464,7 @@ proptest! {
                 }
                 Step::Stream(len) if done.is_ok() => {
                     let r = new.unwrap();
-                    // One at the end of the area is as long as fits.
+                    // One at the end of the ring is as long as fits.
                     let whole = (r.len as usize).is_multiple_of(UNIT);
                     let part = whole && (8 * UNIT..len).contains(&(r.len as usize));
                     prop_assert!(!is_cut(r) && (r.len as usize == len || part), "{:?}", r);

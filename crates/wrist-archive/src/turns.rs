@@ -5,11 +5,11 @@
 
 use core::cell::RefCell;
 use core::future::poll_fn;
-use core::task::{Context, Poll};
+use core::task::Poll;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::waitqueue::{MultiWakerRegistration, WakerRegistration};
+use embassy_sync::waitqueue::MultiWakerRegistration;
 
 /// Who reads records that must stay meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,15 +23,11 @@ struct State {
     taken: bool,
     /// The record whoever has the turn writes.
     live: Option<u32>,
-    /// Workouts waiting for the turn.
-    waiting: u32,
     drive: Option<u32>,
     phone: Option<u32>,
     /// How often a pin was let go or raised.
     released: u32,
     wakers: MultiWakerRegistration<8>,
-    /// Whoever has the turn, to be told that a workout waits.
-    holder: WakerRegistration,
 }
 
 impl State {
@@ -43,7 +39,7 @@ impl State {
     }
 }
 
-/// One record is written at a time, and a workout goes before the next part of a recording.
+/// One record is written at a time in each part of the area, which has turns of its own.
 ///
 /// A turn is waited for before the archive is held, never while: who has the turn needs the archive
 /// to be done with it.
@@ -62,12 +58,10 @@ impl Turns {
         Self(Mutex::new(RefCell::new(State {
             taken: false,
             live: None,
-            waiting: 0,
             drive: None,
             phone: None,
             released: 0,
             wakers: MultiWakerRegistration::new(),
-            holder: WakerRegistration::new(),
         })))
     }
 
@@ -75,26 +69,27 @@ impl Turns {
         self.0.lock(|s| f(&mut s.borrow_mut()))
     }
 
-    /// The turn to write a workout: the next there is.
-    pub async fn workout(&'static self) -> Turn {
-        let _waits = Waits::new(self);
-        poll_fn(|cx| self.take(cx, |_| true)).await
-    }
-
-    /// The turn to write a part of a recording, once no workout waits.
-    pub async fn stream(&'static self) -> Turn {
-        poll_fn(|cx| self.take(cx, |s| s.waiting == 0)).await
-    }
-
-    fn take(&'static self, cx: &Context<'_>, may: impl FnOnce(&State) -> bool) -> Poll<Turn> {
-        self.with(|s| {
-            if s.taken || !may(s) {
+    /// The turn to write a record, once there is one.
+    pub async fn turn(&'static self) -> Turn {
+        poll_fn(|cx| {
+            self.with(|s| {
+                if let Some(turn) = self.take(s) {
+                    return Poll::Ready(turn);
+                }
                 s.wakers.register(cx.waker());
-                return Poll::Pending;
-            }
-            s.taken = true;
-            Poll::Ready(Turn(self))
+                Poll::Pending
+            })
         })
+        .await
+    }
+
+    /// The turn, unless a record is being written.
+    pub fn try_turn(&'static self) -> Option<Turn> {
+        self.with(|s| self.take(s))
+    }
+
+    fn take(&'static self, s: &mut State) -> Option<Turn> {
+        (!core::mem::replace(&mut s.taken, true)).then(|| Turn(self))
     }
 
     /// Resolves once a pin was let go or raised since `seen`, which it brings up to date: what was
@@ -135,51 +130,13 @@ impl Turns {
     }
 }
 
-/// A workout waiting, for as long as the future that waits is there.
-struct Waits(&'static Turns);
-
-impl Waits {
-    fn new(turns: &'static Turns) -> Self {
-        turns.with(|s| {
-            s.waiting = s.waiting.saturating_add(1);
-            s.holder.wake();
-        });
-        Self(turns)
-    }
-}
-
-impl Drop for Waits {
-    fn drop(&mut self) {
-        self.0.with(|s| {
-            s.waiting = s.waiting.saturating_sub(1);
-            s.wakers.wake();
-        });
-    }
-}
-
 /// The turn to write one record, given back when dropped.
 #[derive(Debug)]
 pub struct Turn(&'static Turns);
 
 impl Turn {
-    /// Whether a workout waits for it: a recording is to close its part.
-    #[must_use]
-    pub fn asked_for(&self) -> bool {
-        self.0.with(|s| s.waiting > 0)
-    }
-
-    /// Resolves once a workout waits for it.
-    pub(crate) async fn asked(&self) {
-        poll_fn(|cx| {
-            self.0.with(|s| {
-                if s.waiting > 0 {
-                    return Poll::Ready(());
-                }
-                s.holder.register(cx.waker());
-                Poll::Pending
-            })
-        })
-        .await;
+    pub(crate) fn is_of(&self, turns: &Turns) -> bool {
+        core::ptr::eq(self.0, turns)
     }
 
     pub(crate) fn writes(&self, seq: u32) {

@@ -16,17 +16,17 @@ use std::task::Poll;
 use embassy_futures::select::{select, Either};
 use embassy_futures::{block_on, yield_now};
 use fit_encoder::VecSink;
-use tasks::{drop_after, run, slow, Slow, Task, Watch};
+use tasks::{drop_after, run, slow, Shares, Slow, Task, Watch};
 use wrist_archive::fake::{Fault, Tear};
 use wrist_archive::{
-    check, keep, next, room, Archive, Capture, End, Error, File, Listed, Lock, NotKept, Reader,
-    Record, Sector, Shared, Then, Unit, Volume, What,
+    check, keep, next, room, Archive, Capture, End, Error, File, Listed, Lock, NotKept, Part,
+    Reader, Record, Sector, Shared, Then, Unit, Volume, What,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
-use wrist_workout::{Log, Nonce, Start, Summary};
+use wrist_workout::{Log, Start, Summary};
 
 const PLACE: u32 = 409_600;
 const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(70)));
@@ -76,9 +76,9 @@ impl Buffer {
     }
 }
 
-/// How a raw recorder uses the archive: parts one after another, each closed when a workout asks
-/// for the turn or its run is at the end of the area. Bytes leave its buffer once a part is known to
-/// keep them. A pin is waited for; after `tries` other errors it goes on in a new part.
+/// How a raw recorder uses the archive: parts one after another, each closed when its run is at the
+/// end of the ring. Bytes leave its buffer once a part is known to keep them. A pin is waited for;
+/// after `tries` other errors it goes on in a new part.
 async fn record<S: Shared>(
     archive: &S,
     buffer: &Buffer,
@@ -89,7 +89,7 @@ async fn record<S: Shared>(
     let (mut seen, mut failed) = (0, 0);
     // There is something to give before there is a part to give it to.
     while buffer.some(0, &mut [0]).await > 0 {
-        let turn = archive.turns().stream().await;
+        let turn = archive.turns().turn().await;
         let capture = Capture {
             recording: 1,
             part: parts.len() as u16,
@@ -116,14 +116,7 @@ async fn record<S: Shared>(
         let mut errors = 0;
         let kept = loop {
             let mut piece = [0; 512];
-            let n = if full || (part.asked_for() && took > 0) {
-                0
-            } else {
-                match select(buffer.some(took - gone, &mut piece), part.asked()).await {
-                    Either::First(n) => n,
-                    Either::Second(()) => 0,
-                }
-            };
+            let n = if full { 0 } else { buffer.some(took - gone, &mut piece).await };
             let done = if n > 0 {
                 let grown = archive.hold().await?.grow(&mut part, &piece[..n]).await;
                 grown.map(|n| (took, full) = (took + n, n == 0))
@@ -245,7 +238,7 @@ fn workouts(n: u32, seconds: u32) -> (Log<FakeFlash>, Vec<Summary>) {
 }
 
 /// Keeps each, as the keep task does: what a pin is in the way of once that may have changed.
-async fn keep_all(archive: &Watch, mut log: FakeFlash, all: &[Summary]) -> Vec<u32> {
+async fn keep_all(archive: &Shares, mut log: FakeFlash, all: &[Summary]) -> Vec<u32> {
     let (mut unit, mut seen, mut kept) = (EMPTY, 0, Vec::new());
     for s in all {
         loop {
@@ -297,18 +290,18 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
     let (log, all) = workouts(4, 1500);
     let log = log.into_inner();
     for (units, seed) in [(400, 0), (60, 0), (90, 1), (60, 2), (120, 3), (60, 4), (75, 5)] {
-        let shape = common::shape(16, units);
+        let shape = common::halves(16, units);
         let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
         let buffer = Buffer::default();
         let (kept, parts) = (RefCell::default(), RefCell::default());
         let (copied, driven) = (Cell::new(0), Cell::new(0));
         let mut tasks: Vec<Task<'_>> = Vec::new();
         tasks.push(Box::pin(async {
-            let now = Box::pin(keep_all(&archive, log.clone(), &all)).await;
+            let now = Box::pin(keep_all(&archive.workouts, log.clone(), &all)).await;
             kept.replace(now);
         }));
         tasks.push(Box::pin(async {
-            let now = Box::pin(record(&archive, &buffer, 3)).await.unwrap();
+            let now = Box::pin(record(&archive.captures, &buffer, 3)).await.unwrap();
             parts.replace(now);
         }));
         tasks.push(Box::pin(async {
@@ -322,21 +315,24 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
         }));
         tasks.push(Box::pin(async {
             loop {
-                copied.set(copied.get() + sync(&archive, 0, no_limit).await.unwrap().0.len());
+                for part in [&archive.workouts, &archive.captures] {
+                    copied.set(copied.get() + sync(part, 0, no_limit).await.unwrap().0.len());
+                }
                 yield_now().await;
             }
         }));
         tasks.push(Box::pin(async {
             loop {
-                let mut table = [File::EMPTY; 3];
-                let volume = Volume::open(&archive, &mut table).await.unwrap();
+                let mut table = [File::EMPTY; 6];
+                let (workouts, captures) = (&archive.workouts, &archive.captures);
+                let volume = Volume::open(workouts, captures, &mut table).await.unwrap();
                 let mut first = Vec::new();
+                // The fewest clusters there are: the folder's, then the units.
+                let data = volume.sectors() - 65_600 * 8;
                 for pass in 0..2 {
-                    for at in (volume.sectors() - 8 * units..volume.sectors()).step_by(64) {
+                    for at in (data..shape.sectors() + data).step_by(64) {
                         let mut out = [Sector::ZERO; 8];
-                        let mut held = archive.hold().await.unwrap();
-                        volume.read(&mut held, at, &mut out).await.unwrap();
-                        drop(held);
+                        volume.read(workouts, captures, at, &mut out).await.unwrap();
                         if pass == 0 {
                             first.push(out);
                         } else {
@@ -355,18 +351,28 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
         }));
         tasks.push(Box::pin(async {
             loop {
-                room(&archive).await.unwrap();
+                room(&archive.workouts).await.unwrap();
+                room(&archive.captures).await.unwrap();
                 yield_now().await;
             }
         }));
         run(tasks, 3, seed);
         assert_eq!(kept.borrow().len(), all.len());
         assert!(copied.get() > 0 && driven.get() > 0, "{units} {seed}");
-        let mut a = archive.again(PLACE, shape);
-        let held = contents(&mut a);
-        check_recording(&held, LEN);
+        let recorded = contents(&mut archive.again(PLACE, shape, Part::Captures));
+        check_recording(&recorded, LEN);
+        let held = contents(&mut archive.again(PLACE, shape, Part::Workouts));
+        // As with no recording beside them.
+        let quiet = Watch::mount(&slow(shape, PLACE), PLACE, shape);
+        assert_eq!(block_on(keep_all(&quiet.workouts, log.clone(), &all)), *kept.borrow());
+        let alone = contents(&mut quiet.again(PLACE, shape, Part::Workouts));
+        let unmarked = |all: &[(Record, Vec<u8>)]| -> Vec<_> {
+            all.iter().map(|(r, bytes)| (r.seq, r.what, bytes.clone())).collect()
+        };
+        assert_eq!(unmarked(&held), unmarked(&alone));
         if units == 400 {
-            assert_eq!(held.len(), kept.borrow().len() + parts.borrow().len());
+            assert_eq!(held.len(), kept.borrow().len());
+            assert_eq!(recorded.len(), parts.borrow().len());
             for (s, seq) in all.iter().zip(kept.borrow().iter()) {
                 let VecSink(fit) =
                     write_fit(&mut log.clone(), s.header.id(), &FIT, VecSink::default()).unwrap();
@@ -380,7 +386,7 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
 /// whether the write is tried again or a new part is begun at once.
 #[test]
 fn a_recording_is_whole_whichever_write_fails() {
-    let shape = common::shape(16, 60);
+    let shape = common::halves(16, 60);
     for (tries, tear) in [1, 3].into_iter().flat_map(|tries| Tear::ALL.map(|tear| (tries, tear))) {
         for calls in 0.. {
             let card = slow(shape, PLACE);
@@ -390,9 +396,9 @@ fn a_recording_is_whole_whichever_write_fails() {
             let buffer = Buffer::default();
             buffer.push(12 * 4096 + 100);
             buffer.ended.set(true);
-            block_on(record(&archive, &buffer, tries)).unwrap();
+            block_on(record(&archive.captures, &buffer, tries)).unwrap();
             let what = format!("{calls} {tear:?}, {tries} tries");
-            let mut a = archive.again(PLACE, shape);
+            let mut a = archive.again(PLACE, shape, Part::Captures);
             let (all, unread) = common::list(&mut a);
             assert!(unread.is_empty() || (tear, tries) == (Tear::Dead, 1), "{what}");
             let mut there = Vec::new();
@@ -409,97 +415,46 @@ fn a_recording_is_whole_whichever_write_fails() {
     }
 }
 
-/// A recorder that has no more to give, and is not at its end, does not keep a workout waiting.
+/// A recording that has the turn to its part, and is not at its end, keeps no workout waiting.
 #[test]
-fn a_quiet_recorder_closes_its_part_for_a_workout() {
+fn a_workout_is_kept_while_a_part_is_open() {
     let (mut log, all) = workouts(1, 60);
-    let shape = common::shape(16, 60);
+    let shape = common::halves(16, 60);
     for len in [1, 1000, 4096, 10_000] {
         let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
         let buffer = Buffer::default();
         buffer.push(len);
-        run(
-            vec![
-                Box::pin(async {
-                    for _ in 0..500 {
-                        yield_now().await;
-                    }
-                    let mut unit = EMPTY;
-                    let kept = keep(&archive, log.flash(), &all[0], &FIT, &mut unit, yield_now);
-                    assert_eq!(kept.await.map(|k| k.seq), Ok(2), "{len}");
-                }),
-                Box::pin(async { record(&archive, &buffer, 3).await.map(drop).unwrap() }),
-            ],
-            1,
-            0,
-        );
+        let mut recorder = Box::pin(record(&archive.captures, &buffer, 3));
+        assert!(drop_after(500, recorder.as_mut()).is_none());
+        let mut unit = EMPTY;
+        let kept = keep(&archive.workouts, log.flash(), &all[0], &FIT, &mut unit, yield_now);
+        assert_eq!(block_on(kept).map(|k| k.seq), Ok(1), "{len}");
+        buffer.ended.set(true);
+        assert_eq!(block_on(recorder), Ok(vec![1]), "{len}");
+        let captures = contents(&mut archive.again(PLACE, shape, Part::Captures));
+        check_recording(&captures, len);
     }
 }
 
-/// A finished workout waits for the part being written and no other.
-#[test]
-fn a_workout_goes_before_the_next_part_however_often_the_recorder_asks() {
-    let (mut log, all) = workouts(1, 600);
-    for seed in 0..20 {
-        let shape = common::shape(4096, 4000);
-        let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
-        let buffer = Buffer::default();
-        let asked = Cell::new(0);
-        let kept = Cell::new(0);
-        run(
-            vec![
-                Box::pin(async {
-                    // Until it waits it is not in the way.
-                    yield_now().await;
-                    let turn = archive.turns().workout().await;
-                    asked.set(last(&archive).await);
-                    drop(turn);
-                    let seq =
-                        keep(&archive, log.flash(), &all[0], &FIT, &mut { EMPTY }, yield_now).await;
-                    kept.set(seq.unwrap().seq);
-                }),
-                Box::pin(async { record(&archive, &buffer, 3).await.map(drop).unwrap() }),
-                Box::pin(async {
-                    loop {
-                        buffer.push(1000);
-                        yield_now().await;
-                    }
-                }),
-            ],
-            1,
-            seed,
-        );
-        assert!(asked.get() <= 1, "{} parts before it", asked.get());
-    }
-}
-
-/// The newest number there is.
-async fn last(archive: &Watch) -> u32 {
-    archive.hold().await.unwrap().numbers().map_or(0, |all| *all.end())
-}
-
-/// A ring full of small records, walked by the drive, the console, a phone and a workout that looks
-/// for itself: the recorder waits for no more than one piece of any one's work.
+/// A ring full of small records, walked by the drive, the console and a phone, beside a workout being
+/// kept: the recorder waits for no more than one piece of any one's work.
 #[test]
 fn a_recorder_is_held_up_by_no_walk() {
-    let shape = common::shape(1024, 2400);
-    let mut a =
-        common::mount(slow(shape, PLACE).card.borrow().clone(), PLACE, shape.sectors()).unwrap();
-    let bytes = [7; 116];
-    for id in 1..=900 {
-        let header = wrist_workout::Header {
-            nonce: Nonce::new(id).unwrap(),
-            start_utc: 1_798_057_805,
-            zone_quarters: None,
-            sport: 10,
-            sub_sport: 0,
-            channels: Channels::from_bits(0),
-        };
-        let raw = wrist_archive::Raw { len: 16, crc: crc32(&bytes[100..]) };
-        let facts = wrist_archive::Facts::default();
-        let new = wrist_archive::New { header, facts, fit_len: 100, raw };
-        common::append(&mut a, new, &bytes).unwrap();
-        common::export(&mut a, id).unwrap();
+    let shape = common::halves(1024, 2400);
+    let card = slow(shape, PLACE).card.borrow().clone();
+    let turns = wrist_archive::fake::turns();
+    let mut a = common::mount_part(card, PLACE, shape.sectors(), Part::Captures, turns).unwrap();
+    for part in 1..=900 {
+        block_on(async {
+            let mut units = [EMPTY; 2];
+            let turn = a.turns().turn().await;
+            let capture =
+                Capture { recording: 0, part, kind: KIND, start_utc: 0, zone_quarters: None };
+            let mut g = a.open(turn, &mut units, capture).await.unwrap();
+            a.grow(&mut g, &[7; 100]).await.unwrap();
+            a.close(&mut g, 1).await.unwrap();
+        });
+        common::export(&mut a, u32::from(part)).unwrap();
     }
     let full = Slow::of(a.into_inner());
     let (mut log, all) = workouts(1, 300);
@@ -511,7 +466,7 @@ fn a_recorder_is_held_up_by_no_walk() {
         let walks: Vec<Task<'_>> = vec![
             Box::pin(async {
                 let mut units = [EMPTY; 2];
-                let turn = archive.turns().stream().await;
+                let turn = archive.captures.turns().turn().await;
                 let capture = Capture {
                     recording: 1,
                     part: 0,
@@ -519,12 +474,12 @@ fn a_recorder_is_held_up_by_no_walk() {
                     start_utc: 0,
                     zone_quarters: None,
                 };
-                let mut held = archive.hold().await.unwrap();
+                let mut held = archive.captures.hold().await.unwrap();
                 let mut part = held.open(turn, &mut units, capture).await.unwrap();
                 drop(held);
                 for _ in 0..1500 {
                     let asked = calls.get();
-                    let mut held = archive.hold().await.unwrap();
+                    let mut held = archive.captures.hold().await.unwrap();
                     most.set(most.get().max(calls.get() - asked));
                     held.grow(&mut part, &[1; 512]).await.unwrap();
                     drop(held);
@@ -533,28 +488,37 @@ fn a_recorder_is_held_up_by_no_walk() {
             }),
             Box::pin(async {
                 loop {
-                    let _ =
-                        keep(&archive, log.flash(), &all[0], &FIT, &mut { EMPTY }, yield_now).await;
+                    let _ = keep(
+                        &archive.workouts,
+                        log.flash(),
+                        &all[0],
+                        &FIT,
+                        &mut { EMPTY },
+                        yield_now,
+                    )
+                    .await;
                 }
             }),
             Box::pin(async {
                 loop {
                     let mut table = vec![File::EMPTY; 800];
-                    let volume = Volume::open(&archive, &mut table).await.unwrap();
+                    let volume = Volume::open(&archive.workouts, &archive.captures, &mut table)
+                        .await
+                        .unwrap();
                     assert!(volume.files() > 0);
                 }
             }),
             Box::pin(async {
                 loop {
-                    room(&archive).await.unwrap();
+                    room(&archive.captures).await.unwrap();
                 }
             }),
             Box::pin(async {
                 let mut last = 0;
-                while let Some(listed) = next(&archive, last).await.unwrap() {
+                while let Some(listed) = next(&archive.captures, last).await.unwrap() {
                     let Listed::Record(r) = listed else { panic!("{listed:?}") };
                     last = r.seq;
-                    if let Some(c) = check(&archive, &r, &mut { EMPTY }).await.unwrap() {
+                    if let Some(c) = check(&archive.captures, &r, &mut { EMPTY }).await.unwrap() {
                         assert!(c.is_whole(), "{r:?}");
                     }
                 }
@@ -562,7 +526,7 @@ fn a_recorder_is_held_up_by_no_walk() {
             }),
             Box::pin(async {
                 loop {
-                    sync(&archive, 0, no_limit).await.unwrap();
+                    sync(&archive.captures, 0, no_limit).await.unwrap();
                 }
             }),
         ];
@@ -587,35 +551,39 @@ fn after(polls: u32) -> impl Future<Output = ()> {
 
 #[test]
 fn a_phone_that_stops_reading_pins_nothing_past_its_limit() {
-    let shape = common::shape(16, 60);
+    let shape = common::halves(16, 60);
     let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
     let buffer = Buffer::default();
     buffer.push(30 * 4096);
     buffer.ended.set(true);
-    block_on(record(&archive, &buffer, 3)).unwrap();
+    block_on(record(&archive.captures, &buffer, 3)).unwrap();
     for limit in 1..200 {
-        let (copies, unread) = block_on(sync(&archive, 0, || after(limit))).unwrap();
+        let (copies, unread) = block_on(sync(&archive.captures, 0, || after(limit))).unwrap();
         assert_eq!((copies.len(), unread.len()), (0, 0));
-        let pin = block_on(archive.hold()).unwrap().pin(Reader::Phone, 1);
+        let pin = block_on(archive.captures.hold()).unwrap().pin(Reader::Phone, 1);
         assert!(pin.is_ok(), "limit {limit}");
     }
-    assert_eq!(block_on(sync(&archive, 0, no_limit)).unwrap().0.len(), 1);
-    assert_eq!(block_on(sync(&archive, 0, no_limit)).unwrap().0.len(), 0, "it is exported");
+    assert_eq!(block_on(sync(&archive.captures, 0, no_limit)).unwrap().0.len(), 1);
+    assert_eq!(
+        block_on(sync(&archive.captures, 0, no_limit)).unwrap().0.len(),
+        0,
+        "it is exported"
+    );
 }
 
 /// A record that went, one never made and one that does not read now are told apart.
 #[test]
 fn a_phone_is_told_gone_from_unread() {
-    let shape = common::shape(16, 60);
+    let shape = common::halves(16, 60);
     let card = slow(shape, PLACE);
     let archive = Watch::mount(&card, PLACE, shape);
     let buffer = Buffer::default();
     buffer.push(30 * 4096);
     buffer.ended.set(true);
-    block_on(record(&archive, &buffer, 3)).unwrap();
-    card.card.borrow_mut().kill(common::data(16) + 8 * 4 + 1);
-    let Some(Listed::Record(r)) = block_on(next(&archive, 0)).unwrap() else { panic!() };
-    let mut a = archive.again(PLACE, shape);
+    block_on(record(&archive.captures, &buffer, 3)).unwrap();
+    card.card.borrow_mut().kill(shape.sectors() - 8 * 60 + 8 * 4 + 1);
+    let Some(Listed::Record(r)) = block_on(next(&archive.captures, 0)).unwrap() else { panic!() };
+    let mut a = archive.again(PLACE, shape, Part::Captures);
     let mut out = [0; 448];
     assert_eq!(block_on(a.read_at(&r, 0, &mut out)), Ok(448));
     assert_eq!(block_on(a.read_at(&r, 3 * 4096 + 100, &mut out)), Err(Error::Unread));
@@ -625,8 +593,8 @@ fn a_phone_is_told_gone_from_unread() {
     let again = Buffer::default();
     again.push(50 * 4096);
     again.ended.set(true);
-    block_on(record(&archive, &again, 3)).unwrap();
-    let mut a = block_on(archive.hold()).unwrap();
+    block_on(record(&archive.captures, &again, 3)).unwrap();
+    let mut a = block_on(archive.captures.hold()).unwrap();
     assert_eq!(block_on(a.read_at(&r, 0, &mut out)), Err(Error::NoSuchRecord));
     assert_eq!(block_on(a.record(r.seq)), Ok(None));
 }
@@ -635,13 +603,14 @@ fn a_phone_is_told_gone_from_unread() {
 /// what was there is there.
 #[test]
 fn whoever_is_dropped_at_any_wait_leaves_the_rest_to_go_on() {
-    let shape = common::shape(16, 60);
+    let shape = common::halves(16, 60);
     let (mut log, all) = workouts(2, 400);
     let first = slow(shape, PLACE);
     let before = {
         let archive = Watch::mount(&first, PLACE, shape);
-        block_on(keep(&archive, log.flash(), &all[0], &FIT, &mut { EMPTY }, yield_now)).unwrap();
-        contents(&mut archive.again(PLACE, shape))
+        block_on(keep(&archive.workouts, log.flash(), &all[0], &FIT, &mut { EMPTY }, yield_now))
+            .unwrap();
+        contents(&mut archive.again(PLACE, shape, Part::Workouts))
     };
     for who in 0..4 {
         let mut ended = false;
@@ -652,61 +621,74 @@ fn whoever_is_dropped_at_any_wait_leaves_the_rest_to_go_on() {
             ended = match who {
                 0 => {
                     let mut unit = EMPTY;
-                    let kept = keep(&archive, log.flash(), &all[1], &FIT, &mut unit, yield_now);
+                    let kept =
+                        keep(&archive.workouts, log.flash(), &all[1], &FIT, &mut unit, yield_now);
                     drop_after(polls, kept).map(|kept| kept.unwrap()).is_some()
                 }
                 1 => {
                     let buffer = Buffer::default();
                     buffer.push(12 * 4096 + 9);
                     buffer.ended.set(true);
-                    drop_after(polls, record(&archive, &buffer, 3)).map(|r| r.unwrap()).is_some()
+                    drop_after(polls, record(&archive.captures, &buffer, 3))
+                        .map(|r| r.unwrap())
+                        .is_some()
                 }
-                2 => drop_after(polls, sync(&archive, 0, no_limit)).map(|r| r.unwrap()).is_some(),
+                2 => drop_after(polls, sync(&archive.workouts, 0, no_limit))
+                    .map(|r| r.unwrap())
+                    .is_some(),
                 _ => {
                     let mut table = [File::EMPTY; 4];
                     drop_after(polls, async {
-                        let volume = Volume::open(&archive, &mut table).await.unwrap();
-                        let mut held = archive.hold().await.unwrap();
-                        volume.read(&mut held, 0, &mut { EMPTY }).await.unwrap();
+                        let (workouts, captures) = (&archive.workouts, &archive.captures);
+                        let volume = Volume::open(workouts, captures, &mut table).await.unwrap();
+                        volume.read(workouts, captures, 0, &mut { EMPTY }).await.unwrap();
                     })
                     .is_some()
                 }
             };
             let what = format!("{who} after {polls} polls");
             // The rest go on at once, with the same archive.
-            let mut held = drop_after(9, archive.hold()).expect("nobody has it").unwrap();
-            for reader in [Reader::Drive, Reader::Phone] {
-                assert!(held.pin(reader, 1).is_ok(), "{what}");
+            for part in [&archive.workouts, &archive.captures] {
+                let mut held = drop_after(9, part.hold()).expect("nobody has it").unwrap();
+                for reader in [Reader::Drive, Reader::Phone] {
+                    let there = held.numbers().is_some();
+                    assert_eq!(held.pin(reader, 1).is_ok(), there, "{what}");
+                }
             }
-            drop(held);
             let buffer = Buffer::default();
             buffer.push(9 * 4096 + 9);
             buffer.ended.set(true);
-            let parts = block_on(record(&archive, &buffer, 3)).unwrap();
-            let kept =
-                block_on(keep(&archive, log.flash(), &all[1], &FIT, &mut { EMPTY }, yield_now));
+            let parts = block_on(record(&archive.captures, &buffer, 3)).unwrap();
+            let kept = block_on(keep(
+                &archive.workouts,
+                log.flash(),
+                &all[1],
+                &FIT,
+                &mut { EMPTY },
+                yield_now,
+            ));
             let kept = kept.unwrap();
             for mounted in [false, true] {
-                let now = if mounted {
-                    contents(&mut archive.again(PLACE, shape))
-                } else {
-                    contents(&mut block_on(archive.hold()).unwrap())
+                let now = |part, shares: &Shares| {
+                    if mounted {
+                        contents(&mut archive.again(PLACE, shape, part))
+                    } else {
+                        contents(&mut block_on(shares.hold()).unwrap())
+                    }
                 };
-                assert!(now.iter().any(|(r, b)| r.seq == 1 && *b == before[0].1), "{what}");
-                let of = |id: u32| {
-                    now.iter()
-                        .filter(|(r, _)| {
-                            matches!(r.what, What::Workout { header, .. } if header.nonce.get() == id)
-                        })
-                        .count()
-                };
-                assert_eq!(
-                    (of(all[0].header.nonce.get()), of(all[1].header.nonce.get())),
-                    (1, 1),
-                    "{what}"
-                );
-                assert!(now.iter().any(|(r, _)| r.seq == kept.seq), "{what}");
-                let part = now.iter().find(|(r, _)| r.seq == parts[0]).unwrap();
+                let workouts = now(Part::Workouts, &archive.workouts);
+                assert_eq!(workouts[0].1, before[0].1, "{what}");
+                let ids: Vec<_> = workouts
+                    .iter()
+                    .map(|(r, _)| match r.what {
+                        What::Workout { header, .. } => header.nonce,
+                        What::Capture { .. } => panic!("{r:?}"),
+                    })
+                    .collect();
+                assert_eq!(ids, [all[0].header.nonce, all[1].header.nonce], "{what}");
+                assert_eq!(workouts[1].0.seq, kept.seq, "{what}");
+                let captures = now(Part::Captures, &archive.captures);
+                let part = captures.iter().find(|(r, _)| r.seq == parts[0]).unwrap();
                 assert!(part.1 == recorded(0, 9 * 4096 + 9), "{what}");
             }
             polls += 1 + polls / 60;
@@ -818,13 +800,12 @@ fn a_wake_that_is_dropped_goes_to_the_next() {
 fn who_waits_for_a_turn_sleeps() {
     let turns = common::turns();
     let polls = Cell::new(0);
-    let turn = Cell::new(Some(block_on(turns.workout())));
+    let turn = Cell::new(Some(block_on(turns.turn())));
     let waits = |which: usize| -> Task<'_> {
         let polls = &polls;
         Box::pin(async move {
             match which {
-                0 => drop(counted(polls, turns.workout()).await),
-                1 => drop(counted(polls, turns.stream()).await),
+                0 => drop(counted(polls, turns.turn()).await),
                 _ => counted(polls, turns.unpinned(&mut 0)).await,
             }
         })
@@ -836,90 +817,42 @@ fn who_waits_for_a_turn_sleeps() {
         assert_eq!(polls.get(), 6);
         drop(turn.take());
     })];
-    tasks.extend([1, 0, 1, 2, 2, 2].map(waits));
+    tasks.extend([0, 0, 0, 1, 1, 1].map(waits));
     run(tasks, 4, 0);
-    // Each is woken at most by each turn given back or waited for.
+    // Each is woken at most by each turn given back.
     assert!(polls.get() <= 6 * 6, "{}", polls.get());
 }
 
-/// A turn waited for and not taken is no one's; one given back wakes who waits, a workout first.
+/// A turn waited for and not taken is no one's; one given back goes on to whoever still waits.
 #[test]
-fn turns_go_to_workouts_first_and_none_is_lost() {
+fn a_turn_given_back_is_not_lost() {
     let turns = common::turns();
-    let first = block_on(turns.stream());
-    assert!(!first.asked_for());
-    {
-        let mut waits = pin!(turns.workout());
-        assert!(drop_after(1, waits.as_mut()).is_none());
-        assert!(first.asked_for());
-    }
-    assert!(!first.asked_for());
-    drop(first);
-    let order = RefCell::new(Vec::new());
     for seed in 0..50 {
-        order.borrow_mut().clear();
-        let first = RefCell::new(Some(block_on(turns.stream())));
+        let first = RefCell::new(Some(block_on(turns.turn())));
+        let had = Cell::new(0);
+        let takes = || -> Task<'_> {
+            Box::pin(async {
+                let _turn = turns.turn().await;
+                assert!(first.borrow().is_none());
+                had.set(had.get() + 1);
+                yield_now().await;
+            })
+        };
         run(
             vec![
-                Box::pin(async {
-                    drop(turns.stream().await);
-                    order.borrow_mut().push("stream");
-                }),
-                Box::pin(async {
-                    let _turn = turns.workout().await;
-                    order.borrow_mut().push("workout");
-                    yield_now().await;
-                }),
-                Box::pin(async {
-                    // One that stops waiting leaves the turn to the others.
-                    assert!(matches!(
-                        select(turns.workout(), after(3)).await,
-                        Either::Second(()) | Either::First(_)
-                    ));
-                }),
+                takes(),
+                Box::pin(async { drop(select(turns.turn(), after(3)).await) }),
+                takes(),
                 Box::pin(async {
                     yield_now().await;
-                    assert!(first.borrow().as_ref().unwrap().asked_for());
                     first.take();
                 }),
             ],
             4,
             seed,
         );
-        assert_eq!(*order.borrow(), ["workout", "stream"], "{seed}");
+        assert_eq!(had.get(), 2, "{seed}");
     }
-}
-
-/// Whoever has the turn and waits for something else is told once of a workout that waits.
-#[test]
-fn who_has_the_turn_is_told_of_a_workout() {
-    let shape = common::shape(16, 60);
-    let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
-    let polls = Cell::new(0);
-    let turn = block_on(archive.turns().stream());
-    let capture = Capture { recording: 1, part: 0, kind: KIND, start_utc: 0, zone_quarters: None };
-    let mut units = [EMPTY; 2];
-    let part =
-        block_on(async { archive.hold().await.unwrap().open(turn, &mut units, capture).await });
-    let part = Cell::new(Some(part.unwrap()));
-    run(
-        vec![
-            Box::pin(async {
-                let part = part.take().unwrap();
-                counted(&polls, part.asked()).await;
-                assert_eq!(polls.get(), 2);
-                assert!(drop_after(1, part.asked()).is_some());
-            }),
-            Box::pin(async {
-                for _ in 0..100 {
-                    yield_now().await;
-                }
-                drop(archive.turns().workout().await);
-            }),
-        ],
-        2,
-        0,
-    );
 }
 
 /// A turn is asked for with the archive not held: to hold it while waiting would stop who has the
@@ -927,20 +860,14 @@ fn who_has_the_turn_is_told_of_a_workout() {
 /// an argument, so it cannot be waited for inside one.
 #[test]
 fn who_waits_for_a_turn_does_not_hold_the_archive() {
-    let shape = common::shape(16, 60);
+    let shape = common::halves(16, 60);
     let (mut log, all) = workouts(1, 60);
     let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
-    let turn = block_on(archive.turns().stream());
+    let turn = block_on(archive.workouts.turns().turn());
     let mut unit = EMPTY;
-    let mut kept = pin!(keep(&archive, log.flash(), &all[0], &FIT, &mut unit, yield_now));
-    for polls in 0..5000 {
-        assert!(drop_after(1, kept.as_mut()).is_none());
-        if turn.asked_for() {
-            let free = drop_after(1, archive.hold()).is_some();
-            assert!(free, "held while it waits, after {polls}");
-        }
-    }
-    assert!(turn.asked_for());
+    let mut kept = pin!(keep(&archive.workouts, log.flash(), &all[0], &FIT, &mut unit, yield_now));
+    assert!(drop_after(5000, kept.as_mut()).is_none());
+    assert!(drop_after(1, archive.workouts.hold()).is_some(), "held while it waits");
     drop(turn);
     assert_eq!(block_on(kept).map(|k| k.seq), Ok(1));
 }

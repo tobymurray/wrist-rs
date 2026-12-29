@@ -22,8 +22,11 @@ fn main() {
         let mut body = vec![appends];
         body.extend((0..appends).map(|i| i.wrapping_mul(37)));
         // One in three of what follows is a recording, of several chunks.
-        body.extend([255, 200, 0x34, 255, 90, 0x7D].repeat(usize::from(appends) / 3));
+        body.extend([0xEF, 200, 0x34, 0xEF, 90, 0x7D].repeat(usize::from(appends) / 3));
         body[0] += appends / 3 * 2;
+        // Some in the captures' part.
+        body.extend([31, 200].repeat(usize::from(appends) / 5));
+        body[0] += appends / 5;
         body.push(0);
         for target in ["entries", "volume"] {
             fs::write(format!("corpus/{target}/seed-{n}"), [&head[..], &body].concat()).unwrap();
@@ -38,7 +41,8 @@ fn main() {
         let (card, _) = built(&mut In(&head), &mut In(&body));
         let g = Geometry { slots: 7, units: 20 };
         let mut area = head.to_vec();
-        for at in SUPERBLOCKS.into_iter().chain(INDEX..INDEX + 5 * g.slots) {
+        let index = (INDEX..INDEX + 5 * g.slots).chain(g.captures());
+        for at in SUPERBLOCKS.into_iter().chain(index) {
             area.push(0);
             area.extend(card.get(at));
         }

@@ -849,6 +849,13 @@ class GateScript(unittest.TestCase):
             g.step25()
             self.assertEqual(failed, ['the drive WRIST-RS mounted'])
 
+    def test_step_26_counts_a_capture_beside_a_workout_of_its_number(self):
+        with tempfile.TemporaryDirectory() as d:
+            both = self.LISTED + '[archive] capture 8: recording 1 part 0, of kind 7, 2026-12-28 23:00:00, cut, 5000 bytes\r\n'
+            g, failed = self.archive_gate(d, [both], '[archive] checked: 3 whole, 0 not')
+            g.step26()
+            self.assertEqual(failed, [])
+
     def test_step_26_wants_every_record_whole(self):
         with tempfile.TemporaryDirectory() as d:
             g, failed = self.archive_gate(d, [self.LISTED])

@@ -158,7 +158,8 @@ reads and is blank. If not, the console says what is in the way, each boot looks
 and `archive claim discard` makes the archive all the same. Each finished workout then
 goes there from the log, saved or not, unless given up, and goes again if the archive has let go
 of it or is another since. If a record that no longer reads stops that, `archive give up` loses
-the record and goes on.
+the record and goes on. Sensor captures have a part of the archive to themselves, so none costs a
+workout its place.
 
 A workout that still fails to go there after a few tries shows `archive failed` on the workout
 page until it does or is marked saved or given up. `archive` then says how many tries have

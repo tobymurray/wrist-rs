@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 
 use embassy_futures::block_on;
 use wrist_archive::fake::FakeCard;
-use wrist_archive::{Archive, Sector, Volume, SECTOR};
+use wrist_archive::{Archive, Sector, SECTOR};
+
+use crate::common::Drive;
 
 pub struct Reader<'a> {
-    pub volume: Volume<'a>,
+    pub volume: Drive<'a, FakeCard>,
     pub archive: Archive<FakeCard>,
 }
 

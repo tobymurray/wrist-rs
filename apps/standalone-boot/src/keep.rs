@@ -12,14 +12,14 @@ use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
-use wrist_archive::{blank, keep, look, pass, Again, AreaId, Asks, Blank, Found, NextToKeep, NotKept, Shape, Then, Unit};
+use wrist_archive::{blank, keep, look, pass, Again, AreaId, Asks, Blank, Found, NextToKeep, NotKept, Shared as _, Then, Unit};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_settings::failures::{Store, Text, Write};
 use wrist_workout::fit::{software_version, Creator, FitOptions};
 use wrist_workout::{Kept, Summary};
 
-use crate::archive::{self, Area, Error, Watch, TURNS};
+use crate::archive::{self, Area, Error, WORKOUTS};
 use crate::bank2::{FAILURES, WORKOUT_LOG};
 use crate::uart::Uart;
 use crate::{disk, drive, rtc, workout};
@@ -143,7 +143,7 @@ pub async fn run() -> ! {
     let mut refused = false;
     loop {
         if pinned {
-            select(WOKEN.wait(), TURNS.unpinned(&mut seen)).await;
+            select(WOKEN.wait(), WORKOUTS.turns().unpinned(&mut seen)).await;
         } else {
             WOKEN.wait().await;
         }
@@ -166,7 +166,7 @@ pub async fn run() -> ! {
 
 /// One pass over the log; when to make it again.
 async fn all(unit: &mut Unit, failed: &mut Failed, refused: &mut bool, uart: Uart) -> Again {
-    let mut held = archive::hold().await.map(drop);
+    let mut held = WORKOUTS.hold().await.map(drop);
     if held == Err(Error::Unclaimed) && !*refused {
         held = claim(false, unit, quiet, uart).await.and_then(|there| {
             *refused = !there;
@@ -174,7 +174,7 @@ async fn all(unit: &mut Unit, failed: &mut Failed, refused: &mut bool, uart: Uar
         });
     }
     let held = match held {
-        Ok(()) => archive::hold().await,
+        Ok(()) => WORKOUTS.hold().await,
         Err(e) => Err(e),
     };
     let mended = match held {
@@ -230,7 +230,7 @@ fn may_pass(e: Error) -> bool {
 
 async fn put(s: &Summary, unit: &mut Unit) -> Result<Kept, NotKept<disk::Error>> {
     let options = FitOptions::new(Creator::una_watch(software_version(env!("CARGO_PKG_VERSION"))));
-    keep(&Watch, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
+    keep(&WORKOUTS, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
 }
 
 /// Lets a claim take the place of what is not blank.
@@ -299,8 +299,7 @@ async fn claim(discard: bool, unit: &mut Unit, pace: impl AsyncFn(), uart: Uart)
             return Ok(false);
         }
     }
-    let shape = Shape::new(RUN.sectors, SLOTS).ok_or(Error::TooLarge)?;
-    if let Some(found) = archive::claim(shape, area_id(), !discard).await? {
+    if let Some(found) = archive::claim(area_id(), !discard).await? {
         return Ok(not_claimed(&found, uart));
     }
     uart.write_line("[archive] claimed");
@@ -321,8 +320,6 @@ fn not_claimed(found: &Found, uart: Uart) -> bool {
     out.write_line("");
     matches!(found, Found::Archive(_))
 }
-
-const SLOTS: u32 = 4096;
 
 /// Unlike any other claim's.
 fn area_id() -> AreaId {

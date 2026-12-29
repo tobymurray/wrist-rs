@@ -6,7 +6,7 @@ use common::{claim, list, Workout as _};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault};
 use wrist_archive::{
-    look, Archive, AreaId, Card, Error, Facts, File, Found, New, Raw, Sector, Shape, SECTOR,
+    look, Archive, AreaId, Card, Error, Facts, File, Found, New, Raw, Sector, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -16,11 +16,11 @@ const PLACE: u32 = 409_600;
 const AREA: [u8; 16] = [3; 16];
 const SLOTS: u32 = 8;
 const UNITS: u32 = 21;
-const SECTORS: u32 = 2048 + 5 * SLOTS + 8 * UNITS;
+const SECTORS: u32 = 2048 + 5 * SLOTS + 8 * UNITS + 1024 + 16 + 8;
 const MAX: u32 = u32::MAX;
 
 /// A card that fails once more is read from it than anything here needs.
-#[derive(Debug)]
+#[derive(Clone)]
 struct Counted {
     card: FakeCard,
     left: u32,
@@ -41,7 +41,7 @@ impl Card for Counted {
 
 fn claimed() -> FakeCard {
     let mut card = FakeCard::new(SECTORS);
-    claim(&mut card, PLACE, Shape::new(SECTORS, SLOTS).unwrap(), AreaId(AREA)).unwrap();
+    claim(&mut card, PLACE, common::shape(SLOTS, UNITS), AreaId(AREA)).unwrap();
     card
 }
 

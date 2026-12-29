@@ -14,7 +14,7 @@ use std::vec::Vec;
 use crate::archive::Archive;
 use crate::card::{Card, Sector, SECTOR};
 use crate::sector::{crc_of, decode, AreaId, Committed, Entry, Finish, Intent, Of, Read};
-use crate::shape::{chunk_mark, chunk_unit, Shape, UNIT_SECTORS};
+use crate::shape::{chunk_mark, chunk_unit, Part, Ring, Shape, UNIT_SECTORS};
 use crate::shared::{ErrorOf, Shared};
 use crate::turns::Turns;
 
@@ -101,6 +101,19 @@ pub struct FakeCard {
     truth: Rc<Truth>,
 }
 
+/// Whether a record is in the captures' part, and its number there.
+type Id = (bool, u32);
+
+/// The part sector `at` is in, and whether that is the captures'.
+fn part_at(shape: Shape, at: u32) -> (bool, Ring) {
+    let captures = shape.ring(Part::Captures);
+    if at >= captures.index().start {
+        (true, captures)
+    } else {
+        (false, shape.ring(Part::Workouts))
+    }
+}
+
 /// What the card knows of the records written to it, whatever the archive goes on to say: whose
 /// each data sector became when a commit or a capture's mark landed, and which of those records
 /// the archive has since written over.
@@ -108,10 +121,10 @@ pub struct FakeCard {
 struct Truth {
     /// The card is the area: its sectors are counted from the area's first.
     area: Option<(AreaId, Shape)>,
-    /// From a record's first sector of a run to one past its last, and its number.
-    owned: BTreeMap<u32, (u32, u32)>,
-    /// Those of them written over: the number, and where that run started.
-    over: BTreeSet<(u32, u32)>,
+    /// From a record's first sector of a run to one past its last, and which it is.
+    owned: BTreeMap<u32, (u32, Id)>,
+    /// Those of them written over, and where that run started.
+    over: BTreeSet<(Id, u32)>,
     broken: Vec<String>,
     /// A cache took back writes it had reported done.
     blind: bool,
@@ -122,15 +135,16 @@ std::thread_local! {
     static SEEN: RefCell<Option<Rc<Truth>>> = const { RefCell::new(None) };
 }
 
-/// Whether record `seq`, on the card this thread used last, still holds what was committed: the
-/// archive is not to list one it has written over.
+/// Whether record `seq` of `part`, on the card this thread used last, still holds what was
+/// committed: the archive is not to list one it has written over.
 ///
 /// # Errors
 ///
 /// What was written over it.
-pub fn sound(seq: u32) -> Result<(), String> {
+pub fn sound(part: Part, seq: u32) -> Result<(), String> {
+    let id = (part == Part::Captures, seq);
     SEEN.with(|seen| match seen.borrow().as_deref() {
-        Some(t) if !t.blind && t.over.range((seq, 0)..=(seq, u32::MAX)).next().is_some() => {
+        Some(t) if !t.blind && t.over.range((id, 0)..=(id, u32::MAX)).next().is_some() => {
             Err(format!("record {seq} is listed, and the archive wrote over it"))
         }
         _ => Ok(()),
@@ -211,7 +225,7 @@ impl FakeCard {
     }
 
     /// The intent of record `seq` whose CRC is `crc`.
-    fn begun(&self, shape: Shape, seq: u32, crc: u32) -> Option<Intent> {
+    fn begun(&self, shape: Ring, seq: u32, crc: u32) -> Option<Intent> {
         let copies = [shape.slot(seq), shape.copy(seq)].into_iter().filter(|&i| i < self.sectors);
         copies.filter(|&i| crc_of(&Sector(self.sector(i))) == crc).find_map(|i| {
             match self.ours(i) {
@@ -229,6 +243,7 @@ impl FakeCard {
                 continue;
             }
             let Some((seq, Entry::Commit(old))) = self.ours(x) else { continue };
+            let (_, shape) = part_at(shape, x);
             // A number may have been begun twice: a commit of the try that lost is no record's.
             if x != shape.slot(seq) + 1 || self.begun(shape, seq, old.intent).is_none() {
                 continue;
@@ -260,10 +275,10 @@ impl FakeCard {
                 continue;
             }
             let owner = self.truth.owned.range(..=x).next_back().filter(|(_, (end, _))| x < *end);
-            if let Some((&start, &(_, seq))) = owner {
+            if let Some((&start, &(_, id))) = owner {
                 let t = Rc::make_mut(&mut self.truth);
                 t.owned.remove(&start);
-                t.over.insert((seq, start));
+                t.over.insert((id, start));
             }
         }
     }
@@ -275,9 +290,11 @@ impl FakeCard {
                 continue;
             }
             let Read::Ours { area, seq, entry } = decode(&Sector(self.sector(x))) else { continue };
-            if let Entry::Superblock { sectors, slots, .. } = entry {
+            if let Entry::Superblock { sectors, slots, capture_slots, captures, .. } = entry {
                 if self.truth.area.is_none_or(|(a, ..)| a != area) {
-                    let Some(shape) = Shape::new(sectors, slots) else { continue };
+                    let Some(shape) = Shape::new(sectors, slots, capture_slots, captures) else {
+                        continue;
+                    };
                     let blind = self.truth.blind;
                     *Rc::make_mut(&mut self.truth) =
                         Truth { area: Some((area, shape)), blind, ..Truth::default() };
@@ -288,12 +305,14 @@ impl FakeCard {
             if a != area {
                 continue;
             }
+            let (captures, shape) = part_at(shape, x);
+            let id = (captures, seq);
             match entry {
                 Entry::Commit(c) => {
                     let first = shape.unit(c.run.start);
                     let end = first.saturating_add(c.run.units.saturating_mul(UNIT_SECTORS));
                     if end <= self.sectors {
-                        self.own(seq, true, first, end);
+                        self.own(id, true, first, end);
                     }
                 }
                 Entry::Chunk(chunk) => {
@@ -310,23 +329,23 @@ impl FakeCard {
                     {
                         continue;
                     }
-                    self.own(seq, false, first, first + UNIT_SECTORS);
-                    self.own(seq, false, x, x + 1);
+                    self.own(id, false, first, first + UNIT_SECTORS);
+                    self.own(id, false, x, x + 1);
                 }
                 _ => {}
             }
         }
     }
 
-    /// Sectors `first` to `end` are record `seq`'s: `whole` if that is all of it.
-    fn own(&mut self, seq: u32, whole: bool, first: u32, end: u32) {
+    /// Sectors `first` to `end` are record `id`'s: `whole` if that is all of it.
+    fn own(&mut self, id: Id, whole: bool, first: u32, end: u32) {
         let t = Rc::make_mut(&mut self.truth);
         if whole {
-            t.owned.retain(|_, (_, n)| *n != seq);
-            t.over.retain(|(n, _)| *n != seq);
+            t.owned.retain(|_, (_, n)| *n != id);
+            t.over.retain(|(n, _)| *n != id);
         }
         // A chunk of its own written again, with more in it, is no less its own.
-        t.over.remove(&(seq, first));
+        t.over.remove(&(id, first));
         let stale: Vec<u32> = t
             .owned
             .range(..end)
@@ -336,7 +355,7 @@ impl FakeCard {
         for start in stale {
             t.owned.remove(&start);
         }
-        t.owned.insert(first, (end, seq));
+        t.owned.insert(first, (end, id));
     }
 
     fn ready(&mut self) -> Result<(), Fault> {
@@ -594,6 +613,17 @@ impl Card for FakeCard {
 #[must_use]
 pub fn turns() -> &'static Turns {
     Box::leak(Box::default())
+}
+
+#[must_use]
+pub fn card<C: Card>(archive: &Archive<C>) -> &C {
+    archive.index.card()
+}
+
+/// The slots and the units of `archive`'s part.
+#[must_use]
+pub fn size<C: Card>(archive: &Archive<C>) -> (u32, u32) {
+    (archive.index.ring.slots(), archive.index.ring.units())
 }
 
 /// An archive no other task uses.

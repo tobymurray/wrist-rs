@@ -16,7 +16,7 @@ use wrist_disk::{Sector, SECTOR};
 pub use wrist_logic::drive::Shown;
 use wrist_logic::drive::{Failures, Link, Shows};
 
-use crate::archive::{self, Watch};
+use crate::archive::{self, CAPTURES, WORKOUTS};
 use crate::console::{host_active, Usb};
 use crate::disk;
 use crate::power::on_battery;
@@ -44,8 +44,8 @@ pub fn asked() -> Option<Shown> {
     ASKED.try_take()
 }
 
-/// The files the drive has at most, the newest.
-const FILES: usize = 1024;
+/// The files the drive has at most: every capture, and the newest workouts in the rest.
+const FILES: usize = 1024 + archive::CAPTURE_SLOTS as usize;
 /// Read by halves, one filled from the card while the other goes to the host.
 type Buffer = [Sector; 64];
 
@@ -77,7 +77,7 @@ enum Medium<'a> {
 impl Medium<'_> {
     async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), archive::Error> {
         match self {
-            Self::Files(volume) => volume.read(&mut *archive::hold().await?, at, out).await,
+            Self::Files(volume) => volume.read(&WORKOUTS, &CAPTURES, at, out).await,
             Self::Usr => Ok(disk::read(USR, at, out).await?),
         }
     }
@@ -163,7 +163,7 @@ async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memor
     let medium = match what {
         Shown::Nothing => return pending().await,
         Shown::Usr => Medium::Usr,
-        Shown::Archive => match Volume::open(&Watch, memory.table).await {
+        Shown::Archive => match Volume::open(&WORKOUTS, &CAPTURES, memory.table).await {
             Ok(volume) => Medium::Files(volume),
             Err(e) => return archive::write_error(uart, e),
         },
@@ -190,7 +190,7 @@ pub async fn command(args: &[u8], uart: Uart) {
             })
         }
         b"on" => {
-            if let Err(e) = archive::hold().await.map(drop) {
+            if let Err(e) = WORKOUTS.hold().await.map(drop) {
                 return archive::write_error(uart, e);
             }
             Shown::Archive

@@ -43,7 +43,7 @@ struct Reads {
 }
 
 /// A card whose reads fail as its [`Reads`] say, for as long as they say.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Marginal {
     card: FakeCard,
     reads: Rc<RefCell<Reads>>,
@@ -718,7 +718,7 @@ fn a_record_whose_data_does_not_read_either_is_kept_again() {
     let mut a = common::mount(Lent(card.clone()), PLACE, shape().sectors()).unwrap();
     let mut unit = [Sector::ZERO; 8];
     let refused = block_on(async {
-        let turn = a.turns().workout().await;
+        let turn = a.turns().turn().await;
         let mut d = a.confirm(turn, &mut unit, 3, m.new).await?;
         a.write(&mut d, &m.bytes()).await?;
         card.borrow_mut().vanish(4);
@@ -922,7 +922,7 @@ fn a_fault_that_clears_is_followed_by_an_append_that_loses_nothing() {
 #[test]
 fn a_sector_that_never_holds_a_write_stops_nothing() {
     let reads = Rc::<RefCell<Reads>>::default();
-    for at in [0, 1024].into_iter().chain(INDEX..shape().sectors()) {
+    for at in [0, 1024].into_iter().chain(INDEX..common::end(SLOTS, UNITS)) {
         let first = (0..SLOTS).any(|seq| slot(seq) == at);
         for (bad, stuck) in [(true, false), (true, true), (false, true)] {
             for again in [false, true] {
@@ -1061,7 +1061,7 @@ fn a_record_whose_last_write_failed_can_be_finished() {
     new.raw = Raw { len: 4096, crc: crc32(&bytes[4096..]) };
     let mut unit = [Sector::ZERO; 8];
     let kept = block_on(async {
-        let turn = a.turns().workout().await;
+        let turn = a.turns().turn().await;
         let mut d = a.draft(turn, &mut unit, new).await?;
         a.write(&mut d, &bytes[..8000]).await?;
         reads.borrow_mut().stuck = (DATA..shape().sectors()).collect();
@@ -1515,7 +1515,7 @@ fn what_reads_again_is_not_given_up() {
 }
 
 /// A commit whose lengths are not its run's, of a record neither intent of which reads: it is no
-/// record, as its bytes would be read past the area.
+/// record, as its bytes would be read past the ring.
 #[test]
 fn a_commit_of_more_than_its_run_is_none() {
     let reads = Rc::<RefCell<Reads>>::default();

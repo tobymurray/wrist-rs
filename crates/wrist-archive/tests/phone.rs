@@ -67,7 +67,7 @@ fn workout(a: &mut Fake, id: u32, len: usize) -> u32 {
 fn capture(a: &mut Fake, id: u32) -> u32 {
     let mut units: [Unit; 2] = [[Sector::ZERO; 8]; 2];
     block_on(async {
-        let turn = a.turns().stream().await;
+        let turn = a.turns().turn().await;
         let capture =
             Capture { recording: id, part: 0, kind: 7, start_utc: START, zone_quarters: None };
         let mut g = a.open(turn, &mut units, capture).await.unwrap();

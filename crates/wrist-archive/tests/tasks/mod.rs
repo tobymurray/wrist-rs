@@ -8,30 +8,44 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
 use embassy_futures::{block_on, yield_now};
-use wrist_archive::fake::{FakeCard, Fault};
-use wrist_archive::{Archive, AreaId, Card, ErrorOf, Lock, Sector, Shape, Shared, Turns};
+use wrist_archive::fake::{turns, FakeCard, Fault};
+use wrist_archive::{Archive, AreaId, Card, ErrorOf, Lock, Part, Sector, Shape, Shared, Turns};
 
-/// The archive as tasks share it.
+use crate::common::mount_part;
+
+/// An archive as tasks share it.
 pub struct Watch {
-    archive: Lock<Archive<Slow>>,
+    pub workouts: Shares,
+    pub captures: Shares,
     card: Slow,
+}
+
+pub struct Shares {
+    archive: Lock<Archive<Slow>>,
     turns: &'static Turns,
 }
 
 impl Watch {
     pub fn mount(card: &Slow, place: u32, shape: Shape) -> Self {
-        let archive = crate::common::mount(card.clone(), place, shape.sectors()).unwrap();
-        let turns = archive.turns();
-        Self { archive: Lock::new(archive), card: card.clone(), turns }
+        let mounted = |part| {
+            let turns = turns();
+            let archive = mount_part(card.clone(), place, shape.sectors(), part, turns).unwrap();
+            Shares { archive: Lock::new(archive), turns }
+        };
+        Self {
+            workouts: mounted(Part::Workouts),
+            captures: mounted(Part::Captures),
+            card: card.clone(),
+        }
     }
 
-    /// Another mounted on a copy of its card.
-    pub fn again(&self, place: u32, shape: Shape) -> Archive<Slow> {
-        crate::common::mount(self.card.copy(), place, shape.sectors()).unwrap()
+    /// A part of another mounted on a copy of its card.
+    pub fn again(&self, place: u32, shape: Shape, part: Part) -> Archive<Slow> {
+        mount_part(self.card.copy(), place, shape.sectors(), part, turns()).unwrap()
     }
 }
 
-impl Shared for Watch {
+impl Shared for Shares {
     type Card = Slow;
 
     async fn hold(&self) -> Result<impl std::ops::DerefMut<Target = Archive<Slow>>, ErrorOf<Self>> {

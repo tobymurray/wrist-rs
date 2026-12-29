@@ -276,11 +276,10 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
         let new = all.last().unwrap();
         let card = a.into_inner();
         let mut whole = mount(card.clone());
-        let writes = whole.shape().units();
         append(&mut whole, new).unwrap();
         let after = check(&mut whole, &all);
         let total = whole.into_inner().writes - card.writes;
-        assert!(total > 2 && total < writes * 8);
+        assert!(total > 2 && total < UNITS * 8);
         for cut in 0..total {
             for tear in Tear::ALL {
                 let mut a = mount(card.clone());
@@ -358,7 +357,7 @@ fn a_record_is_what_it_was_begun_as() {
     let mut unit = [Sector::ZERO; 8];
     let mut write = |new: New, bytes: &[u8]| {
         block_on(async {
-            let turn = a.turns().workout().await;
+            let turn = a.turns().turn().await;
             let mut d = a.draft(turn, &mut unit, new).await?;
             a.write(&mut d, bytes).await?;
             common::finish(&mut a, d, &[]).await
@@ -404,7 +403,7 @@ fn exported_records_go_without_being_counted() {
     assert_eq!(check(&mut a, &all), [3, 4, 5, 6, 7, 8, 9]);
 }
 
-/// At each fill of the area, with records marked exported up to each: a record of all the room
+/// At each fill of the ring, with records marked exported up to each: a record of all the room
 /// there is lets none go that was not exported, and one a unit larger does.
 #[test]
 fn a_record_of_all_the_room_there_is_costs_none_and_a_larger_one_does() {
