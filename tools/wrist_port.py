@@ -60,7 +60,7 @@ def write_command(s, text):
         s.write(data[i:i + 60]); s.flush(); time.sleep(0.005)
 
 
-# A `ble` build's Nordic-UART-shaped console service; `bleak` is imported only when it is used.
+# The image's Nordic-UART-shaped console service; `bleak` is imported only when it is used.
 NAME = "UNA"
 RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"

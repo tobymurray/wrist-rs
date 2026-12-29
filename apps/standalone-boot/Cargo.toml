@@ -26,29 +26,27 @@ mutex = { version = "1.0.2", default-features = false, features = ["impl-unsafe-
 embassy-boot-stm32 = "0.8.0"
 embedded-storage = "0.3.1"
 wrist-flash = { path = "../../crates/wrist-flash" }
-bluenrg2 = { version = "0.3.0", optional = true }
-gatt-values = { version = "0.1.0", optional = true }
+bluenrg2 = "0.3.0"
+gatt-values = "0.1.0"
 wrist-ble = { path = "../../crates/wrist-ble" }
-wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2", optional = true }
-wrist-sync-proto = { path = "../../crates/wrist-sync-proto", optional = true }
+wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2" }
+wrist-sync-proto = { path = "../../crates/wrist-sync-proto" }
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 wrist-settings = { path = "../../crates/wrist-settings" }
 wrist-workout = { path = "../../crates/wrist-workout" }
-wrist-archive = { path = "../../crates/wrist-archive" }
+wrist-archive = { path = "../../crates/wrist-archive", features = ["sync"] }
 wrist-disk = { path = "../../crates/wrist-disk" }
 wrist-nmea = { path = "../../crates/wrist-nmea" }
 
 [features]
 # embassy-usb's own log of the link, printed by `usblog`.
 usb-log = ["dep:log", "embassy-usb/log"]
-# Bluetooth (ble.rs).
-ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2", "dep:wrist-sync-proto", "wrist-archive/sync"]
 # `ble probe`: the BlueNRG-2's firmware, updater and anchor period on the console.
-ble-probe = ["ble"]
+ble-probe = []
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.
-ble-trace = ["ble"]
+ble-trace = []
 # Writes to the eMMC: `archive claim`, and finished workouts to the archive it makes.
 emmc-write = ["wrist-disk/write"]
 

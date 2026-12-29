@@ -8,7 +8,7 @@
     tools/ble-suite.py --air --scenarios console,soak --gap 120    off the cable, over the air alone
     tools/ble-suite.py --scenarios scan --strap hci0       the watch's scan hears a strap that hr-sim.py simulates
 
-The watch needs a `ble` image with the radio on (`ble on`), bonded to this computer
+The watch needs its radio on (`ble on`), bonded to this computer
 (`wrist-ble.py --pair`), and its USB console free. The suite holds that console for the whole
 run and judges every scenario from its lines and the answers over the air; a scenario during which the
 watch raised an alarm (`[ble] alarm:`) fails. Each run writes
@@ -1673,7 +1673,7 @@ def ready(snap):
     if 'state boot' not in (snap['boot'] or ''):
         problems.append(f'the loader is not settled: {snap["boot"]}')
     if not snap['ble'] or 'unknown command' in snap['ble']:
-        problems.append('this image has no Bluetooth (not a `ble` build)')
+        problems.append('this image has no Bluetooth')
     elif not re.search(r'\[ble\] (advertising|connected|up)', snap['ble']):
         problems.append(f'the radio is not on (`ble on` starts it): {snap["ble"]}')
     return problems

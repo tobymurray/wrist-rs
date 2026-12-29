@@ -41,12 +41,10 @@ import wrist_port  # noqa: E402
 import wrist_pwr  # noqa: E402
 
 
-def page_cycle(features, root=ROOT):
-    """The pages Down steps through from the face, by console name, as the image picks them
-    (`PAGES` in standalone-boot's main.rs): wrist-logic's `Page::ALL` with `ble`, else `WITHOUT_BLUETOOTH`."""
+def page_cycle(root=ROOT):
+    """The pages Down steps through from the face, by console name: wrist-logic's `Page::ALL`."""
     pages = (root / 'crates/wrist-logic/src/pages.rs').read_text().split('impl Page {', 1)[1]
-    which = 'ALL' if 'ble' in features else 'WITHOUT_BLUETOOTH'
-    listed = re.search(rf'pub const {which}: \[Self; \d+\] = \[([^\]]*)\];', pages)[1]
+    listed = re.search(r'pub const ALL: \[Self; \d+\] = \[([^\]]*)\];', pages)[1]
     return [name.lower() for name in re.findall(r'Self::(\w+)', listed)]
 
 
@@ -871,7 +869,7 @@ class Gate:
             short('Back', "the console's light off")
             short('Back', 'face lit for 3 s')
 
-        cycle = page_cycle(self.m.get('toolchain', {}).get('app_features', []))
+        cycle = page_cycle()
 
         def pages():
             # Each press restarts the pages' 10 s, so the moves go first, with no question between.

@@ -134,8 +134,6 @@ impl Target {
 
 impl Page {
     pub const ALL: [Self; 7] = [Self::Face, Self::Alarms, Self::Battery, Self::Bluetooth, Self::Sensor, Self::System, Self::About];
-    /// An image without Bluetooth's.
-    pub const WITHOUT_BLUETOOTH: [Self; 5] = [Self::Face, Self::Alarms, Self::Battery, Self::System, Self::About];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -474,10 +472,10 @@ impl Default for Nav {
 }
 
 impl Nav {
-    /// On the face, among the pages of an image without Bluetooth.
+    /// On the face, among all the pages.
     #[must_use]
     pub const fn new() -> Self {
-        Self::with(&Page::WITHOUT_BLUETOOTH)
+        Self::with(&Page::ALL)
     }
 
     /// On the face, among `pages`.
@@ -890,57 +888,36 @@ mod tests {
     fn every_short_press_from_every_page() {
         use LogicalButton::{Back, Down, Select, Up};
         use Page::{About, Alarms, Battery, Bluetooth, Face, Sensor, SportPicker, System};
-        for (pages, table) in [
-            (
-                &Page::WITHOUT_BLUETOOTH[..],
-                &[
-                    (Face, Up, About),
-                    (Face, Down, Alarms),
-                    (Alarms, Up, Face),
-                    (Alarms, Down, Battery),
-                    (Battery, Up, Alarms),
-                    (Battery, Down, System),
-                    (System, Up, Battery),
-                    (System, Down, About),
-                    (About, Up, System),
-                    (About, Down, Face),
-                ][..],
-            ),
-            (
-                &Page::ALL[..],
-                &[
-                    (Face, Up, About),
-                    (Face, Down, Alarms),
-                    (Alarms, Up, Face),
-                    (Alarms, Down, Battery),
-                    (Battery, Up, Alarms),
-                    (Battery, Down, Bluetooth),
-                    (Bluetooth, Up, Battery),
-                    (Bluetooth, Down, Sensor),
-                    (Sensor, Up, Bluetooth),
-                    (Sensor, Down, System),
-                    (System, Up, Sensor),
-                    (System, Down, About),
-                    (About, Up, System),
-                    (About, Down, Face),
-                ][..],
-            ),
-        ] {
-            let nav = Nav { pages, ..Nav::new() };
-            assert_eq!(table.len(), pages.len() * 2);
-            for &(from, button, to) in table {
-                assert_eq!(nav.next(from, short(button), None), to, "{from:?} + {button:?}");
-            }
-            for &from in pages {
-                assert_eq!(nav.next(from, short(Back), None), Face);
-                let selected = match from {
-                    Sensor => Page::Picker(Target::HeartRate),
-                    Alarms => Page::AlarmEditor,
-                    Face if pages.contains(&Sensor) => SportPicker,
-                    _ => from,
-                };
-                assert_eq!(nav.next(from, short(Select), None), selected, "{from:?}");
-            }
+        let table = [
+            (Face, Up, About),
+            (Face, Down, Alarms),
+            (Alarms, Up, Face),
+            (Alarms, Down, Battery),
+            (Battery, Up, Alarms),
+            (Battery, Down, Bluetooth),
+            (Bluetooth, Up, Battery),
+            (Bluetooth, Down, Sensor),
+            (Sensor, Up, Bluetooth),
+            (Sensor, Down, System),
+            (System, Up, Sensor),
+            (System, Down, About),
+            (About, Up, System),
+            (About, Down, Face),
+        ];
+        let nav = Nav::new();
+        assert_eq!(table.len(), Page::ALL.len() * 2);
+        for (from, button, to) in table {
+            assert_eq!(nav.next(from, short(button), None), to, "{from:?} + {button:?}");
+        }
+        for from in Page::ALL {
+            assert_eq!(nav.next(from, short(Back), None), Face);
+            let selected = match from {
+                Sensor => Page::Picker(Target::HeartRate),
+                Alarms => Page::AlarmEditor,
+                Face => SportPicker,
+                _ => from,
+            };
+            assert_eq!(nav.next(from, short(Select), None), selected, "{from:?}");
         }
     }
 
@@ -1024,19 +1001,6 @@ mod tests {
     }
 
     #[test]
-    fn an_image_without_the_sensor_page_has_no_sports() {
-        let mut nav = Nav::new();
-        for recording in [None, Some(Kind::Squash)] {
-            assert!(!nav.press(short(LogicalButton::Select), 0, recording));
-            assert_eq!(nav.page(), Page::Face);
-        }
-        for page in OFF_THE_WAY.into_iter().filter(|p| p.needs() == Page::Sensor) {
-            assert!(!nav.show(page, 0), "{page:?}");
-        }
-        assert!(nav.show(Page::AlarmEditor, 0), "the alarms need no Bluetooth");
-    }
-
-    #[test]
     fn the_alarm_editor_opens_from_the_alarms_page_and_goes_after_minutes() {
         let mut nav = Nav::new();
         assert!(nav.press(short(LogicalButton::Down), 0, None));
@@ -1100,7 +1064,6 @@ mod tests {
             assert_eq!(action(page, long_back, None, Kind::Rowing, false), None, "{page:?}");
         }
         assert!(Nav::with(&Page::ALL).show(rower, 0), "shown when Select asks to connect");
-        assert!(!Nav::new().show(rower, 0), "no picker without the sensor page");
     }
 
     /// Each target's sensor has its own slot and is wanted under its own profile, the strap first.
@@ -1120,11 +1083,13 @@ mod tests {
     }
 
     #[test]
-    fn a_page_the_image_lacks_steps_to_the_face() {
+    fn a_page_off_the_way_steps_to_the_face() {
         let nav = Nav::new();
-        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Down), None), Page::Face);
-        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Up), None), Page::Face);
-        assert_eq!(nav.next(Page::Sensor, short(LogicalButton::Down), None), Page::Face);
+        for page in [Page::Workout, Page::AlarmEditor] {
+            for button in [LogicalButton::Up, LogicalButton::Down] {
+                assert_eq!(nav.next(page, short(button), None), Page::Face, "{page:?} + {button:?}");
+            }
+        }
     }
 
     #[test]
@@ -1141,16 +1106,14 @@ mod tests {
 
     #[test]
     fn down_visits_every_page_and_comes_home() {
-        for pages in [&Page::WITHOUT_BLUETOOTH[..], &Page::ALL[..]] {
-            let mut nav = Nav::with(pages);
-            let mut seen = std::collections::BTreeSet::new();
-            for t in 0..pages.len() as u64 {
-                seen.insert(nav.page().name());
-                nav.press(short(LogicalButton::Down), t, None);
-            }
-            assert_eq!(seen.len(), pages.len());
-            assert_eq!(nav.page(), Page::Face);
+        let mut nav = Nav::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for t in 0..Page::ALL.len() as u64 {
+            seen.insert(nav.page().name());
+            nav.press(short(LogicalButton::Down), t, None);
         }
+        assert_eq!(seen.len(), Page::ALL.len());
+        assert_eq!(nav.page(), Page::Face);
     }
 
     #[test]
@@ -1183,13 +1146,11 @@ mod tests {
     /// watch with the receiver, and either stays there; no other press acts.
     #[test]
     fn select_on_the_system_page_changes_the_wear_or_the_band_and_stays() {
-        for pages in [&Page::WITHOUT_BLUETOOTH[..], &Page::ALL[..]] {
-            for long in [false, true] {
-                let mut nav = Nav::with(pages);
-                assert!(nav.show(Page::System, 1_000));
-                assert!(!nav.press(Press { button: LogicalButton::Select, long }, 2_000, None));
-                assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::System, Some(2_000 + GLANCE_MS)));
-            }
+        for long in [false, true] {
+            let mut nav = Nav::new();
+            assert!(nav.show(Page::System, 1_000));
+            assert!(!nav.press(Press { button: LogicalButton::Select, long }, 2_000, None));
+            assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::System, Some(2_000 + GLANCE_MS)));
         }
         for (pairing, receiver) in [None, Some(COMPARE)].into_iter().flat_map(|p| [(p, false), (p, true)]) {
             assert_eq!(action(Page::System, short(LogicalButton::Select), pairing, Kind::Cardio, receiver), Some(Action::NextWear));
@@ -1227,10 +1188,6 @@ mod tests {
         let mut late = nav;
         assert_eq!(late.pressed(short(Down), due, due, None, None, false), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
         assert_eq!(late.page(), Page::Alarms);
-        let mut without = Nav::new();
-        assert!(without.show(Page::System, 0));
-        assert_eq!(without.pressed(short(Select), GLANCE_MS, GLANCE_MS, None, None, false), Pressed { left: Some(Page::System), moved: true, action: None });
-        assert_eq!(without.page(), Page::Face);
         // A pairing's digits keep their page, and a recording its own, however late the press.
         assert_eq!(nav.pressed(short(Select), u64::MAX, u64::MAX, Some(COMPARE), None, false).left, None);
         assert!(nav.show(Page::Workout, 0));
@@ -1630,15 +1587,12 @@ mod tests {
     }
 
     #[test]
-    fn a_page_shown_restarts_the_wait_and_one_the_image_lacks_is_not_shown() {
+    fn a_page_shown_restarts_the_wait() {
         let mut nav = Nav::with(&Page::ALL);
         assert!(nav.show(Page::Bluetooth, 2_000));
         assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::Bluetooth, Some(2_000 + GLANCE_MS)));
         assert!(!nav.show(Page::Bluetooth, 3_000));
         assert_eq!(nav.deadline_ms(None, None), Some(3_000 + GLANCE_MS));
-        let mut without = Nav::new();
-        assert!(!without.show(Page::Bluetooth, 2_000));
-        assert_eq!((without.page(), without.deadline_ms(None, None)), (Page::Face, None));
     }
 
     /// Glanced at, a page goes in seconds; worked at, in minutes, long enough to watch a strap's
@@ -1719,7 +1673,6 @@ mod tests {
         assert_eq!(nav.tick(u64::MAX, None, Some(Kind::Cardio)), None);
         assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, None), None);
         assert_eq!(nav.tick(1_000 + WORK_MS, None, None), Some(Page::Workout));
-        assert!(!Nav::new().show(Page::Workout, 0), "not in an image without Bluetooth");
     }
 
     #[test]

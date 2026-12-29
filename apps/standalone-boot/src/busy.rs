@@ -57,9 +57,7 @@ tasks! {
     gnss
     usb
     console
-    #[cfg(feature = "ble")]
     ble
-    #[cfg(feature = "ble")]
     phone_files
 }
 

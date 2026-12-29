@@ -198,7 +198,6 @@ impl Sink for OutSink {
 
 /// Queues what fits of `bytes` and drops the rest; whether all of it went.
 pub fn tee(bytes: &[u8]) -> bool {
-    #[cfg(feature = "ble")]
     crate::ble::tee(bytes);
     usb_only(bytes)
 }
@@ -619,11 +618,9 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again, emptying the log; not while a workout is recorded");
             crate::workout::write_usage(uart);
             uart.write_line("[usb]   workout: one sample a second into flash; start without a kind records cardio, start rowing needs a PM5 (`ble pm5`); bare workout shows the current recording or how much recording time is left");
-            #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble pm5 [<address> (random)|<address> (public)|off|retry]: connect a Concept2 PM5; bare, its status. Choose Connect on the PM5 first. Its address is not saved across resets");
             uart.write_line("[usb]   workout list: the stored activities, about how many more fit before the log drops its oldest not archived, and any it dropped; mark <id>: archived, by its first digits, so dropping it loses nothing; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
             uart.pace().await;
-            #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>]: the radio; off until `ble on`, which persists; `ble yes` confirms a pairing");
             uart.write_line("[usb]   disk: the eMMC, what each run of it starts with, and how fast it reads");
             uart.write_line("[usb]   archive: the workouts kept on the eMMC");
@@ -631,22 +628,15 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   drive: on shows the host the archive's FIT files as a USB drive, usr the eMMC's USR run as it stands; both read-only, until off or ejected");
             drive::write_usage(uart);
             uart.write_line("[usb]   haptic [tap|restart|alarm|stop]: the vibration motor; bare, what the driver reads back");
-            #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble scan [s [interval window]]: lists advertisers for s seconds (10 by default), listening for window ms in every interval ms");
-            #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble dump [since <n>]: the radio's recorded packets and inputs from position n, as [trace] lines a host replays through the core; ends with the next n");
-            #[cfg(feature = "ble")]
             uart.write_line("[usb]   hr [<address>[ (random)| (public)]|off|retry]: the heart-rate strap at that address (its type said when it could be either), kept until `hr off`; `retry` after it stopped; bare, its status and reading");
             #[cfg(feature = "ble-probe")]
             uart.write_line("[usb]   ble probe: the chip's firmware and updater versions, and its anchor period idle, advertising, or beside a link");
         }
-        #[cfg(feature = "ble")]
         rest if rest.trim_ascii_end() == b"ble" => crate::ble::write_status(uart).await,
-        #[cfg(feature = "ble")]
         rest if rest == b"ble dump" || rest.starts_with(b"ble dump ") => crate::ble::trace::dump(&rest[8..], uart).await,
-        #[cfg(feature = "ble")]
         rest if rest.starts_with(b"ble ") => crate::ble::command(&rest[4..], uart),
-        #[cfg(feature = "ble")]
         rest if rest == b"hr" || rest.starts_with(b"hr ") => crate::ble::hr(&rest[2..], uart),
         rest if rest == b"disk" || rest.starts_with(b"disk ") => crate::disk::command(&rest[4..], uart).await,
         rest if rest == b"archive" || rest.starts_with(b"archive ") => crate::archive::command(&rest[7..], uart).await,

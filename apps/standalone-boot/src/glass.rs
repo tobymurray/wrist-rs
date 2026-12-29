@@ -84,25 +84,11 @@ pub fn status(soc_pct: Option<u8>) -> Status {
         alarm: crate::alarm::shown().map(|a| Clock { h: a.hour(), m: a.minute(), s: 0 }),
         ringing: crate::alarm::ringing(),
         missed: crate::alarm::missed(),
-        see_bluetooth: see_bluetooth(),
-        row: row(),
+        see_bluetooth: crate::ble::see_page(),
+        row: crate::ble::row(),
         recording: crate::workout::recording().is_some(),
         route: crate::workout::recording_route().then(|| crate::gnss::state(Instant::now().as_millis())),
     }
-}
-
-fn row() -> wrist_display::glass::peers::Row {
-    #[cfg(feature = "ble")]
-    return crate::ble::row();
-    #[cfg(not(feature = "ble"))]
-    wrist_display::glass::peers::Row::EMPTY
-}
-
-fn see_bluetooth() -> bool {
-    #[cfg(feature = "ble")]
-    return crate::ble::see_page();
-    #[cfg(not(feature = "ble"))]
-    false
 }
 
 pub fn shown(glass: &Glass) {
@@ -157,7 +143,6 @@ pub fn reading_choice() -> Choice {
     Choice::from_code(READING_CHOICE.load(Ordering::Relaxed))
 }
 
-#[cfg(feature = "ble")]
 pub fn reading_held() {
     READINGS_HELD.fetch_add(1, Ordering::Relaxed);
 }

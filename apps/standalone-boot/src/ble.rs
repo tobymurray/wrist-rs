@@ -1,5 +1,5 @@
 //! The BlueNRG-2 on the link1 module (Sensor 1), driven by ST's ACI: the console and
-//! application updates over the air, for a bonded central only (`ble` feature).
+//! application updates over the air, for a bonded central only.
 //!
 //! The radio is off until `ble on`, the chip asleep out of reset (`rest`), and `ble off` turns it
 //! off again; the choice is kept in flash (`settings`) and noted for an image that cannot read

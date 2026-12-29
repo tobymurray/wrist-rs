@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The watch's console over Bluetooth: pairing, commands and application updates, from a
-Linux or Mac host. The watch needs a build with the `ble` feature and `ble on`.
+Linux or Mac host. The watch needs its radio on (`ble on`).
 
     wrist-ble.py --pair                     pair and bond, confirmed over the USB console
     wrist-ble.py --pair (macOS)             pair, the operator comparing the Mac's number with the watch's
