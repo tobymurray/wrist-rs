@@ -20,13 +20,14 @@
 // - A phone has at most 4 requests unanswered.
 // - A client begins, and begins again, with a start frame, flag 0x04 and no payload, then `Hello`:
 //   another program may have used the connection before it. It draws the frame's number and the
-//   `Hello`'s `id` at random, and counts on from both by one: the watch drops a frame numbered more
-//   than 256 after the last it took, as a late one of the program before. `Hello` ends whatever
-//   session there was: requests not answered yet are dropped, and what was said of the client before
-//   is forgotten. So a connection has one client at a time, the last to say `Hello`. `Hello`s are
-//   answered in the order they came: a client that sees a `HelloReply` to an `id` it never sent has
-//   been replaced, and stops, if the last `Hello` it sent has been answered. Before that it ignores
-//   it: its own came later.
+//   `Hello`'s `id` at random, the number never that of its last start, which the watch drops as a
+//   copy, and counts on from both by one: the watch drops a frame numbered more than 256 after the
+//   last it took, as a late one of the program before. `Hello` ends whatever session there was:
+//   requests not answered yet are dropped, and what was said of the client before is forgotten. So a
+//   connection has one client at a time, the last to say `Hello`. `Hello`s are answered in the order
+//   they came: a client that sees a `HelloReply` to an `id` that was no `Hello` of its own has been
+//   replaced, and stops, if the last `Hello` it sent has been answered. Before that it ignores it:
+//   its own came later.
 // - The watch answers within 8 seconds of a request's last byte, if only `BUSY`. A client that has
 //   no answer after 10, or that is answered `NO_HELLO`, gives the request up and begins again, once in
 //   a connection; the next time it ends the connection. A file whose read or acknowledgement had no

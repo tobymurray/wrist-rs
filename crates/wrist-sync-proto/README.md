@@ -33,9 +33,9 @@ assert!(matches!(phone.next_incoming(), Some(Incoming::Reply { to, .. }) if to =
 assert_eq!(phone.next_incoming(), Some(Incoming::Reply { to: id, body: Reply_::Body::Pong(Pong {}) }));
 ```
 
-The GATT service, its characteristics and the frame layout are in the crate documentation. The
-schema's rules, for growing without breaking older peers and for a client's session, are at the top
-of the `.proto` file.
+[`PROTOCOL.md`](PROTOCOL.md) is for writing a client in any language. The schema's rules, for
+growing without breaking older peers and for a client's session, are at the top of the `.proto`
+file.
 
 Clients in other languages generate their code from the `.proto` file and check it against
 [`vectors/`](vectors/): messages as Google's `protoc` encodes them beside their protobuf JSON,
