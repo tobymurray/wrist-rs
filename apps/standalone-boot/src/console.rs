@@ -592,7 +592,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps [band [L1+L5|L1]] workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|notice|alarm|stop] flash survey|ecc-test|log-test gps [band [L1+L5|L1]] workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -627,7 +627,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             crate::archive::write_usage(uart);
             uart.write_line("[usb]   drive: on shows the host the archive's FIT files as a USB drive, usr the eMMC's USR run as it stands; both read-only, until off or ejected");
             drive::write_usage(uart);
-            uart.write_line("[usb]   haptic [tap|restart|alarm|stop]: the vibration motor; bare, what the driver reads back");
+            uart.write_line("[usb]   haptic [tap|restart|notice|alarm|stop]: the vibration motor; bare, what the driver reads back");
             uart.write_line("[usb]   ble scan [s [interval window]]: lists advertisers for s seconds (10 by default), listening for window ms in every interval ms");
             uart.write_line("[usb]   ble dump [since <n>]: the radio's recorded packets and inputs from position n, as [trace] lines a host replays through the core; ends with the next n");
             uart.write_line("[usb]   hr [<address>[ (random)| (public)]|off|retry]: the heart-rate strap at that address (its type said when it could be either), kept until `hr off`; `retry` after it stopped; bare, its status and reading");

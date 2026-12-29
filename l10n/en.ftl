@@ -259,6 +259,8 @@ workout-laps = { $n ->
 }
 # During a workout: how to stop it.
 workout-hold-to-stop = hold to stop
+# In place of that, above the laps, once the recording nears the end of the log.
+workout-full-in = log full in { $m } min
 # During a workout that records a route, under its time: the receiver powered and not yet heard.
 workout-gps-starting = GPS starting
 # Heard, and no fix yet: the minutes and seconds since it was powered; past an hour, the hours
@@ -289,6 +291,12 @@ workout-room-none = Log full
 workout-oldest-lost = upload or lose the oldest
 workout-oldest-not-uploaded-lost = oldest not uploaded will be lost
 workout-select-starts-anyway = select: start
+# After a recording ended by itself, until that is seen: why, "Log full" above or that the watch
+# could not save it all; whether it is all kept; and how to close this.
+workout-save-failed = Save failed
+workout-ended = recording ended, workout saved
+workout-ended-lost = recording ended, incomplete
+workout-select-closes = select: ok
 # The whole screen while a held button counts down to resetting the watch into its bootloader,
 # the seconds left drawn large below it; letting go stops it.
 restarting-in = Restarting in

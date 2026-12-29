@@ -27,7 +27,7 @@ use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH}
 use wrist_display::panel::Rotation;
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::gnss::{Band, Gps, State as Gnss};
-use wrist_logic::workout::Refusal;
+use wrist_logic::workout::{Ended, Refusal};
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
@@ -220,6 +220,9 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
             if matches!(recording, Recording::Ready { .. }) {
                 all.push((format!("workout-{what}-{strap}-unarchived"), compose_workout(&w.with_unarchived(true), &EN_GB, faces)));
             }
+            if matches!(recording, Recording::Running { confirm: false, .. }) {
+                all.push((format!("workout-{what}-{strap}-full-in"), compose_workout(&w.with_full_in(Some(30)), &EN_GB, faces)));
+            }
         }
     }
     let wanted = core(PhoneStatus::Off, Some(PeerState::Connecting));
@@ -349,6 +352,9 @@ fn workouts() -> Vec<(String, Recording)> {
     }
     for left in [0, 4, 888] {
         all.push((format!("warning-{left}"), Recording::Warning { left }));
+    }
+    for why in [Ended::Full, Ended::Lost] {
+        all.push((format!("ended-{why:?}"), Recording::Ended(why)));
     }
     all
 }

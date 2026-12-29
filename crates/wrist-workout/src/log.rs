@@ -22,6 +22,10 @@ pub const MAX_PAGES: u16 = 64;
 
 /// A page takes fewer scan steps than it has quad-words, so `u16::MAX` steps read every page.
 const _: () = assert!(MAX_PAGES as u32 * crate::format::QUADS_PER_PAGE as u32 <= u16::MAX as u32);
+// A recording fills the largest log before its seconds run out.
+const _: () = assert!(
+    MAX_PAGES as u64 * ENTRIES_PER_PAGE as u64 * SAMPLE_BYTES as u64 <= SAMPLE_TIME_LIMIT as u64
+);
 
 /// Programs that may fail in a row before the log gives up on a call; each failure moves past
 /// its quad-word.
@@ -250,6 +254,13 @@ impl<F: Flash> Log<F> {
     /// of samples. A recording stopped with no samples held, after a marker, leaves one of the
     /// stop's two unused, so it takes one fewer. It reads no flash.
     pub fn headroom(&mut self) -> u32 {
+        self.entries_before(|page| {
+            self.rec.is_some_and(|r| r.first_page == page) || self.unarchived_on(page) > 0
+        })
+    }
+
+    /// Entries the log can take before the ring reaches a page that `kept` names.
+    fn entries_before(&self, kept: impl Fn(u16) -> bool) -> u32 {
         let entries = u32::from(ENTRIES_PER_PAGE);
         let Some((head, _)) = self.head else {
             return entries.saturating_mul(u32::from(self.n));
@@ -263,7 +274,7 @@ impl<F: Flash> Log<F> {
         let mut page = head;
         for _ in 1..=pages {
             page = next_page(page, self.n);
-            if self.rec.is_some_and(|r| r.first_page == page) || self.unarchived_on(page) > 0 {
+            if kept(page) {
                 break;
             }
             room = room.saturating_add(entries);
@@ -279,6 +290,24 @@ impl<F: Flash> Log<F> {
         }
         let headroom = self.headroom();
         Some(self.recent.room_left(headroom, plan))
+    }
+
+    /// Seconds of samples the activity being recorded takes before [`Error::Full`], one after
+    /// another: a marker or a gap between them costs less than two quad-words'. It reads no flash.
+    #[must_use]
+    pub fn seconds_left(&self) -> Option<u32> {
+        let r = self.rec?;
+        // The stop's two.
+        let entries = self.entries_before(|page| page == r.first_page).saturating_sub(2);
+        // Those that do not fill a quad-word are held in RAM.
+        let per_quad = u32::from(r.per_quad);
+        let partial = per_quad.saturating_sub(1);
+        Some(
+            entries
+                .saturating_mul(per_quad)
+                .saturating_add(partial)
+                .saturating_sub(u32::from(r.frames)),
+        )
     }
 
     /// Marks activity `id` archived, as [`Log::mark_archived_at`] does, finding it by reading
@@ -671,12 +700,12 @@ impl<F: Flash> Log<F> {
 
     /// Ends the activity at `elapsed`, or at [`DURATION_SECONDS_MAX`] if later. Always ends it:
     /// the samples held in RAM and the stop fit in the room every other entry leaves, and if a
-    /// flash error stops them the activity reads as ending at its last sample.
+    /// flash error keeps the stop out the activity reads as ending at its last sample.
     ///
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`] (the activity is still recorded), or
-    /// the flash's for the stop.
+    /// the flash's for the samples held, then lost, or for the stop.
     pub fn stop(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
         let elapsed = elapsed.min(DURATION_SECONDS_MAX);
@@ -692,12 +721,7 @@ impl<F: Flash> Log<F> {
         }
         let placed = self.place(Entry::Marker { marker: Marker::Stop, elapsed }, false, 1);
         self.ended(elapsed);
-        match (flushed, placed) {
-            (_, Ok(_)) => Ok(()),
-            // Out of room only because the flash failed.
-            (Err(Error::Flash(e)), Err(Error::Full)) => Err(Error::Flash(e)),
-            (_, Err(e)) => Err(e),
-        }
+        flushed.and(placed.map(|_| ()))
     }
 
     /// The recording over at `elapsed`, its length the newest of [`Log::room_left`]'s.

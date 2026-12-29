@@ -14,6 +14,7 @@ use wrist_workout::format::{
 };
 use wrist_workout::read::{self, Event};
 use wrist_workout::record::{Kind, Plan, Recent, RECENT};
+use wrist_workout::sample::Sample;
 use wrist_workout::{
     Channels, Ending, Error, Flash, Header, Log, Nonce, Pick, Scanned, Start, Summary, WorkoutId,
     MAX_PAGES, NO_READING,
@@ -1414,6 +1415,19 @@ fn failed_programs_are_retried_twice() {
     assert_eq!(log.flush(), Err(Error::Flash(FakeError::Reprogrammed)));
 }
 
+#[test]
+fn a_stop_that_loses_samples_says_so() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    let id = begin(&mut log, START).unwrap();
+    log.heart_rate(0, Some(100)).unwrap();
+    for q in 3..6 {
+        log.flash().mark_programmed(0, q);
+    }
+    assert_eq!(log.stop(1), Err(Error::Flash(FakeError::Reprogrammed)));
+    let s = log.find(name(id)).unwrap();
+    assert_eq!((s.samples, s.ending), (0, Ending::Stopped));
+}
+
 /// A place held from before a reset, on the page the reset was erasing, reads as nothing.
 #[test]
 fn a_place_held_across_a_reset_reads_nothing_retired() {
@@ -1610,6 +1624,34 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
         let all = list(&mut log);
         assert_eq!((all.len(), all[0].header.nonce.get(), all[0].samples), (1, id, PER_QUAD * 2));
         assert_eq!(log.dropped_unarchived(), 1, "{free} left");
+    }
+}
+
+#[test]
+fn seconds_left_run_out_as_the_log_fills() {
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    for plan in [Plan::from(Kind::Cardio), Plan::new(Kind::Cardio, true)] {
+        for pages in [2, 3] {
+            for before in [0, 100, page, 2 * page - 100] {
+                let mut log = mount(FakeFlash::new(pages, 1));
+                assert_eq!(log.seconds_left(), None);
+                workout(&mut log, before);
+                assert_eq!(log.seconds_left(), None, "none recording");
+                begin(&mut log, plan.start(START.utc, None)).unwrap();
+                let all = log.seconds_left().unwrap();
+                for t in 0..all {
+                    assert_eq!(
+                        log.seconds_left(),
+                        Some(all - t),
+                        "{pages} pages, {before} s before"
+                    );
+                    log.record(t, Sample::default()).unwrap();
+                }
+                assert_eq!(log.seconds_left(), Some(0));
+                assert_eq!(log.record(all, Sample::default()), Err(Error::Full));
+                log.stop(all).unwrap();
+            }
+        }
     }
 }
 

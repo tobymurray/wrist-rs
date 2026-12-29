@@ -301,12 +301,13 @@ impl KeyNotice {
     }
 }
 
-/// The page a waiting `pairing` holds up: none while an alarm rings, so the ring's face is seen
-/// and the first press stops it.
+/// The page a waiting `pairing` holds up, or a workout's `notice` not yet given or seen: none while
+/// an alarm rings, so the ring's face is seen and the first press stops it.
 #[must_use]
-pub const fn held(pairing: Option<Ask>, ringing: bool) -> Option<Page> {
+pub const fn held(pairing: Option<Ask>, ringing: bool, notice: bool) -> Option<Page> {
     match (pairing, ringing) {
         (Some(_), false) => Some(Page::Bluetooth),
+        (None, false) if notice => Some(Page::Workout),
         _ => None,
     }
 }
@@ -1596,11 +1597,30 @@ mod tests {
     #[test]
     fn a_ring_is_seen_before_a_pairing() {
         for pairing in [PASSKEY, COMPARE] {
-            assert_eq!(held(Some(pairing), false), Some(Page::Bluetooth));
-            assert_eq!(held(Some(pairing), true), None);
+            for notice in [false, true] {
+                assert_eq!(held(Some(pairing), false, notice), Some(Page::Bluetooth));
+                assert_eq!(held(Some(pairing), true, notice), None);
+            }
         }
-        assert_eq!(held(None, false), None);
-        assert_eq!(held(None, true), None);
+        assert_eq!(held(None, false, false), None);
+        assert_eq!(held(None, true, false), None);
+    }
+
+    #[test]
+    fn a_workout_s_notice_waits_for_a_ring_and_a_pairing() {
+        assert_eq!(held(None, true, true), None);
+        let mut nav = Nav::with(&Page::ALL);
+        for (at, pairing, ringing, page) in [
+            (1_000, Some(COMPARE), false, Page::Bluetooth),
+            (2_000, Some(COMPARE), true, Page::Bluetooth),
+            (3_000, None, true, Page::Bluetooth),
+            (4_000, None, false, Page::Workout),
+        ] {
+            if let Some(up) = held(pairing, ringing, true) {
+                nav.show(up, at);
+            }
+            assert_eq!(nav.page(), page, "{at}");
+        }
     }
 
     #[test]

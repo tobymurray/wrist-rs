@@ -1,5 +1,7 @@
 //! Which `TAMP_BKPnR` holds what, clear of the registers stock firmware uses (`HARDWARE.md`).
 
+use crate::workout::Ended;
+
 /// The registers stock firmware reads or writes.
 pub const STOCK: [u32; 23] = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
 
@@ -7,7 +9,7 @@ pub const STOCK: [u32; 23] = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 pub const ALARMS: u32 = 4;
 /// The zone and its next two changes, in [`crate::time::zone::Zone::encode`]'s order.
 pub const ZONE: [u32; 5] = [24, 25, 26, 27, 28];
-/// Who last set the calendar, and the radio's choice.
+/// Who last set the calendar, the radio's choice, and a recording's end not yet seen.
 pub const FLAGS: u32 = 29;
 /// The receiver's last position, for its next first fix.
 pub const REFERENCE: u32 = 30;
@@ -22,6 +24,9 @@ const TAG_MASK: u32 = 0xFF00_0000;
 const SOURCE_SHIFT: u32 = 4;
 const SOURCE_MASK: u32 = 0b11 << SOURCE_SHIFT;
 const RADIO: u32 = 1 << 6;
+const ENDED_MASK: u32 = 0b11 << 7;
+const ENDED_FULL: u32 = 1 << 7;
+const ENDED_LOST: u32 = 2 << 7;
 
 /// What [`FLAGS`] holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,13 +35,20 @@ pub struct Flags {
     pub source: u8,
     /// The Bluetooth radio was last chosen on.
     pub radio: bool,
+    /// Why a recording nobody stopped ended, until the wearer has seen it.
+    pub ended: Option<Ended>,
 }
 
 impl Flags {
     /// The word for [`FLAGS`].
     #[must_use]
     pub fn encode(self) -> u32 {
-        FLAGS_TAG | ((u32::from(self.source) << SOURCE_SHIFT) & SOURCE_MASK) | if self.radio { RADIO } else { 0 }
+        let ended = match self.ended {
+            None => 0,
+            Some(Ended::Full) => ENDED_FULL,
+            Some(Ended::Lost) => ENDED_LOST,
+        };
+        FLAGS_TAG | ((u32::from(self.source) << SOURCE_SHIFT) & SOURCE_MASK) | if self.radio { RADIO } else { 0 } | ended
     }
 
     /// From [`FLAGS`]; `None` without the tag.
@@ -45,6 +57,11 @@ impl Flags {
         (w & TAG_MASK == FLAGS_TAG).then(|| Self {
             source: u8::try_from((w & SOURCE_MASK) >> SOURCE_SHIFT).unwrap_or(0),
             radio: w & RADIO != 0,
+            ended: match w & ENDED_MASK {
+                ENDED_FULL => Some(Ended::Full),
+                ENDED_LOST => Some(Ended::Lost),
+                _ => None,
+            },
         })
     }
 }

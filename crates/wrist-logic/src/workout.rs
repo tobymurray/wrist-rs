@@ -2,7 +2,7 @@
 //! a start gives once the log has room for only a few more, and the stop it asks the wearer to
 //! confirm, each tied to the recording it was asked of.
 
-use crate::pages::{LogicalButton, Press, Target};
+use crate::pages::{LogicalButton, Press, Target, READ_MS};
 
 /// How long the stop's confirmation or a start's warning waits for Select, once the Select that
 /// asked is let go, before it is taken as no.
@@ -15,6 +15,37 @@ pub const WARN_BELOW: u32 = 5;
 #[must_use]
 pub const fn warns(left: u32) -> bool {
     left < WARN_BELOW
+}
+
+/// With no more seconds than this left before a recording fills the log, the wearer is warned.
+pub const LOW_S: u32 = 30 * 60;
+
+/// The minutes to warn of with `left_s` seconds before the recording fills the log, rounded up;
+/// `None` while there is time.
+#[must_use]
+pub const fn full_in(left_s: u32) -> Option<u32> {
+    if left_s <= LOW_S { Some(left_s.div_ceil(60)) } else { None }
+}
+
+/// Why a recording ended that nobody stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It filled the log.
+    Full,
+    /// The log could not keep all of it.
+    Lost,
+}
+
+impl Ended {
+    /// What is still to be seen after a press made at `made_ms` with the face `lit` or not, this
+    /// up since `shown_ms`: in the dark, or before [`READ_MS`], it was not read.
+    #[must_use]
+    pub const fn pressed(self, lit: bool, made_ms: u64, shown_ms: Option<u64>) -> Option<Self> {
+        match shown_ms {
+            Some(at) if lit && made_ms >= at.saturating_add(READ_MS) => None,
+            _ => Some(self),
+        }
+    }
 }
 
 /// What the page asks of the recording.
@@ -682,6 +713,31 @@ mod tests {
         assert_eq!(start_check(None, false, None), Err(Refusal::Log));
         assert_eq!(start_check(Some(3), false, None), Err(Refusal::Clock));
         assert_eq!(start_check(Some(3), true, None), Ok(3));
+    }
+
+    #[test]
+    fn the_last_half_hour_warns_in_minutes_rounded_up() {
+        assert_eq!(LOW_S, 1_800);
+        assert_eq!([u32::MAX, 1_801].map(full_in), [None; 2]);
+        assert_eq!([1_800, 1_741, 1_740, 61, 60, 1, 0].map(full_in), [30, 30, 29, 2, 1, 1, 0].map(Some));
+    }
+
+    #[test]
+    fn a_press_in_the_dark_leaves_an_end_to_be_seen() {
+        for why in [Ended::Full, Ended::Lost] {
+            assert_eq!(why.pressed(false, 9_000, Some(1_000)), Some(why));
+            assert_eq!(why.pressed(true, 9_000, Some(1_000)), None);
+        }
+    }
+
+    #[test]
+    fn a_press_made_before_an_end_could_be_read_leaves_it_to_be_seen() {
+        for why in [Ended::Full, Ended::Lost] {
+            assert_eq!(why.pressed(true, 9_000, None), Some(why), "not up yet");
+            assert_eq!(why.pressed(true, 900, Some(1_000)), Some(why), "made before it");
+            assert_eq!(why.pressed(true, 999 + READ_MS, Some(1_000)), Some(why));
+            assert_eq!(why.pressed(true, 1_000 + READ_MS, Some(1_000)), None);
+        }
     }
 
     #[test]

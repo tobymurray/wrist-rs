@@ -81,6 +81,9 @@ fn patterns_stay_within_the_rating_and_their_lengths() {
     assert_eq!(Pattern::Restart.total_ms(), 250);
     assert_eq!(Pattern::Restart.next_pulse(1, 250), None, "a restart's buzz is one pulse");
     assert!(Pattern::Restart.pulse().on_ms > Pattern::Tap.pulse().on_ms, "firmer than a tap");
+    assert_eq!(Pattern::Notice.total_ms(), 1_000);
+    assert_eq!(Pattern::Notice.next_pulse(1, 500), Some(Pattern::Notice.pulse()));
+    assert_eq!(Pattern::Notice.next_pulse(2, 1_000), None, "a notice is two");
     assert_eq!(Pattern::parse("buzz"), None);
 }
 
