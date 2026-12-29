@@ -12,7 +12,7 @@ use core::fmt::Write as _;
 use wrist_flash::plan::crc32_continue;
 
 use crate::format::QUAD;
-use crate::Unreadable;
+use crate::{Nonce, Unreadable};
 
 const PREFIX: &str = "[dump] ";
 
@@ -92,9 +92,11 @@ impl Tally {
 
     /// The CRC of what was counted, `recording` and the pages.
     #[must_use]
-    pub fn crc(&self, recording: Option<u32>) -> u32 {
+    pub fn crc(&self, recording: Option<Nonce>) -> u32 {
         let crc = match recording {
-            Some(id) => crc32_continue(crc32_continue(self.crc, &[1]), &id.to_le_bytes()),
+            Some(nonce) => {
+                crc32_continue(crc32_continue(self.crc, &[1]), &nonce.get().to_le_bytes())
+            }
             None => crc32_continue(self.crc, &[0]),
         };
         !crc32_continue(crc, &self.pages.to_le_bytes())
@@ -102,11 +104,11 @@ impl Tally {
 
     /// The end line, `recording` the activity being recorded.
     #[must_use]
-    pub fn end(&self, recording: Option<u32>) -> Line {
+    pub fn end(&self, recording: Option<Nonce>) -> Line {
         let (crc, count, pages) = (self.crc(recording), self.count, self.pages);
         match recording {
-            Some(id) => {
-                line(format_args!("end {count} crc 0x{crc:08X} recording {id} pages {pages}"))
+            Some(nonce) => {
+                line(format_args!("end {count} crc 0x{crc:08X} recording {nonce} pages {pages}"))
             }
             None => line(format_args!("end {count} crc 0x{crc:08X} recording none pages {pages}")),
         }
@@ -117,7 +119,7 @@ impl Tally {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parsed {
     Quad { page: u16, quad: u16, read: Result<[u8; QUAD], Unreadable> },
-    End { count: u32, crc: u32, recording: Option<u32>, pages: u16 },
+    End { count: u32, crc: u32, recording: Option<Nonce>, pages: u16 },
 }
 
 /// `text` read as a line of the dump: none if it is not one, `Err` if it is one that does not read.
@@ -141,7 +143,7 @@ fn parse_rest(rest: &str) -> Option<Parsed> {
         }
         let recording = match words.next()? {
             "none" => None,
-            id => Some(id.parse().ok()?),
+            nonce => Some(Nonce::new(nonce.parse().ok()?)?),
         };
         if words.next()? != "pages" {
             return None;
@@ -198,7 +200,7 @@ mod tests {
             Some(Ok(Parsed::Quad { page: 65_535, quad: 65_535, read: Err(Unreadable) }))
         );
         assert_eq!(t.count(), 2);
-        for recording in [None, Some(4), Some(u32::MAX)] {
+        for recording in [None, Nonce::new(4), Nonce::new(u32::MAX - 1)] {
             let end = t.end(recording);
             assert_eq!(
                 parse(end.as_str()),
@@ -208,8 +210,8 @@ mod tests {
             );
         }
         assert_eq!(
-            t.end(Some(4)).as_str(),
-            format!("[dump] end 2 crc 0x{:08X} recording 4 pages 58", t.crc(Some(4)))
+            t.end(Nonce::new(4)).as_str(),
+            format!("[dump] end 2 crc 0x{:08X} recording 4 pages 58", t.crc(Nonce::new(4)))
         );
         assert_eq!(
             t.end(None).as_str(),
@@ -217,11 +219,11 @@ mod tests {
         );
         let widest = Tally { count: u32::MAX, crc: 0, pages: u16::MAX };
         assert_eq!(
-            parse(widest.end(Some(u32::MAX)).as_str()),
+            parse(widest.end(Nonce::new(u32::MAX - 1)).as_str()),
             Some(Ok(Parsed::End {
                 count: u32::MAX,
-                crc: widest.crc(Some(u32::MAX)),
-                recording: Some(u32::MAX),
+                crc: widest.crc(Nonce::new(u32::MAX - 1)),
+                recording: Nonce::new(u32::MAX - 1),
                 pages: u16::MAX
             }))
         );
@@ -246,13 +248,16 @@ mod tests {
             tally(&[(0, 2, Ok(Q))]).crc(None),
             tally(&[(0, 1, Ok(flipped))]).crc(None),
             tally(&[(0, 1, Err(Unreadable))]).crc(None),
-            tally(&[(0, 1, Ok(Q))]).crc(Some(0)),
-            tally(&[(0, 1, Ok(Q))]).crc(Some(1)),
+            tally(&[(0, 1, Ok(Q))]).crc(Nonce::new(0x0100_0000)),
+            tally(&[(0, 1, Ok(Q))]).crc(Nonce::new(1)),
             Tally { pages: 5, ..tally(&[(0, 1, Ok(Q))]) }.crc(None),
         ] {
             assert_ne!(other, base);
         }
-        assert_ne!(tally(&[(0, 1, Ok(Q))]).crc(Some(1)), tally(&[(0, 1, Ok(Q))]).crc(Some(2)));
+        assert_ne!(
+            tally(&[(0, 1, Ok(Q))]).crc(Nonce::new(1)),
+            tally(&[(0, 1, Ok(Q))]).crc(Nonce::new(2))
+        );
         assert_eq!(
             Tally::new(4).crc(None),
             !crc32_continue(crc32_continue(0xFFFF_FFFF, &[0]), &[4, 0])
@@ -273,6 +278,7 @@ mod tests {
             "[dump] end 2 crc 0000000A recording none pages 4",
             "[dump] end 2 crc 0x0000000A recording",
             "[dump] end 2 crc 0x0000000A recording x pages 4",
+            "[dump] end 2 crc 0x0000000A recording 0 pages 4",
             "[dump] end 2 crc 0x0000000A recorded none pages 4",
             "[dump] end 2 sum 0x0000000A recording none pages 4",
             "[dump] end x crc 0x0000000A recording none pages 4",

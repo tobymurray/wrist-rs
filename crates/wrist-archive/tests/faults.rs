@@ -20,7 +20,7 @@ use wrist_flash::plan::crc32;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
-use wrist_workout::{Header, Log, Start, Summary};
+use wrist_workout::{Header, Log, Nonce, Start, Summary};
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -135,7 +135,7 @@ fn made(id: u32, fit: usize, raw: usize) -> Made {
     };
     let (fit, raw) = (bytes(fit, 0), bytes(raw, 0x55));
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_790_000_000 + id,
         zone_quarters: Some(-20),
         sport: 10,
@@ -204,11 +204,11 @@ fn check(a: &mut Fake, made: &[Made]) -> Vec<u32> {
         assert!(try_bytes(a, r, true).unwrap() == m.raw, "record {} keeps its quad-words", r.seq);
     }
     assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
-    all.iter().map(|r| r.header().id).collect()
+    all.iter().map(|r| r.header().nonce.get()).collect()
 }
 
 fn holds(a: &mut Fake, m: &Made) -> bool {
-    let held = common::holds(a, m.new.header, m.new.raw).unwrap();
+    let held = common::holds(a, m.new.header).unwrap();
     assert!(!matches!(held, Holds::Unread(_)));
     held != Holds::No
 }
@@ -228,7 +228,7 @@ fn a_dead_data_sector_fails_its_own_records_reads_and_no_others() {
     let mut a = mount(&rig);
     assert_eq!(held(&mut a), records);
     for r in &records {
-        let m = &all[r.header().id as usize - 1];
+        let m = &all[r.header().nonce.get() as usize - 1];
         match try_bytes(&mut a, r, false) {
             Ok(fit) => assert!(r.seq != 3 && fit == m.fit),
             Err(e) => assert_eq!((r.seq, e), (3, Error::Card(Fault::Unreadable(dead)))),
@@ -430,7 +430,7 @@ fn a_read_that_fails_or_misreads_in_an_append_costs_nothing_more() {
     for n in [1, 5, 9, 17] {
         let all = activities(n as u32 + 1);
         let card = holding(&all, n);
-        let (new, id) = (&all[n], all[n].new.header.id);
+        let (new, id) = (&all[n], all[n].new.header.nonce.get());
         let rig = Rig::new(card.clone());
         let mut a = mount(&rig);
         let before = check(&mut a, &all);
@@ -478,7 +478,7 @@ fn workout(log: &mut Log<FakeFlash>, seconds: u32) -> (Summary, Vec<u8>) {
         channels: Channels::HEART_RATE,
         zone_quarters: Some(-20),
     };
-    let id = log.start(start).unwrap();
+    let id = log.begin(start).unwrap();
     for t in 0..seconds {
         log.heart_rate(t, Some(100 + (t % 70) as u8)).unwrap();
     }

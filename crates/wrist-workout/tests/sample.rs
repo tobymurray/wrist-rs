@@ -23,10 +23,10 @@ impl Sink for Bytes {
 #[test]
 fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
-    let old = log.start(Plan::from(Kind::Cardio).start(1_764_590_400, Some(-20))).unwrap();
+    let old = log.begin(Plan::from(Kind::Cardio).start(1_764_590_400, Some(-20))).unwrap();
     log.heart_rate(0, Some(120)).unwrap();
     log.stop(1).unwrap();
-    let id = log.start(Plan::new(Kind::Cardio, true).start(1_764_590_500, Some(-20))).unwrap();
+    let id = log.begin(Plan::new(Kind::Cardio, true).start(1_764_590_500, Some(-20))).unwrap();
     let frames = [
         Sample {
             heart_rate: Some(150),
@@ -119,7 +119,7 @@ fn a_frame_is_its_channels_widths_and_unknown_channels_hold_none() {
 #[test]
 fn a_route_exports_its_distance_into_records_and_the_summary() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
-    let id = log.start(Plan::new(Kind::Cardio, true).start(1_764_590_500, None)).unwrap();
+    let id = log.begin(Plan::new(Kind::Cardio, true).start(1_764_590_500, None)).unwrap();
     let at = |lat: i32, lon: i32| Some((450_000_000 + lat * 10_000, -750_000_000 + lon * 10_000));
     for (second, position) in [at(0, 0), at(1, 0), None, at(1, 2), at(0, 3)].into_iter().enumerate()
     {

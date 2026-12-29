@@ -8,7 +8,7 @@ use wrist_archive::fake::{turns, Alone, FakeCard};
 use wrist_archive::{claim, Archive, AreaId, Facts, File, New, Raw, Sector, Shape, Volume};
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -24,7 +24,7 @@ fn main() {
         let fit = std::fs::read(path).unwrap();
         let raw = [7; 16];
         let header = Header {
-            id,
+            nonce: Nonce::new(id).unwrap(),
             start_utc: 1_798_000_000 + id * 3600,
             zone_quarters: Some(-20),
             sport: 10,

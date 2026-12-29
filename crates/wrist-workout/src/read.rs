@@ -8,6 +8,9 @@ use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY, QUAD,
     QUADS_PER_PAGE, RETIRE_LAST, SAMPLE_BYTES,
 };
+use crate::name::Nonce;
+#[cfg(any(test, feature = "std"))]
+use crate::name::WorkoutId;
 use crate::record::Recent;
 use crate::sample::Sample;
 
@@ -24,7 +27,7 @@ pub struct Loc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageState {
     /// One of ours, in the ring at `seq`, starting with the rest of `continuing`.
-    Valid { seq: u32, continuing: Option<u32> },
+    Valid { seq: u32, continuing: Option<Nonce> },
     /// Retired, erased, torn, another format's, another ring's or someone else's: not in the ring.
     Other,
 }
@@ -52,25 +55,20 @@ pub(crate) struct Ring {
     /// The head holds a retire mark: the page after the head, the oldest, is being taken and is
     /// not read, whatever it still holds.
     pub retired: bool,
-    /// The highest activity a page header continues: a number in use even when its header
-    /// has gone.
-    pub continued: Option<u32>,
 }
 
 impl Ring {
     pub(crate) fn read<F: Flash>(f: &mut F) -> Self {
         let n = f.pages();
         let mut newest: Option<(u32, u16)> = None;
-        let mut continued: Option<u32> = None;
         for page in 0..n {
-            if let PageState::Valid { seq, continuing } = page_state(f, page) {
+            if let PageState::Valid { seq, .. } = page_state(f, page) {
                 newest = newest.max(Some((seq, page)));
-                continued = continued.max(continuing);
             }
         }
         let head = newest.map(|(seq, page)| (page, seq));
         let retired = head.is_some_and(|(page, _)| retire_marks(f, page) > 0);
-        Self { n, head, retired, continued }
+        Self { n, head, retired }
     }
 
     /// The page `k` places after the head: 1 is the oldest, `n` the head.
@@ -102,7 +100,7 @@ pub(crate) fn retire_marks<F: Flash>(f: &mut F, page: u16) -> usize {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Item {
     /// A page of the ring begins, continuing `continuing`.
-    Page { continuing: Option<u32> },
+    Page { continuing: Option<Nonce> },
     /// A page that is not in the ring where one should be: what came before it is cut off.
     Gap,
     /// A quad-word that is not an entry and not erased.
@@ -416,7 +414,7 @@ impl Decoder {
         emit: &mut impl FnMut(Event) -> Result<(), E>,
     ) -> Result<Taken, E> {
         Ok(match item {
-            Item::Page { continuing } if continuing == Some(self.header.id) => Taken::Nothing,
+            Item::Page { continuing } if continuing == Some(self.header.nonce) => Taken::Nothing,
             Item::Page { .. } | Item::Gap | Item::Entry(_, Entry::Activity(_)) => {
                 self.ending = Ending::Cut;
                 Taken::Ends(None)
@@ -625,12 +623,12 @@ pub fn list<F: Flash>(f: &mut F, found: impl FnMut(&Summary)) {
     each(f, found);
 }
 
-/// The activity numbered `id`, if the log holds it, reading every page in one go.
+/// The activity named `id`, if the log holds it, reading every page in one go.
 #[cfg(any(test, feature = "std"))]
-pub fn find<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
+pub fn find<F: Flash>(f: &mut F, id: WorkoutId) -> Option<Summary> {
     let mut hit = None;
     each(f, |s| {
-        if s.header.id == id {
+        if s.header.id() == id {
             hit = Some(*s);
         }
     });
@@ -651,8 +649,7 @@ fn each<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
     }
 }
 
-/// Whether the activity `s` lists is still at its place, by its whole header: an erased log
-/// numbers from 1 again.
+/// Whether the activity `s` lists is still at its place, by its whole header.
 pub(crate) fn is_there<F: Flash>(f: &mut F, s: &Summary) -> bool {
     read_quad(f, s.at.page, s.at.quad) == Quad::Entry(Entry::Activity(s.header))
 }
@@ -758,8 +755,6 @@ pub struct Recovery {
     /// programmed, which may be a new page, or `None` if it was not. Unclosed, the activity
     /// reads as ending at its last sample all the same.
     pub close: Option<(Loc, [u8; QUAD])>,
-    /// The number the next activity takes.
-    pub next_id: u32,
     /// Where the next entry goes in the head page: one quad-word past the last that is not
     /// erased (two past a header, whose mark's place follows it), since a program a reset
     /// interrupted may read as erased and still refuse a second program. Past [`LAST_ENTRY`]
@@ -770,26 +765,17 @@ pub struct Recovery {
     pub(crate) recent: Recent,
 }
 
-/// The number after `last`, or 1 for none. `u32::MAX` is never one: a page header uses it for
-/// none.
-pub(crate) fn next_id(last: Option<u32>) -> u32 {
-    last.map_or(1, |m| m.saturating_add(1).min(u32::MAX - 1))
-}
-
 /// What recovery would do to `f`, which it only reads.
 pub fn recover<F: Flash>(f: &mut F) -> Recovery {
     let ring = Ring::read(f);
     let mut last: Option<Summary> = None;
-    let mut max_id: Option<u32> = None;
     let mut recent = Recent::new();
     each(f, |s| {
-        max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
         if s.ending != Ending::Open {
             recent.push(s.duration, s.at.page);
         }
     });
-    let next_id = next_id(max_id.max(ring.continued));
     let next = ring.head.map(|(page, _)| {
         // Past the entries only retire marks go, each where it reads erased: an ECC error there
         // takes no room from them.
@@ -808,18 +794,5 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         }
         _ => None,
     };
-    Recovery { last, close, next_id, next, head_seq: ring.head.map(|(_, s)| s), recent }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::next_id;
-
-    #[test]
-    fn ids_never_reach_the_none_value() {
-        assert_eq!(next_id(None), 1);
-        assert_eq!(next_id(Some(6)), 7);
-        assert_eq!(next_id(Some(u32::MAX - 2)), u32::MAX - 1);
-        assert_eq!(next_id(Some(u32::MAX - 1)), u32::MAX - 1);
-    }
+    Recovery { last, close, next, head_seq: ring.head.map(|(_, s)| s), recent }
 }

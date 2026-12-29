@@ -35,7 +35,8 @@ pub enum FakeError {
     /// No such page or quad-word.
     OutOfRange,
     /// The flash reported an error, as [`FakeFlash::fail_after`] asked: a program leaves its
-    /// quad-word reading erased and refusing another, an erase leaves the page as it was.
+    /// quad-word reading erased and refusing another, an erase leaves the page as it was. Or as
+    /// [`FakeFlash::misreport_after`] did, the program done.
     Failed,
 }
 
@@ -71,6 +72,7 @@ pub struct FakeFlash {
     rng: u64,
     reprograms: u32,
     failing: Vec<u64>,
+    misreporting: Vec<u64>,
 }
 
 impl core::fmt::Debug for FakeFlash {
@@ -96,6 +98,7 @@ impl FakeFlash {
             rng: seed | 1,
             reprograms: 0,
             failing: Vec::new(),
+            misreporting: Vec::new(),
         }
     }
 
@@ -145,6 +148,12 @@ impl FakeFlash {
     /// with no reset; each call adds one.
     pub fn fail_after(&mut self, n: u64) {
         self.failing.push(self.ops.saturating_add(n.max(1)));
+    }
+
+    /// Programs the `n`th program or erase from now (1 is the next), if a program, whole, and
+    /// reports [`FakeError::Failed`] all the same; each call adds one.
+    pub fn misreport_after(&mut self, n: u64) {
+        self.misreporting.push(self.ops.saturating_add(n.max(1)));
     }
 
     /// Whether a tear has happened and the watch is waiting to restart.
@@ -255,6 +264,9 @@ impl Flash for FakeFlash {
         let old = p.data[i];
         p.data[i] = core::array::from_fn(|k| old[k] & data[k]);
         p.programmed[i] = true;
+        if self.misreporting.contains(&self.ops) {
+            return Err(FakeError::Failed);
+        }
         Ok(())
     }
 

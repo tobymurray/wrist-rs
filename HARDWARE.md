@@ -766,6 +766,23 @@ On battery ([`apps/standalone-boot/src/power.rs`](apps/standalone-boot/src/power
 What stays on is what the face needs: the panel and its light, the buttons, I2C1 to the
 PMIC, gauge and USB-PD controller, the RTC and LPTIM1, LPTIM3 and LPTIM4 on the LSE, the IWDG, and SWD.
 
+## Random number generator
+
+[`nonce.rs`](apps/standalone-boot/src/nonce.rs) draws one number ahead of each workout's start. From
+RM0456 48 and DS13543, none of it measured on the watch yet:
+
+- `RNGSEL` resets to HSI48, the 48 MHz clock ST validated the generator with. HSI48 starts in
+  2.5 us, 6 us at most, and draws 350 uA; nothing else here uses it. The generator does not run in
+  Stop 2.
+- Table 464's configuration C is `NISTC` 0, `RNG_CONFIG1` 0x0F, `RNG_CONFIG2` 0, `RNG_CONFIG3` 0xD,
+  no divider, and 0xAAC7 in `RNG_HTCR`, whose reset value is another. Each counts only if written
+  with `CONDRST` set. `RNG_CONFIG2` 1 is for low power: the oscillators then stop with `RNGEN`.
+- By RM0456 48.5 the first number comes about 85 us after a reset at these clocks.
+- A failed noise test sets `SEIS` and `RNG_DR` may then read 0; a failed clock sets `CEIS`. A reset
+  clears both, so each draw begins with one.
+- `RNGEN` goes off two of the generator's clocks before its clock does (RM0456 48.3.8). Between draws
+  `RNGEN` in `RCC_AHB2ENR1` (bit 18) and `HSI48ON` in `RCC_CR` (bit 12) read 0 in `report`.
+
 ## Concept2 PM5 rowing recording on USB
 
 Installs 703–704 (2026-12-12), local `workout/concept2` on the experimental settings base:

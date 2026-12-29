@@ -14,7 +14,7 @@ use wrist_archive::fake::{FakeCard, Fault};
 use wrist_archive::{Archive, AreaId, Error, Facts, File, New, Raw, Sector};
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 
@@ -26,7 +26,7 @@ fn file(id: u32, len: usize) -> Vec<u8> {
 fn append(a: &mut Archive<FakeCard>, id: u32, len: usize) -> Result<u32, Error<Fault>> {
     let (fit, raw) = (file(id, len), [id.to_le_bytes()[0]; 32]);
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_798_057_805 + id * 60,
         zone_quarters: Some(-20),
         sport: if id % 2 == 1 { 75 } else { 15 },

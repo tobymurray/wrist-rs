@@ -14,7 +14,7 @@ use wrist_archive::{
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
-use wrist_workout::Header;
+use wrist_workout::{Header, Nonce};
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -53,7 +53,7 @@ fn made(id: u32, fit: usize, raw: usize) -> Made {
     };
     let (fit, raw) = (bytes(fit, 0), bytes(raw, 0x55));
     let header = Header {
-        id,
+        nonce: Nonce::new(id).unwrap(),
         start_utc: 1_790_000_000 + id,
         zone_quarters: Some(-20),
         sport: 10,
@@ -81,7 +81,7 @@ fn append(a: &mut Fake, m: &Made) -> Result<u32, Error<Fault>> {
 }
 
 fn holds(a: &mut Fake, new: &New) -> Holds {
-    common::holds(a, new.header, new.raw).unwrap()
+    common::holds(a, new.header).unwrap()
 }
 
 fn bytes(a: &mut Fake, r: &Record, raw: bool) -> Vec<u8> {
@@ -111,7 +111,7 @@ fn check(a: &mut Fake, made: &[Made]) -> Vec<u32> {
         assert!(bytes(a, r, true) == m.raw, "record {} keeps its quad-words", r.seq);
     }
     assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
-    all.iter().map(|r| r.header().id).collect()
+    all.iter().map(|r| r.header().nonce.get()).collect()
 }
 
 #[test]
@@ -127,14 +127,6 @@ fn what_is_archived_reads_back_after_a_mount() {
     assert_eq!(check(&mut a, &all), [4, 5, 9]);
     let Holds::Record(found) = holds(&mut a, &all[1].new) else { panic!("held") };
     assert_eq!((found.seq, found.exported), (2, false));
-    assert_eq!(
-        holds(&mut a, &New { raw: Raw { crc: 1, ..all[1].new.raw }, ..all[1].new }),
-        Holds::No
-    );
-    assert_eq!(
-        holds(&mut a, &New { raw: Raw { len: 4080, ..all[1].new.raw }, ..all[1].new }),
-        Holds::No
-    );
     assert_eq!(holds(&mut a, &made(6, 1, 16).new), Holds::No);
 }
 
@@ -303,9 +295,10 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
                 let mut a = mount(torn);
                 let ids = check(&mut a, &all);
                 let kept: Vec<u32> =
-                    ids.iter().copied().filter(|&id| id != new.new.header.id).collect();
+                    ids.iter().copied().filter(|&id| id != new.new.header.nonce.get()).collect();
                 assert!(
-                    kept == before || after.ends_with(&[&kept[..], &[new.new.header.id]].concat()),
+                    kept == before
+                        || after.ends_with(&[&kept[..], &[new.new.header.nonce.get()]].concat()),
                     "cut {cut} {tear:?}: {before:?} became {ids:?}"
                 );
                 let there = holds(&mut a, &new.new);
@@ -327,9 +320,9 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
                 if let Holds::Unread(begun) = there {
                     assert_eq!(seq, begun);
                 }
-                assert_eq!(check(&mut a, &all).last(), Some(&new.new.header.id));
+                assert_eq!(check(&mut a, &all).last(), Some(&new.new.header.nonce.get()));
                 let mut a = mount(a.into_inner());
-                assert_eq!(check(&mut a, &all).last(), Some(&new.new.header.id));
+                assert_eq!(check(&mut a, &all).last(), Some(&new.new.header.nonce.get()));
             }
         }
     }
@@ -557,7 +550,7 @@ proptest! {
             prop_assert_eq!(result.is_ok(), !cut);
             a = if remount || cut { mount(card) } else { mount_through(card) };
             let after = check(&mut a, &all);
-            let old: Vec<u32> = after.iter().copied().filter(|&id| id != m.new.header.id).collect();
+            let old: Vec<u32> = after.iter().copied().filter(|&id| id != m.new.header.nonce.get()).collect();
             // The last write may have been made before the power went.
             prop_assert!(old.len() < after.len() || result.is_err());
             let commit = spoiled.is_some_and(|at| at < 2048 + 4 * SLOTS && at % 4 == 1);

@@ -26,7 +26,7 @@ use wrist_flash::plan::crc32;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
-use wrist_workout::{Log, Start, Summary};
+use wrist_workout::{Log, Nonce, Start, Summary};
 
 const PLACE: u32 = 409_600;
 const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(70)));
@@ -233,7 +233,7 @@ fn workouts(n: u32, seconds: u32) -> (Log<FakeFlash>, Vec<Summary>) {
                 channels: Channels::HEART_RATE,
                 zone_quarters: Some(-20),
             };
-            let id = log.start(start).unwrap();
+            let id = log.begin(start).unwrap();
             for t in 0..seconds {
                 log.heart_rate(t, Some(100 + ((t + n) % 70) as u8)).unwrap();
             }
@@ -369,7 +369,7 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
             assert_eq!(held.len(), kept.borrow().len() + parts.borrow().len());
             for (s, seq) in all.iter().zip(kept.borrow().iter()) {
                 let VecSink(fit) =
-                    write_fit(&mut log.clone(), s.header.id, &FIT, VecSink::default()).unwrap();
+                    write_fit(&mut log.clone(), s.header.id(), &FIT, VecSink::default()).unwrap();
                 assert!(held.iter().any(|(r, bytes)| r.seq == *seq && *bytes == fit));
             }
         }
@@ -488,7 +488,7 @@ fn a_recorder_is_held_up_by_no_walk() {
     let bytes = [7; 116];
     for id in 1..=900 {
         let header = wrist_workout::Header {
-            id,
+            nonce: Nonce::new(id).unwrap(),
             start_utc: 1_798_057_805,
             zone_quarters: None,
             sport: 10,
@@ -696,11 +696,15 @@ fn whoever_is_dropped_at_any_wait_leaves_the_rest_to_go_on() {
                 let of = |id: u32| {
                     now.iter()
                         .filter(|(r, _)| {
-                            matches!(r.what, What::Workout { header, .. } if header.id == id)
+                            matches!(r.what, What::Workout { header, .. } if header.nonce.get() == id)
                         })
                         .count()
                 };
-                assert_eq!((of(all[0].header.id), of(all[1].header.id)), (1, 1), "{what}");
+                assert_eq!(
+                    (of(all[0].header.nonce.get()), of(all[1].header.nonce.get())),
+                    (1, 1),
+                    "{what}"
+                );
                 assert!(now.iter().any(|(r, _)| r.seq == kept), "{what}");
                 let part = now.iter().find(|(r, _)| r.seq == parts[0]).unwrap();
                 assert!(part.1 == recorded(0, 9 * 4096 + 9), "{what}");

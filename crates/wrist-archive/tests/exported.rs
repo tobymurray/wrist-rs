@@ -105,7 +105,7 @@ impl Bench {
     /// Records `script` and keeps it: its number in the archive.
     fn keep(&mut self, script: &Script) -> u32 {
         let mut log = self.log.take().unwrap();
-        let id = log.start(script.plan.start(script.utc, script.zone)).unwrap();
+        let id = log.begin(script.plan.start(script.utc, script.zone)).unwrap();
         for step in &script.steps {
             match *step {
                 Second(t, sample) => log.record(t, sample).unwrap(),

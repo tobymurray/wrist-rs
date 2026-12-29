@@ -10,6 +10,8 @@
 
 use fit_encoder::Crc;
 
+use crate::name::{Nonce, WorkoutId};
+
 /// The bytes the flash programs at once.
 pub const QUAD: usize = wrist_flash::plan::QUADWORD;
 /// The bytes one erase clears.
@@ -164,8 +166,8 @@ pub const fn reading(byte: u8) -> Option<u8> {
 /// What an activity's header holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// The activity's number, one more than the last the log held.
-    pub id: u32,
+    /// The number drawn for the activity: with its start, its name.
+    pub nonce: Nonce,
     /// The wall clock at the start, Unix seconds.
     pub start_utc: u32,
     /// FIT's `sport`.
@@ -176,6 +178,14 @@ pub struct Header {
     pub channels: Channels,
     /// The local zone's offset from UTC in quarter hours, if known.
     pub zone_quarters: Option<i8>,
+}
+
+impl Header {
+    /// The activity's name.
+    #[must_use]
+    pub const fn id(&self) -> WorkoutId {
+        WorkoutId { start_utc: self.start_utc, nonce: self.nonce }
+    }
 }
 
 /// A marker: something that happened at a time, in seconds since the start.
@@ -196,8 +206,9 @@ pub enum Marker {
 /// One quad-word's meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// A page's header: where it falls in a ring of `ring` pages, and the activity it continues.
-    Page { seq: u32, continuing: Option<u32>, ring: u16 },
+    /// A page's header: where it falls in a ring of `ring` pages, and the activity it continues,
+    /// by its nonce: a page header has no room for the whole name.
+    Page { seq: u32, continuing: Option<Nonce>, ring: u16 },
     /// In the head: the page after it is being erased, and is not read.
     Retire,
     /// An activity starts.
@@ -212,10 +223,10 @@ pub enum Entry {
     /// The wall clock was stepped by `delta` seconds at `elapsed`; the activity's own seconds
     /// are not.
     Clock { elapsed: u32, delta: i32 },
-    /// In the quad-word after the header of activity `id`: it was archived (copied off the
+    /// In the quad-word after the header of activity `nonce`: it was archived (copied off the
     /// watch, or given up), so the ring may drop it. Programmed once; that quad-word anything
     /// but erased marks it, torn or not.
-    Archived { id: u32 },
+    Archived { nonce: Nonce },
 }
 
 /// What a quad-word read as.
@@ -286,12 +297,12 @@ impl Entry {
                 p[..4].copy_from_slice(&MAGIC);
                 p[4] = FORMAT_VERSION;
                 put_u32(&mut p, 5, seq);
-                put_u32(&mut p, 9, continuing.unwrap_or(NONE_U32));
+                put_u32(&mut p, 9, continuing.map_or(NONE_U32, Nonce::get));
                 KIND_PAGE
             }
             Self::Retire => KIND_RETIRE,
             Self::Activity(h) => {
-                put_u32(&mut p, 0, h.id);
+                put_u32(&mut p, 0, h.nonce.get());
                 put_u32(&mut p, 4, h.start_utc);
                 p[8] = h.sport;
                 p[9] = h.sub_sport;
@@ -328,8 +339,8 @@ impl Entry {
                 put_u32(&mut p, 4, u32::from_le_bytes(delta.to_le_bytes()));
                 KIND_CLOCK
             }
-            Self::Archived { id } => {
-                put_u32(&mut p, 0, id);
+            Self::Archived { nonce } => {
+                put_u32(&mut p, 0, nonce.get());
                 KIND_ARCHIVED
             }
         };
@@ -353,23 +364,26 @@ impl Quad {
             p.copy_from_slice(s);
         }
         let marker = |marker| Self::Entry(Entry::Marker { marker, elapsed: u32_at(&p, 0) });
+        let nonce = Nonce::new(u32_at(&p, 0));
         match q[0] {
             KIND_PAGE if p[..4] == MAGIC => {
                 if p[4] != FORMAT_VERSION {
                     return Self::Foreign { version: p[4] };
                 }
-                let continuing = Some(u32_at(&p, 9)).filter(|&c| c != NONE_U32);
+                let continuing = Nonce::new(u32_at(&p, 9));
                 Self::Entry(Entry::Page { seq: u32_at(&p, 5), continuing, ring })
             }
             KIND_RETIRE => Self::Entry(Entry::Retire),
-            KIND_ACTIVITY => Self::Entry(Entry::Activity(Header {
-                id: u32_at(&p, 0),
-                start_utc: u32_at(&p, 4),
-                sport: p[8],
-                sub_sport: p[9],
-                channels: Channels(u16::from_le_bytes([p[10], p[11]])),
-                zone_quarters: Some(i8::from_le_bytes([p[12]])).filter(|&z| z != NO_ZONE),
-            })),
+            KIND_ACTIVITY => nonce.map_or(Self::Invalid, |nonce| {
+                Self::Entry(Entry::Activity(Header {
+                    nonce,
+                    start_utc: u32_at(&p, 4),
+                    sport: p[8],
+                    sub_sport: p[9],
+                    channels: Channels(u16::from_le_bytes([p[10], p[11]])),
+                    zone_quarters: Some(i8::from_le_bytes([p[12]])).filter(|&z| z != NO_ZONE),
+                }))
+            }),
             kind @ ..KIND_SAMPLES_END => {
                 let elapsed = u32::from_le_bytes([p[0], p[1], kind & TIME_HIGH, 0]);
                 let mut full = [0u8; SAMPLE_BYTES];
@@ -394,7 +408,9 @@ impl Quad {
                 elapsed: u32_at(&p, 0),
                 delta: i32::from_le_bytes(u32_at(&p, 4).to_le_bytes()),
             }),
-            KIND_ARCHIVED => Self::Entry(Entry::Archived { id: u32_at(&p, 0) }),
+            KIND_ARCHIVED => {
+                nonce.map_or(Self::Invalid, |nonce| Self::Entry(Entry::Archived { nonce }))
+            }
             _ => Self::Invalid,
         }
     }
@@ -408,7 +424,7 @@ mod tests {
 
     fn every_kind() -> [Entry; 14] {
         let header = Header {
-            id: 7,
+            nonce: Nonce::new(7).unwrap(),
             start_utc: 1_764_590_400,
             sport: 1,
             sub_sport: 45,
@@ -416,7 +432,7 @@ mod tests {
             zone_quarters: Some(-20),
         };
         [
-            Entry::Page { seq: 3, continuing: Some(7), ring: RING },
+            Entry::Page { seq: 3, continuing: Nonce::new(7), ring: RING },
             Entry::Page { seq: u32::MAX - 1, continuing: None, ring: RING },
             Entry::Retire,
             Entry::Activity(header),
@@ -429,7 +445,7 @@ mod tests {
             Entry::Marker { marker: Marker::Closed, elapsed: 3 },
             Entry::Clock { elapsed: 9, delta: -3600 },
             Entry::Clock { elapsed: 9, delta: i32::MIN },
-            Entry::Archived { id: 0xFFFF_FFFE },
+            Entry::Archived { nonce: Nonce::new(0xFFFF_FFFE).unwrap() },
         ]
     }
 
@@ -448,6 +464,18 @@ mod tests {
     fn erased_and_zeroed_flash_are_not_entries() {
         assert_eq!(Quad::decode(&[0xFF; QUAD], RING), Quad::Erased);
         assert_eq!(Quad::decode(&[0; QUAD], RING), Quad::Invalid);
+    }
+
+    /// Whole, but naming no activity: this crate never wrote it.
+    #[test]
+    fn a_header_without_a_nonce_is_not_an_entry() {
+        for n in [0, u32::MAX] {
+            let mut p = [0; PAYLOAD];
+            put_u32(&mut p, 0, n);
+            for kind in [KIND_ACTIVITY, KIND_ARCHIVED] {
+                assert_eq!(Quad::decode(&seal(kind, p, RING), RING), Quad::Invalid);
+            }
+        }
     }
 
     #[test]

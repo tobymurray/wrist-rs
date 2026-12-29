@@ -6,12 +6,16 @@ use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::{Kind, Plan};
-use wrist_workout::{Flash, Log, Start, MAX_PAGES};
+use wrist_workout::{Flash, Log, Nonce, Start, WorkoutId, MAX_PAGES};
 
 const START_UTC: u32 = 1_765_405_223;
 
+fn nonce(n: u32) -> Nonce {
+    Nonce::new(n).unwrap()
+}
+
 /// `f`'s pages as the watch prints them while recording `recording`.
-fn dump(f: &mut FakeFlash, recording: Option<u32>) -> String {
+fn dump(f: &mut FakeFlash, recording: Option<Nonce>) -> String {
     let mut out = String::from("[workout] noise before the dump\n");
     let mut tally = Tally::new(f.pages());
     for page in 0..f.pages() {
@@ -29,7 +33,7 @@ fn dump(f: &mut FakeFlash, recording: Option<u32>) -> String {
 fn log() -> Log<FakeFlash> {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
     let start = Plan::from(Kind::Cardio).start(START_UTC, Some(-20));
-    log.start(start).unwrap();
+    log.begin(start).unwrap();
     for s in 0..100 {
         log.heart_rate(s, (s % 7 != 3).then_some(120 + (s % 40) as u8)).unwrap();
         if s == 50 {
@@ -37,7 +41,7 @@ fn log() -> Log<FakeFlash> {
         }
     }
     log.stop(100).unwrap();
-    log.start(Start { utc: START_UTC + 3600, ..start }).unwrap();
+    log.begin(Start { utc: START_UTC + 3600, ..start }).unwrap();
     log.heart_rate(0, Some(90)).unwrap();
     log
 }
@@ -45,11 +49,11 @@ fn log() -> Log<FakeFlash> {
 #[test]
 fn a_dump_renders_byte_for_byte_as_the_watch_would() {
     let mut log = log();
-    let text = dump(log.flash(), Some(2));
+    let text = dump(log.flash(), Nonce::new(2));
     let o = FitOptions::new(Creator::una_watch(Some(60)));
-    let VecSink(want) = write_fit(log.flash(), 1, &o, VecSink::default()).unwrap();
+    let VecSink(want) = write_fit(log.flash(), WorkoutId { start_utc: START_UTC, nonce: nonce(1) }, &o, VecSink::default()).unwrap();
     let mut parsed = wrist_fit::parse(&text).unwrap();
-    let (got, summary) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
+    let (got, summary) = wrist_fit::render(&mut parsed, nonce(1), 60).unwrap();
     assert_eq!(got, want);
     assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-cardio-1.fit");
 }
@@ -57,12 +61,12 @@ fn a_dump_renders_byte_for_byte_as_the_watch_would() {
 #[test]
 fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
-    let id = log.start(Plan::from(Kind::Volleyball).start(START_UTC, Some(-20))).unwrap();
+    let id = log.begin(Plan::from(Kind::Volleyball).start(START_UTC, Some(-20))).unwrap();
     log.heart_rate(0, Some(125)).unwrap();
     log.stop(1).unwrap();
 
     let mut parsed = wrist_fit::parse(&dump(log.flash(), None)).unwrap();
-    let (_, summary) = wrist_fit::render(&mut parsed, id, 60).unwrap();
+    let (_, summary) = wrist_fit::render(&mut parsed, id.nonce, 60).unwrap();
     assert_eq!((summary.header.sport, summary.header.sub_sport), (75, 0));
     assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-volleyball-1.fit");
 }
@@ -71,23 +75,23 @@ fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
 fn activities_started_in_one_minute_have_a_file_each() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
     let start = Plan::from(Kind::Cardio).start(START_UTC, Some(-20));
-    log.start(start).unwrap();
+    log.begin(start).unwrap();
     log.stop(5).unwrap();
-    log.start(Start { utc: START_UTC + 9, ..start }).unwrap();
+    log.begin(Start { utc: START_UTC + 9, ..start }).unwrap();
     log.stop(5).unwrap();
     let mut parsed = wrist_fit::parse(&dump(log.flash(), None)).unwrap();
-    let (_, first) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
-    let (_, second) = wrist_fit::render(&mut parsed, 2, 60).unwrap();
+    let (_, first) = wrist_fit::render(&mut parsed, nonce(1), 60).unwrap();
+    let (_, second) = wrist_fit::render(&mut parsed, nonce(2), 60).unwrap();
     assert_ne!(wrist_fit::file_name(&first), wrist_fit::file_name(&second));
 }
 
 #[test]
 fn the_activity_being_recorded_or_one_missing_is_refused() {
     let mut log = log();
-    let mut parsed = wrist_fit::parse(&dump(log.flash(), Some(2))).unwrap();
-    assert!(wrist_fit::render(&mut parsed, 2, 60).unwrap_err().contains("being recorded"));
-    assert!(wrist_fit::render(&mut parsed, 1, 60).is_ok());
-    assert!(wrist_fit::render(&mut parsed, 3, 60).unwrap_err().contains("no activity 3"));
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), Nonce::new(2))).unwrap();
+    assert!(wrist_fit::render(&mut parsed, nonce(2), 60).unwrap_err().contains("being recorded"));
+    assert!(wrist_fit::render(&mut parsed, nonce(1), 60).is_ok());
+    assert!(wrist_fit::render(&mut parsed, nonce(3), 60).unwrap_err().contains("no activity 3"));
 }
 
 /// One a reset left open whose close was never programmed is not being recorded: it renders.
@@ -95,7 +99,7 @@ fn the_activity_being_recorded_or_one_missing_is_refused() {
 fn an_activity_left_open_with_nothing_recording_renders() {
     let mut log = log();
     let mut parsed = wrist_fit::parse(&dump(log.flash(), None)).unwrap();
-    let (_, summary) = wrist_fit::render(&mut parsed, 2, 60).unwrap();
+    let (_, summary) = wrist_fit::render(&mut parsed, nonce(2), 60).unwrap();
     assert_eq!(summary.ending, wrist_workout::Ending::Open);
 }
 
@@ -103,7 +107,7 @@ fn an_activity_left_open_with_nothing_recording_renders() {
 #[test]
 fn a_dump_that_did_not_arrive_whole_is_refused() {
     let mut log = log();
-    let text = dump(log.flash(), Some(2));
+    let text = dump(log.flash(), Nonce::new(2));
     let lines: Vec<&str> = text.lines().collect();
     let joined = |l: Vec<&str>| l.join("\n");
     let dropped = joined(lines.iter().copied().enumerate().filter(|&(i, _)| i != 3).map(|(_, l)| l).collect());
@@ -152,7 +156,7 @@ fn a_version_is_in_hundredths_unless_they_cannot_hold_it() {
 fn an_unreadable_quad_word_stays_unreadable() {
     let mut log = log();
     log.flash().make_unreadable(0, 5);
-    let mut parsed = wrist_fit::parse(&dump(log.flash(), Some(2))).unwrap();
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), Nonce::new(2))).unwrap();
     assert!(parsed.read(0, 5).is_err());
     assert_eq!(parsed.read(3, QUADS_PER_PAGE - 1), Ok([0xFF; QUAD]));
 }

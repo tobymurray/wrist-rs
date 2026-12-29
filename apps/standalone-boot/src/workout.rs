@@ -1,6 +1,7 @@
 //! The workout log, mounted at boot, and the workout being recorded into it: a sample once a
 //! second while one is, and nothing at all while none is.
 
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::cell::{Cell, RefCell};
 
@@ -16,9 +17,11 @@ use wrist_logic::debrief::{Debrief, Second, Strap};
 use wrist_logic::power::Charge;
 use wrist_nmea::Taker;
 use wrist_ble::profiles::concept2::Sample as RowingSample;
+#[cfg(feature = "emmc-write")]
+use wrist_archive::NextToKeep;
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{Ending, Error, Log, Scanned, Summary};
+use wrist_workout::{Ending, Error, Log, Nonce, Scanned, Summary, WorkoutId};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
@@ -30,7 +33,7 @@ use crate::rtc;
 use crate::uart::Uart;
 
 struct Session {
-    id: u32,
+    id: WorkoutId,
     plan: Plan,
     /// Indoor rowing's distance, counted from the PM5's reading at the start.
     rower: Option<Distance>,
@@ -47,9 +50,9 @@ struct Session {
 struct Workout {
     log: Log<Region>,
     session: Option<Session>,
-    /// The workout being recorded or the last one since boot, by id, fed only the seconds the log
+    /// The workout being recorded or the last one since boot, by name, fed only the seconds the log
     /// took.
-    debrief: Maybe<(u32, Debrief)>,
+    debrief: Maybe<(WorkoutId, Debrief)>,
 }
 
 /// Locked only around calls that never await.
@@ -82,9 +85,9 @@ fn selected(kind: Kind) -> Plan {
     Plan::new(kind, offers_route(kind) && GPS_SELECTED.load(Ordering::Relaxed))
 }
 
-/// The recording's id and whether it records a route, if one is recording.
+/// The recording's nonce and whether it records a route, if one is recording.
 pub fn recorded() -> Option<(u32, bool)> {
-    with(|w| w.session.as_ref().map(|s| (s.id, s.plan.gps()))).flatten()
+    with(|w| w.session.as_ref().map(|s| (s.id.nonce.get(), s.plan.gps()))).flatten()
 }
 
 /// Whether the workout being recorded records a route.
@@ -129,7 +132,7 @@ pub fn mount(uart: Uart, label: &str) {
                 None => uart.write_str("empty"),
                 Some(s) => {
                     uart.write_str("newest activity ");
-                    uart.write_u32(s.header.id);
+                    write_nonce(uart, s.header.nonce);
                     if s.ending == Ending::Open {
                         uart.write_str(", left open by a reset: closed at ");
                         uart.write_u32(s.duration);
@@ -185,9 +188,9 @@ fn ask(act: Act, plan: Plan) -> bool {
     }
 }
 
-/// The workout being recorded.
-fn recording_id() -> Option<u32> {
-    with(|w| w.session.as_ref().map(|s| s.id)).flatten()
+/// The workout being recorded, by its nonce.
+fn recording_nonce() -> Option<Nonce> {
+    with(|w| w.session.as_ref().map(|s| s.id.nonce)).flatten()
 }
 
 /// The kind of workout being recorded, if one is.
@@ -213,7 +216,7 @@ fn shown_rower() -> RowerState {
 
 /// `f` on the page's state, with the recording it follows.
 fn on_page<R>(f: impl FnOnce(&mut Page, Option<u32>) -> R) -> R {
-    let id = recording_id();
+    let id = recording_nonce().map(Nonce::get);
     PAGE.lock(|p| {
         let mut page = p.get();
         let r = f(&mut page, id);
@@ -285,7 +288,7 @@ fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
         if let Some(s) = &w.session {
             let elapsed_s = s.cadence.elapsed(now_ms);
             let next = s.started_ms.saturating_add(u64::from(elapsed_s).saturating_add(1) * 1_000);
-            let asking = page.asking(now_ms, Some(s.id));
+            let asking = page.asking(now_ms, Some(s.id.nonce.get()));
             let next = page.ends_ms().filter(|_| asking).map_or(next, |ends| ends.min(next));
             let route = s.plan.gps().then(|| crate::gnss::state(now_ms));
             (Recording::Running { elapsed_s, laps: s.laps, confirm: asking, route }, Some(next))
@@ -435,11 +438,11 @@ fn follow_clock(uart: Uart) {
         let Some(s) = w.session.as_mut() else { return };
         let utc = utc_of(rtc::seconds_of(local), zone.unwrap_or(s.zone_minutes));
         let Some(delta) = s.clock.step(utc, now) else { return };
-        let (id, elapsed) = (s.id, s.cadence.elapsed(now));
+        let (id, elapsed) = (s.id.nonce, s.cadence.elapsed(now));
         match w.log.clock_step(elapsed, delta) {
             Ok(()) => {
                 uart.write_str("[workout] ");
-                uart.write_u32(id);
+                write_nonce(uart, id);
                 uart.write_str(": the clock stepped by ");
                 write_i64(uart, i64::from(delta));
                 uart.write_line(" s");
@@ -460,7 +463,7 @@ fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
     changed();
     crate::wake_display();
     uart.write_str("[workout] ");
-    uart.write_u32(s.id);
+    write_nonce(uart, s.id.nonce);
     write_error(uart, " stopped", why);
     if let Err(e) = stopped {
         write_error(uart, "; its stop failed", e);
@@ -478,12 +481,11 @@ fn write_kept(uart: Uart) {
     }
 }
 
-fn write_debrief(uart: Uart, id: u32, d: &Debrief) {
-    use core::fmt::Write as _;
+fn write_debrief(uart: Uart, id: WorkoutId, d: &Debrief) {
     let line = |what: &dyn core::fmt::Display| {
         let mut out = uart.lines();
         out.write_str("[workout] ");
-        out.write_u32(id);
+        let _ = write!(out, "{}", id.nonce);
         out.write_str(": ");
         let _ = write!(out, "{what}");
         out.write_line("");
@@ -510,11 +512,11 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"dump" => dump(uart).await,
         rest => {
             let kind = rest.strip_prefix(b"start ").and_then(|word| Kind::from_word(word.trim_ascii()));
-            match (kind, rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok())) {
+            match (kind, rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok().and_then(Nonce::new))) {
                 (Some(kind), _) => {
                     start(uart, kind.into()).await;
                 }
-                (_, Some(id)) => mark(uart, id).await,
+                (_, Some(nonce)) => mark(uart, nonce).await,
                 _ => write_usage(uart),
             }
         }
@@ -534,15 +536,19 @@ pub fn write_usage(uart: Uart) {
     out.write_line("|gps]|stop|lap|list|dump|mark <id>]");
 }
 
+fn write_nonce(uart: Uart, nonce: Nonce) {
+    let _ = write!(uart.lines(), "{nonce}");
+}
+
 fn not_mounted(uart: Uart) {
     uart.write_line("[workout] the log is not mounted");
 }
 
 /// Seconds a start of `plan` records before the log drops one not archived, or the activity being
 /// recorded.
-fn room(plan: Plan) -> Option<Result<u32, u32>> {
+fn room(plan: Plan) -> Option<Result<u32, Nonce>> {
     with(|w| match &w.session {
-        Some(s) => Err(s.id),
+        Some(s) => Err(s.id.nonce),
         None => Ok(plan.room(w.log.headroom())),
     })
 }
@@ -551,13 +557,13 @@ async fn status(uart: Uart) {
     let now = now_ms();
     let bpm = heart_rate(now, recording().unwrap_or_default());
     let recording = with(|w| {
-        w.session.as_ref().map(|s| (s.id, s.cadence.elapsed(now), w.log.durable().unwrap_or_default().samples, w.log.buffered()))
+        w.session.as_ref().map(|s| (s.id.nonce, s.cadence.elapsed(now), w.log.durable().unwrap_or_default().samples, w.log.buffered()))
     });
     match recording {
         None => not_mounted(uart),
         Some(Some((id, elapsed, durable, buffered))) => {
             uart.write_str("[workout] recording ");
-            uart.write_u32(id);
+            write_nonce(uart, id);
             uart.write_str(" for ");
             uart.write_u32(elapsed);
             uart.write_str(" s; ");
@@ -584,7 +590,7 @@ async fn status(uart: Uart) {
     }
 }
 
-/// Starts a cardio workout, recording a route if `gps`: its id, or `None` if it did not start.
+/// Starts a cardio workout, recording a route if `gps`: its nonce, or `None` if it did not start.
 pub async fn start_cardio(uart: Uart, gps: bool) -> Option<u32> {
     if gps && !crate::gnss::available() {
         uart.write_line("[workout] not started: no GPS module");
@@ -600,16 +606,16 @@ async fn start(uart: Uart, plan: Plan) -> Option<u32> {
         on_page(|p, id| p.tried(id, started.err().flatten()));
     }
     crate::wake_display();
-    started.ok()
+    started.ok().map(Nonce::get)
 }
 
-/// The id started, or why not, `None` when another is recording.
-async fn try_start(uart: Uart, plan: Plan) -> Result<u32, Option<Refusal>> {
+/// The nonce of the one started, or why not, `None` when another is recording.
+async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
     let mounted = match room(plan) {
         None => false,
         Some(Err(id)) => {
             uart.write_str("[workout] not started: recording ");
-            uart.write_u32(id);
+            write_nonce(uart, id);
             uart.write_line(" already");
             return Err(None);
         }
@@ -627,8 +633,9 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<u32, Option<Refusal>> {
     let (true, Some((local, utc, start_utc)), None) = (mounted, clock, rower.and_then(RowerState::refusal)) else {
         return Err(refused(uart, mounted, clock.is_some(), rower));
     };
+    let (nonce, drawn) = crate::nonce::take();
     let started = with(|w| {
-        let id = w.log.start(plan.start(start_utc, zone.and_then(zone_quarters)))?;
+        let id = w.log.start(nonce, plan.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
         w.session = Some(Session {
             id,
@@ -642,7 +649,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<u32, Option<Refusal>> {
             fixes: Taker::default(),
         });
         w.debrief = Maybe::Full((id, Debrief::new(crate::power::run_from(now), crate::power::charge())));
-        Ok(id)
+        Ok(id.nonce)
     });
     match started {
         None => {
@@ -654,11 +661,11 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<u32, Option<Refusal>> {
             uart.write_line("");
             Err(Some(Refusal::Log))
         }
-        Some(Ok(id)) => {
+        Some(Ok(nonce)) => {
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");
-            uart.write_u32(id);
+            write_nonce(uart, nonce);
             uart.write_str(" (");
             uart.write_str(plan.kind().word());
             uart.write_str(if plan.gps() { " with GPS" } else { "" });
@@ -671,8 +678,8 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<u32, Option<Refusal>> {
                 }
                 None => uart.write_str(", zone unknown: taken as UTC"),
             }
-            uart.write_line("");
-            Ok(id)
+            uart.write_line(if drawn { "" } else { ", named without a random number" });
+            Ok(nonce)
         }
     }
 }
@@ -697,19 +704,19 @@ async fn catch_up(uart: Uart) {
     embassy_futures::yield_now().await;
 }
 
-/// Stops recording `id`, if it still is.
-pub async fn stop_recording(uart: Uart, id: u32) {
-    stop(uart, Some(id)).await;
+/// Stops the recording of this nonce, if it still is.
+pub async fn stop_recording(uart: Uart, nonce: u32) {
+    stop(uart, Some(nonce)).await;
 }
 
-/// Stops the recording, or only recording `only`.
+/// Stops the recording, or only the one of nonce `only`.
 async fn stop(uart: Uart, only: Option<u32>) {
     catch_up(uart).await;
     let now = now_ms();
     let stopped = with(|w| {
-        let s = w.session.take_if(|s| only.is_none_or(|id| s.id == id))?;
+        let s = w.session.take_if(|s| only.is_none_or(|n| s.id.nonce.get() == n))?;
         let elapsed = s.cadence.elapsed(now);
-        Some((s.id, elapsed, w.log.stop(elapsed)))
+        Some((s.id.nonce, elapsed, w.log.stop(elapsed)))
     });
     match stopped {
         None => not_mounted(uart),
@@ -718,7 +725,7 @@ async fn stop(uart: Uart, only: Option<u32>) {
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");
-            uart.write_u32(id);
+            write_nonce(uart, id);
             uart.write_str(" stopped at ");
             uart.write_u32(elapsed);
             uart.write_str(" s");
@@ -741,14 +748,14 @@ async fn lap(uart: Uart) {
         if result.is_ok() {
             s.laps += 1;
         }
-        Some((s.id, elapsed, result))
+        Some((s.id.nonce, elapsed, result))
     });
     match lapped {
         None => not_mounted(uart),
         Some(None) => uart.write_line("[workout] not recording"),
         Some(Some((id, elapsed, result))) => {
             uart.write_str("[workout] ");
-            uart.write_u32(id);
+            write_nonce(uart, id);
             match result {
                 Ok(()) => {
                     crate::wake_display();
@@ -781,17 +788,12 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
     }
 }
 
-/// The oldest finished workout after `last` that the log holds and has not been told is archived.
+/// The next finished workout after `last` that the log has not been told is archived.
 #[cfg(feature = "emmc-write")]
-pub async fn next_unarchived(last: u32) -> Option<Summary> {
-    let mut next = None;
-    each_activity(&mut next, |n| *n = None, |n, s| {
-        if n.is_none() && s.header.id > last && !s.archived && !s.recording {
-            *n = Some(*s);
-        }
-    })
-    .await;
-    next
+pub async fn next_unarchived(last: Option<WorkoutId>) -> Option<Summary> {
+    let mut next = NextToKeep::after(last);
+    each_activity(&mut next, |n| *n = NextToKeep::after(last), NextToKeep::take).await;
+    next.picked()
 }
 
 /// Whether a finished workout failed to be archived, for the workout page.
@@ -813,10 +815,10 @@ pub fn mark_archived(s: &Summary) -> bool {
     with(|w| w.log.mark_archived_at(s)).is_some_and(|marked| marked.is_ok())
 }
 
-async fn mark(uart: Uart, id: u32) {
+async fn mark(uart: Uart, nonce: Nonce) {
     let mut hit = None;
     let marked = if each_activity(&mut hit, |h| *h = None, |h, s| {
-        if s.header.id == id {
+        if s.header.nonce == nonce {
             *h = Some(*s);
         }
     })
@@ -830,11 +832,11 @@ async fn mark(uart: Uart, id: u32) {
         None => not_mounted(uart),
         Some(Ok(())) => {
             uart.write_str("[workout] ");
-            uart.write_u32(id);
+            write_nonce(uart, nonce);
             uart.write_line(" marked archived: the log may drop it");
             // Another try at one that fails may cost the oldest record.
             #[cfg(feature = "emmc-write")]
-            if next_unarchived(0).await.is_none() {
+            if next_unarchived(None).await.is_none() {
                 crate::keep::wake();
             }
         }
@@ -907,14 +909,14 @@ async fn dump(uart: Uart) {
             }
         }
     }
-    uart.write_line(tally.end(recording_id()).as_str());
+    uart.write_line(tally.end(recording_nonce()).as_str());
 }
 
 /// `[workout] 3: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.
 fn write_summary(uart: Uart, s: &Summary) {
     let h = &s.header;
     uart.write_str("[workout] ");
-    uart.write_u32(h.id);
+    write_nonce(uart, h.nonce);
     uart.write_str(" ");
     uart.write_str(Kind::label(h));
     uart.write_str(": ");

@@ -13,11 +13,15 @@ use common::{claim, Workout as _};
 use embassy_futures::block_on;
 use fit_encoder::VecSink;
 use wrist_archive::fake::{Alone, FakeCard, Fault, Tear};
-use wrist_archive::{keep, pass, Archive, AreaId, Card, Error, NotKept, Record, Sector, Shape};
+use wrist_archive::{
+    keep, pass, Archive, AreaId, Card, Error, NextToKeep, NotKept, Record, Sector, Shape,
+};
 use wrist_workout::fake::{FakeFlash, Tear as FlashTear};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{Channels, Entry, Quad};
-use wrist_workout::{raw, Flash, Header, Log, Scanned, Start, Summary, Unreadable};
+use wrist_workout::{
+    raw, Flash, Header, Log, Nonce, Scanned, Start, Summary, Unreadable, WorkoutId,
+};
 
 const PLACE: u32 = 409_600;
 const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(70)));
@@ -108,7 +112,7 @@ impl Truth {
     fn fit(&self) -> &[u8] {
         self.fit.get_or_init(|| {
             let mut copy = raw::log_of(&self.quads).unwrap();
-            write_fit(&mut copy, self.header.id, &FIT, VecSink::default()).unwrap().0
+            write_fit(&mut copy, self.header.id(), &FIT, VecSink::default()).unwrap().0
         })
     }
 }
@@ -132,8 +136,10 @@ struct Recorder {
     flash: Shared,
     log: Log<Shared>,
     /// The workout being recorded and its next second.
-    on: Option<(u32, u32)>,
+    on: Option<(WorkoutId, u32)>,
     starts: u32,
+    /// How many names it has given.
+    names: u32,
     truth: Vec<Truth>,
     /// Drops of workouts not archived that the log said of, and those of them since its mount.
     reported: u32,
@@ -151,6 +157,7 @@ impl Recorder {
             log,
             on: None,
             starts: 0,
+            names: 0,
             truth: Vec::new(),
             reported: 0,
             seen: 0,
@@ -173,7 +180,7 @@ impl Recorder {
         }
         for s in self.listed() {
             if !self.truth.iter().any(|t| t.header == s.header) {
-                self.finished(s.header.id);
+                self.finished(s.header.id());
             }
         }
     }
@@ -195,7 +202,7 @@ impl Recorder {
         all
     }
 
-    fn finished(&mut self, id: u32) {
+    fn finished(&mut self, id: WorkoutId) {
         let s = self.log.find(id).unwrap();
         let quads = quads_of(&mut self.flash, &s).unwrap();
         self.truth.push(Truth { header: s.header, quads, fit: OnceCell::new(), given_up: false });
@@ -210,7 +217,8 @@ impl Recorder {
             channels: Channels::HEART_RATE,
             zone_quarters: Some(-20),
         };
-        self.on = self.log.start(start).ok().map(|id| (id, 0));
+        self.names += 1;
+        self.on = self.log.start(nonce(self.names), start).ok().map(|id| (id, 0));
         self.note();
     }
 
@@ -247,7 +255,7 @@ impl Recorder {
     /// Marks the newest workout as one the wearer gave up.
     fn give_up(&mut self) {
         let Some(t) = self.truth.last_mut() else { return };
-        t.given_up = self.log.mark_archived(t.header.id).is_ok();
+        t.given_up = self.log.mark_archived(t.header.id()).is_ok();
     }
 
     /// The last quad-word that is not erased among `page`'s entries.
@@ -257,6 +265,11 @@ impl Recorder {
 }
 
 type Meanwhile = Box<dyn FnMut(u32, &mut Recorder)>;
+
+/// The `n`th nonce the watch draws: in no order, as its generator's are.
+fn nonce(n: u32) -> Nonce {
+    Nonce::new(n.wrapping_mul(0x9E37_79B1)).unwrap()
+}
 
 /// The watch: the recorder with its log, the card, and what the other tasks do at each point
 /// the keep task waits.
@@ -275,19 +288,19 @@ struct Watch {
 }
 
 /// `workout::next_unarchived`: a scan in slices, the other tasks running between them.
-fn next_unarchived(rec: &RefCell<Recorder>, tick: &Rc<dyn Fn()>, last: u32) -> Option<Summary> {
+fn next_unarchived(
+    rec: &RefCell<Recorder>,
+    tick: &Rc<dyn Fn()>,
+    last: Option<WorkoutId>,
+) -> Option<Summary> {
     loop {
-        let mut next = None;
+        let mut next = NextToKeep::after(last);
         let mut scan = rec.borrow_mut().log.scan();
         tick();
         loop {
-            let scanned = rec.borrow_mut().log.scan_step(&mut scan, 64, |s| {
-                if next.is_none() && s.header.id > last && !s.archived && !s.recording {
-                    next = Some(*s);
-                }
-            });
+            let scanned = rec.borrow_mut().log.scan_step(&mut scan, 64, |s| next.take(s));
             match scanned {
-                Scanned::Done => return next,
+                Scanned::Done => return next.picked(),
                 Scanned::PageTaken => break,
                 Scanned::More => tick(),
             }
@@ -297,7 +310,7 @@ fn next_unarchived(rec: &RefCell<Recorder>, tick: &Rc<dyn Fn()>, last: u32) -> O
 
 /// What a pass did with one workout.
 struct Put {
-    id: u32,
+    id: WorkoutId,
     kept: Result<u32, NotKept<Fault>>,
     told: bool,
 }
@@ -404,7 +417,7 @@ impl Watch {
                     rec.note();
                     marked
                 };
-                puts.push(Put { id: s.header.id, kept, told });
+                puts.push(Put { id: s.header.id(), kept, told });
                 kept.map(drop)
             },
         ));
@@ -462,8 +475,18 @@ impl Watch {
         for (r, fit, quads) in &records {
             let of = rec.truth.iter().find(|t| t.header == r.header());
             let of = of.unwrap_or_else(|| panic!("record {} is of no workout", r.seq));
-            assert!(fit == of.fit(), "record {} is not workout {}'s file", r.seq, r.header().id);
-            assert!(*quads == of.quads, "record {} is not workout {}'s log", r.seq, r.header().id);
+            assert!(
+                fit == of.fit(),
+                "record {} is not workout {}'s file",
+                r.seq,
+                r.header().nonce.get()
+            );
+            assert!(
+                *quads == of.quads,
+                "record {} is not workout {}'s log",
+                r.seq,
+                r.header().nonce.get()
+            );
         }
         let mut starts: Vec<u32> = records.iter().map(|(r, ..)| r.header().start_utc).collect();
         starts.dedup();
@@ -472,11 +495,15 @@ impl Watch {
         for s in &listed {
             let of = rec.truth.iter().find(|t| t.header == s.header);
             let given_up = of.is_some_and(|t| t.given_up);
-            let id = s.header.id;
+            let id = s.header.nonce.get();
             assert!(!s.archived || given_up || held(&s.header), "{id} is marked and not held");
             if let Some(of) = of {
                 let now = quads_of(&mut flash, s);
-                assert!(now.as_ref() == Some(&of.quads), "the log's {} changed", s.header.id);
+                assert!(
+                    now.as_ref() == Some(&of.quads),
+                    "the log's {} changed",
+                    s.header.nonce.get()
+                );
             }
         }
         let oldest = listed.iter().map(|s| s.header.start_utc).min();
@@ -484,7 +511,7 @@ impl Watch {
         for t in &rec.truth {
             if !t.given_up && !held(&t.header) && !listed.iter().any(|s| s.header == t.header) {
                 gone += 1;
-                let id = t.header.id;
+                let id = t.header.nonce.get();
                 assert!(oldest.is_none_or(|o| t.header.start_utc < o), "{id} is in neither store");
             }
         }
@@ -519,8 +546,9 @@ fn all_kept_once_and_marked(w: &mut Watch, n: usize, why: &str) {
 fn a_pass_keeps_each_finished_workout_once_oldest_first_and_marks_it() {
     let mut w = three();
     let puts = w.pass().unwrap();
-    let got: Vec<_> = puts.iter().map(|p| (p.id, p.kept, p.told)).collect();
-    assert_eq!(got, [(1, Ok(1), true), (2, Ok(2), true), (3, Ok(3), true)]);
+    let got: Vec<_> = puts.iter().map(|p| (p.id.nonce, p.kept, p.told)).collect();
+    let want = [1, 2, 3].map(|n| (nonce(n), Ok(n), true));
+    assert_eq!(got, want);
     assert!(w.pass().unwrap().is_empty());
     assert_eq!(w.check(), 3);
     let listed = w.rec().listed();
@@ -720,13 +748,13 @@ fn turned_at_each_wait(samples: u32, turns: &[Turn], every: u32, near: u32) -> E
             let puts = w.pass().unwrap();
             w.alone();
             let why = format!("{how:?} {after}");
-            match puts.iter().find(|p| p.id == s.header.id) {
+            match puts.iter().find(|p| p.id == s.header.id()) {
                 Some(Put { kept: Ok(_), told: true, .. }) => ends.told += 1,
                 Some(Put { kept: Ok(_), told: false, .. }) => {
                     ends.kept_untold += 1;
                     let there = w.flash.clone().read(s.at.page, s.at.quad).unwrap();
                     if let Quad::Entry(Entry::Activity(h)) = Quad::decode(&there, 3) {
-                        assert_ne!(h.id, s.header.id);
+                        assert_ne!(h.id(), s.header.id());
                         ends.replaced += 1;
                     }
                 }
@@ -739,7 +767,7 @@ fn turned_at_each_wait(samples: u32, turns: &[Turn], every: u32, near: u32) -> E
             let taken = w.flash.0.borrow().erases(0) > 1;
             assert!(taken || how == Turn::Slowly || after >= waits, "{why}");
             if taken {
-                let told = puts.iter().any(|p| p.id == s.header.id && p.told);
+                let told = puts.iter().any(|p| p.id == s.header.id() && p.told);
                 let dropped = w.rec().reported;
                 assert_eq!(dropped, u32::from(!told), "{why}: the log says what it dropped");
                 assert!(w.rec().listed().iter().all(|l| l.header != s.header), "{why}");
@@ -787,7 +815,11 @@ fn a_workout_being_recorded_is_left_until_it_ends_and_is_then_kept_once() {
         let mut w = one_and_one_recording();
         w.meanwhile(|_, _| {});
         let puts = w.pass().unwrap();
-        assert_eq!(puts.iter().map(|p| p.id).collect::<Vec<_>>(), [1], "not the one recording");
+        assert_eq!(
+            puts.iter().map(|p| p.id.nonce).collect::<Vec<_>>(),
+            [nonce(1)],
+            "not the one recording"
+        );
         w.step.get()
     };
     let mut in_the_pass = 0;
@@ -1005,20 +1037,21 @@ fn any_run_of_workouts_passes_and_cuts_loses_no_workout_and_keeps_none_twice() {
     }
 }
 
-/// The log is erased and numbers its workouts from 1 again: by another start, and by the same
-/// start with other samples.
+/// The log is erased, and what it records next shares a name's half with one the archive has: its
+/// nonce, or, the clock set back, its start.
 #[test]
-fn a_workout_with_a_number_the_archive_has_seen_is_kept_as_its_own() {
+fn a_workout_that_shares_half_a_name_with_one_archived_is_kept_as_its_own() {
     let mut w = Watch::new(4, 1);
     w.rec().workout(50);
     w.settle();
-    for (same_start, samples) in [(false, 50), (true, 51)] {
+    for (same_start, same_nonce) in [(false, true), (true, false)] {
         *w.flash.0.borrow_mut() = FakeFlash::new(4, 2);
         w.rec().boot(None);
         w.rec().starts -= u32::from(same_start);
-        w.rec().workout(samples);
+        w.rec().names -= u32::from(same_nonce);
+        w.rec().workout(50);
         let puts = w.pass().unwrap();
-        assert!(puts.iter().all(|p| p.id == 1 && p.kept.is_ok() && p.told), "{same_start}");
+        assert!(puts.len() == 1 && puts[0].kept.is_ok() && puts[0].told, "{same_start}");
     }
     let records = w.records();
     let rec = w.rec();
@@ -1027,7 +1060,9 @@ fn a_workout_with_a_number_the_archive_has_seen_is_kept_as_its_own() {
         assert_eq!(r.header(), of.header);
         assert!(*quads == of.quads && fit == of.fit(), "record {}", r.seq);
     }
-    assert_eq!(rec.truth[1].header, rec.truth[2].header);
+    let names = [0, 1, 2].map(|n| rec.truth[n].header.id());
+    assert_eq!(names[0].nonce, names[1].nonce);
+    assert_eq!(names[1].start_utc, names[2].start_utc);
 }
 
 #[test]

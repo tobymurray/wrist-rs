@@ -81,4 +81,4 @@ pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};
 pub use shared::{check, next, room, Checked, ErrorOf, Listed, Shared, State};
 pub use turns::{Pin, Reader, Turn, Turns};
 pub use volume::{File, Volume, LABEL};
-pub use workout::{keep, pass, Again, NotKept, Then};
+pub use workout::{keep, pass, Again, NextToKeep, NotKept, Then};

@@ -22,6 +22,7 @@ mod keep;
 mod lcd;
 mod mmio;
 mod modules;
+mod nonce;
 mod panel_dma;
 mod gnss;
 mod park;
@@ -475,6 +476,7 @@ fn main() -> ! {
         tasks.alarm.spawn(alarm::run().unwrap());
         tasks.alarm_saves.spawn(alarm::saves().unwrap());
         tasks.workout.spawn(workout::record().unwrap());
+        tasks.nonce.spawn(nonce::draws(p.RNG).unwrap());
         tasks.settings.spawn(settings::saves().unwrap());
         tasks.disk.spawn(disk::idle().unwrap());
         #[cfg(feature = "emmc-write")]
@@ -1863,6 +1865,7 @@ fn report_clocks(uart: Uart) -> RccNow {
     uart.write_reg("RCC_CFGR1   = ", cfgr1);
     uart.write_reg("RCC_CFGR2   = ", unsafe { read32(RCC_CFGR2) });
     uart.write_reg("RCC_CSR     = ", csr);
+    uart.write_reg("RCC_AHB2ENR1= ", unsafe { read32(RCC_AHB2ENR1) });
     uart.write_reg("RCC_CCIPR1  = ", unsafe { read32(RCC_CCIPR1) });
     uart.write_reg("RCC_CCIPR3  = ", unsafe { read32(RCC_CCIPR3) });
     uart.write_reg("FLASH_ACR   = ", unsafe { read32(FLASH_ACR) });

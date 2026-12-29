@@ -13,7 +13,7 @@ use wrist_workout::fit::{write_fit, write_fit_async, Creator, FitOptions, Render
 use wrist_workout::format::{Channels, Entry, Header, QUAD};
 use wrist_workout::raw::CopyError;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{raw, Flash, Log, Start, Summary, Unreadable};
+use wrist_workout::{raw, Flash, Log, Nonce, Start, Summary, Unreadable};
 
 const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(60)));
 
@@ -27,7 +27,7 @@ fn log(pages: u16) -> Log<FakeFlash> {
 
 /// `seconds` with pauses, laps, gaps and a clock step.
 fn record(log: &mut Log<FakeFlash>, channels: Channels, seconds: u32) -> Summary {
-    let id = log.start(start(channels)).unwrap();
+    let id = log.begin(start(channels)).unwrap();
     let mut t = 0;
     for n in 0..seconds {
         let position =
@@ -95,21 +95,21 @@ fn a_copy_renders_the_file_the_log_does() {
         record(&mut log, channels, 40);
         let s = record(&mut log, channels, seconds);
         record(&mut log, channels, 40);
-        let VecSink(fit) = write_fit(log.flash(), s.header.id, &FIT, VecSink::default()).unwrap();
+        let VecSink(fit) = write_fit(log.flash(), s.header.id(), &FIT, VecSink::default()).unwrap();
         let bytes = copied(log.flash(), &s).unwrap();
         assert_eq!(bytes.len() as u32 + 16, s.bytes, "all but the mark's place");
         let digest = block_on(raw::digest(log.flash(), &s, async || {})).unwrap();
         assert_eq!(digest, (bytes.len() as u32, wrist_flash::plan::crc32(&bytes)));
-        log.mark_archived(s.header.id).unwrap();
+        log.mark_archived(s.header.id()).unwrap();
         assert_eq!(copied(log.flash(), &s).unwrap(), bytes, "marked or not");
 
         let mut copy = raw::log_of(&bytes).unwrap();
         let first = Entry::Page { seq: 1, continuing: None, ring: copy.pages() };
         assert_eq!(copy.read(0, 0), Ok(first.encode()));
         assert_eq!((copy.program(0, 1, &[0; 16]), copy.erase(0)), (Err(()), Err(())));
-        let VecSink(again) = write_fit(&mut copy, s.header.id, &FIT, VecSink::default()).unwrap();
+        let VecSink(again) = write_fit(&mut copy, s.header.id(), &FIT, VecSink::default()).unwrap();
         assert!(again == fit, "{channels:?} {seconds}");
-        let found = wrist_workout::read::find(&mut copy, s.header.id).unwrap();
+        let found = wrist_workout::read::find(&mut copy, s.header.id()).unwrap();
         assert_eq!((found.duration, found.laps, found.damaged), (s.duration, s.laps, 0));
         assert_eq!(copied(&mut copy, &found).unwrap(), bytes);
     }
@@ -125,11 +125,11 @@ fn a_quad_word_that_does_not_read_costs_only_itself() {
     let s = record(&mut log, Channels::HEART_RATE, 600);
     let mut f = log.into_inner();
     f.make_unreadable(s.at.page, s.at.quad + 9);
-    let VecSink(fit) = write_fit(&mut f, s.header.id, &FIT, VecSink::default()).unwrap();
+    let VecSink(fit) = write_fit(&mut f, s.header.id(), &FIT, VecSink::default()).unwrap();
     let bytes = copied(&mut f, &s).unwrap();
     let mut copy = raw::log_of(&bytes).unwrap();
-    assert_eq!(wrist_workout::read::find(&mut copy, s.header.id).unwrap().damaged, 1);
-    let VecSink(again) = write_fit(&mut copy, s.header.id, &FIT, VecSink::default()).unwrap();
+    assert_eq!(wrist_workout::read::find(&mut copy, s.header.id()).unwrap().damaged, 1);
+    let VecSink(again) = write_fit(&mut copy, s.header.id(), &FIT, VecSink::default()).unwrap();
     assert!(again == fit);
 }
 
@@ -161,7 +161,7 @@ fn a_file_written_in_steps_is_the_same() {
     for (channels, seconds) in every_kind() {
         let mut log = log(16);
         let s = record(&mut log, channels, seconds);
-        let VecSink(fit) = write_fit(log.flash(), s.header.id, &FIT, VecSink::default()).unwrap();
+        let VecSink(fit) = write_fit(log.flash(), s.header.id(), &FIT, VecSink::default()).unwrap();
         let steps = Cell::new(0);
         let pace = async || {
             steps.set(steps.get() + 1);
@@ -179,7 +179,7 @@ fn a_file_written_in_steps_is_the_same() {
 fn another_activity_in_its_place_is_not_it() {
     let mut log = log(4);
     let there = record(&mut log, Channels::HEART_RATE, 100);
-    let s = Summary { header: Header { id: 9, ..there.header }, ..there };
+    let s = Summary { header: Header { nonce: Nonce::new(9).unwrap(), ..there.header }, ..there };
     assert_eq!(block_on(raw::digest(log.flash(), &s, async || {})), None);
     let mut handed = 0;
     let copy = raw::copy(
@@ -225,7 +225,7 @@ fn an_activity_the_ring_took_is_not_there() {
     let s = record(&mut log, Channels::HEART_RATE, 100);
     let before = block_on(raw::digest(log.flash(), &s, async || {})).unwrap();
     let mut gone = 0;
-    while log.find(s.header.id).is_some() {
+    while log.find(s.header.id()).is_some() {
         assert_eq!(block_on(raw::digest(log.flash(), &s, async || {})), Some(before));
         record(&mut log, Channels::HEART_RATE, 900);
         gone += 1;
@@ -267,9 +267,10 @@ impl Flash for Shared<'_> {
 fn replaced_at<T>(at: u32, read: impl Fn(&mut Shared<'_>, &Summary, &dyn Fn()) -> T) -> (T, u32) {
     let flash = RefCell::new(FakeFlash::new(3, 1));
     let log = RefCell::new(Log::mount(Shared(&flash)).unwrap().0);
-    let begin = |channels, seconds| {
+    let begin = |channels: Channels, seconds| {
         let mut log = log.borrow_mut();
-        let id = log.start(start(channels)).unwrap();
+        let nonce = Nonce::new(channels.bits().into()).unwrap();
+        let id = log.start(nonce, start(channels)).unwrap();
         for t in 0..seconds {
             let rower = Rower { distance_cm: Some(t * 420), ..Rower::default() };
             let heart_rate = Some(150 - (t / 22 % 50) as u8);

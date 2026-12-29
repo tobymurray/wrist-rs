@@ -250,7 +250,7 @@ pub(crate) enum Holding {
 /// What a record has taken as soon as it is begun: a capture's first chunk, marked.
 fn taken(intent: &Intent) -> Run {
     match intent.of {
-        Of::Workout(_) => intent.run,
+        Of::Workout(_) | Of::Nothing => intent.run,
         Of::Capture(_) => Run { units: stream_units(1), ..intent.run },
     }
 }

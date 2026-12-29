@@ -75,7 +75,7 @@ pub fn log_of(raw: &[u8]) -> Option<Copied> {
     let mut pages = std::vec::Vec::new();
     for seq in 1..=u32::from(ring) {
         let mut page = std::vec![[0xFF; QUAD]; usize::from(QUADS_PER_PAGE)];
-        let continuing = (seq > 1).then_some(header.id);
+        let continuing = (seq > 1).then_some(header.nonce);
         *page.first_mut()? = Entry::Page { seq, continuing, ring }.encode();
         for (to, from) in page.iter_mut().skip(1).take(entries).zip(&mut entry) {
             *to = from;

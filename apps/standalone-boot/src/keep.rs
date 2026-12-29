@@ -128,7 +128,7 @@ pub async fn run() -> ! {
             tried += 1;
             Timer::after_secs(AGAIN_S).await;
         };
-        let tells = again.tells(unkept()) && workout::next_unarchived(0).await.is_some();
+        let tells = again.tells(unkept()) && workout::next_unarchived(None).await.is_some();
         if UNKEPT.swap(tells, Ordering::Relaxed) != tells {
             crate::wake_display();
         }
@@ -155,7 +155,7 @@ async fn all(unit: &mut Unit, failed: &mut Failed, uart: Uart) -> Again {
         let started = Instant::now();
         let kept = put(s, unit).await;
         let mut out = uart.lines();
-        let _ = write!(out, "[archive] workout {} ", s.header.id);
+        let _ = write!(out, "[archive] workout {} ", s.header.nonce);
         let _ = match kept {
             Ok(seq) => {
                 let told = if workout::mark_archived(s) { "" } else { ", but the log was not told" };
@@ -165,7 +165,7 @@ async fn all(unit: &mut Unit, failed: &mut Failed, uart: Uart) -> Again {
         };
         if let Err(e) = kept {
             if e.is_failure() {
-                failed.note(format_args!("workout {} not kept: {e:?}", s.header.id));
+                failed.note(format_args!("workout {} not kept: {e:?}", s.header.nonce));
             }
         }
         out.write_line("");
