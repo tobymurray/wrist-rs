@@ -12,6 +12,7 @@ use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, write_fit_async, Creator, FitOptions, RenderError};
 use wrist_workout::format::{Channels, Entry, Header, QUAD};
 use wrist_workout::raw::CopyError;
+use wrist_workout::record::LapBy;
 use wrist_workout::sample::{Rower, Sample};
 use wrist_workout::{raw, Flash, Log, Mark, Nonce, Start, Summary, Unreadable};
 
@@ -36,7 +37,7 @@ fn record(log: &mut Log<FakeFlash>, channels: Channels, seconds: u32) -> Summary
         log.record(t, Sample { heart_rate: Some(90 + (n % 80) as u8), rower, position }).unwrap();
         t += 1;
         match n % 700 {
-            200 => log.lap(t).unwrap(),
+            200 => log.lap(t, LapBy::Wearer).unwrap(),
             300 => {
                 log.pause(t).unwrap();
                 t += 30;

@@ -29,12 +29,12 @@ Installing replaces the watch's kernel, at your own risk.
 - Lights the face when you press a button. From the face, Down opens the glances (heart rate,
   alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The
   settings hold GPS for every sport (on a watch with its module), the heart strap, the rower,
-  how the watch is worn, and the version. Up and Down go round each of them, eight steps a
-  second when held; Select opens the row marked, Back goes back one step, and holding Back
-  returns to the face. Every page but a workout has a strip beside Select and Back, on
-  whichever side they are worn, that shows what Select does, in one colour for glances, one for
-  sports and one for utilities. An arrow before a list's name says Back goes to another page
-  rather than to the face. While a workout records, Select on the face goes straight to it;
+  your highest heart rate, how the watch is worn, and the version. Up and Down go round each of
+  them, eight steps a second when held; Select opens the row marked, Back goes back one step, and
+  holding Back returns to the face. Every page has a strip beside Select and Back, on whichever
+  side they are worn, that shows what Select does, in one colour for glances, one for sports and
+  one for utilities. An arrow before a list's name says Back goes to another page rather than to
+  the face. While a workout records, Select on the face goes straight to it;
   otherwise holding Select there opens the last sport. Left alone, a glance returns to the face
   after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
   sensor list, setting an alarm and a workout not yet started stay up for ten minutes, and a
@@ -71,22 +71,26 @@ Installing replaces the watch's kernel, at your own risk.
   when that page has something to tell: a pairing key that no longer matches, or a radio
   stopped after a fault.
 - Records a workout's heart rate from the strap into flash, started with Select on the
-  sport's workout page, lapped with Select, and stopped by holding Select and
-  pressing it again. While it records the face's strip leads back to it, and
+  sport's page. Up and Down then go round its screens, Back marks a lap, with a buzz, and Select
+  opens a menu to keep going, pause or finish; what it came to shows once it ends. Holding Back
+  goes to the face and leaves it recording, with the way back to it on the face's strip.
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
-  workout kinds as cardio training, squash under racket, volleyball with the generic sub-sport,
-  and indoor rowing. A row also records distance, speed, stroke rate and power from a Concept2
-  PM5 chosen on its workout page or under the settings;
+  workout kinds as cardio training, running, squash under racket, volleyball with the generic
+  sub-sport, and indoor rowing. A row also records distance, speed, stroke rate and power from a
+  Concept2 PM5 chosen on its workout page or under the settings;
   [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
-  Down on a sport's page before a start sets it up: its sensors and, for cardio on a watch with
-  the GPS module, GPS off, on foot or faster. Advanced, its last row, has every setting of the
-  receiver, and its finer ones make GPS *custom*; a sport keeps only what it changes from
-  the settings every sport shares, and *use default* gives that up. One of them is the band: the
-  receiver tracks L1 and L5 unless *L1 only* is chosen, which uses less battery. Holding Select on cardio's
-  page is a shortcut to GPS on or off. The receiver looks for its fix from when the page opens with GPS
-  on, or GPS is turned on there, until you leave the page or it times out. A hollow pin means searching and a solid pin means the
-  watch has a fix. GPS cardio adds the route to the FIT file and powers the receiver down when
-  the session ends.
+  Down on a sport's page before a start sets it up: its sensors and, for cardio and running on a
+  watch with the GPS module, GPS off, on foot or faster. Advanced, its last row, has every setting
+  of the receiver, and its finer ones make GPS *custom*; a sport keeps only what it changes from
+  the settings every sport shares, and *use default* gives that up. Running has GPS on unless it is turned off there. One of them is the band: the
+  receiver tracks L1 and L5 unless *L1 only* is chosen, which uses less battery. Holding Select on the
+  sport's page is a shortcut to GPS on or off. With GPS on, the receiver looks for its fix from
+  when that page opens until you leave it, and the page says when it is ready; the route goes in the FIT file, and the receiver is
+  powered down when the workout ends.
+  A run shows its pace, distance and time on one screen, and has others for the lap under way, the
+  laps so far, the heart rate and its zone, the whole run, the route and the time of day. It
+  marks a lap itself every kilometre. Without GPS the time leads instead, and without a
+  strap there is no heart screen. Zones are parts of the *max heart* in the settings.
   From the console, use `workout start gps` to opt in, `set` for the settings and `gps` to check
   the receiver.
 - Keeps each finished workout in an archive on the watch's eMMC, and shows them to a computer as

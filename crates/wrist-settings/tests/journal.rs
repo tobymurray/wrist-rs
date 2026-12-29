@@ -261,7 +261,7 @@ fn golden_record_has_a_stable_byte_envelope() {
     tuning.apply(Change::Set(Scope::Every, Setting::Route, 1));
     tuning.apply(Change::Set(Scope::Sport(Kind::Cardio), Setting::Horizon, 0));
     save(&mut s, &mut f, Preferences { radio: true, tuning, ..Preferences::default() }).unwrap();
-    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(f.raw(0, 1).unwrap(), b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     // GPS on for every sport, and the horizon's first choice for Cardio.
     assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
@@ -439,5 +439,5 @@ fn a_saved_choice_is_still_the_one_it_was() {
     let mut places = Setting::ALL;
     places.sort_by_key(|s| *s as usize);
     let words: Vec<_> = places.iter().map(|s| s.definition().choices.iter().map(|c| c.word).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!((VERSION, words.join("; ").as_str()), (4, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30"));
+    assert_eq!((VERSION, words.join("; ").as_str()), (5, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220"));
 }

@@ -5,7 +5,7 @@ use wrist_workout::dump::Tally;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
-use wrist_workout::record::{Kind, Plan};
+use wrist_workout::record::{Kind, LapBy, Plan};
 use wrist_workout::{Flash, Log, Nonce, Prefix, Start, WorkoutId, MAX_PAGES};
 
 const START_UTC: u32 = 1_765_405_223;
@@ -42,7 +42,7 @@ fn log() -> Log<FakeFlash> {
     for s in 0..100 {
         log.heart_rate(s, (s % 7 != 3).then_some(120 + (s % 40) as u8)).unwrap();
         if s == 50 {
-            log.lap(s + 1).unwrap();
+            log.lap(s + 1, LapBy::Wearer).unwrap();
         }
     }
     log.stop(100).unwrap();
@@ -81,7 +81,7 @@ fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
 fn a_file_is_named_by_its_sport_whatever_channels_it_has() {
     for (sport, sub_sport, file) in [
         (15, 14, "2025-12-10-1720-rowing-00000001.fit"),
-        (1, 0, "2025-12-10-1720-workout-00000001.fit"),
+        (2, 0, "2025-12-10-1720-workout-00000001.fit"),
     ] {
         let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
         let start = Plan::from(Kind::Cardio).start(START_UTC, Some(-20));

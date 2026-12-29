@@ -13,7 +13,7 @@ use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{Admission as Admits, PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable, HIDE_AFTER};
 use wrist_ble::{Instant, Millis, SixDigits};
 use wrist_display::glass::pages::{
-    self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, NextRoute, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
+    self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, PickerRow, PickerScan, Restart, WindowEnd, EN_GB,
 };
 use wrist_display::glass::alarms::{compose_alarm_editor, compose_alarms};
 use wrist_display::glass::bluetooth::compose_bluetooth;
@@ -23,8 +23,9 @@ use wrist_display::glass::sensor::{compose_picker, compose_sensor};
 use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
 use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::text::{Across, Glass};
+use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, compose_under_way, Ready, Shown, UnderWay};
 use wrist_display::panel::Rotation;
-use wrist_display::glass::sheet::{Look, Side};
+use wrist_display::glass::sheet::{Look, Sheet, Side};
 use wrist_logic::alarm_editor::Editor;
 use wrist_logic::buttons::{self, Buttons, Sampled};
 use wrist_logic::gnss::State as Gnss;
@@ -36,8 +37,9 @@ use wrist_logic::time::alarms::{Alarm, Alarms, Checked, Days, Found, Minute, DAY
 use wrist_logic::time::{civil_of_seconds, Civil};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
-use wrist_logic::workout::{refusal, start_check, Act, Page as WorkoutPage, Pressed, Refusal, RowerState};
-use wrist_workout::record::Plan;
+use wrist_logic::workout::{average_s_km, refusal, start_check, Act, Activity, Ended, Far, Page as WorkoutPage, Pressed, Progress, Recorded, Refusal, RowerState, ROUTE};
+use wrist_workout::record::{LapBy, Plan};
+use wrist_workout::route::{Route, Sketch};
 
 const LIT_FOR_MS: u64 = 3_000;
 const DIGITS: SixDigits = SixDigits::from_low_digits(42_517);
@@ -155,10 +157,39 @@ const STRAP_STATES: [Strap; 9] = [
 #[derive(Clone, Copy)]
 struct Session {
     id: u32,
-    sport: Sport,
+    progress: Progress,
     since: u64,
-    laps: u32,
-    gps: bool,
+}
+
+impl Session {
+    fn elapsed(&self, now: u64) -> u32 {
+        u32::try_from((now - self.since) / 1000).unwrap_or(u32::MAX)
+    }
+
+    /// Pretend: 5:30 a kilometre, running or rowing.
+    fn metres(&self, now: u64) -> u32 {
+        self.progress.far(self.elapsed(now), 0).s.saturating_mul(100) / 33
+    }
+
+    fn lap(&mut self, now: u64, by: LapBy) {
+        self.progress.lap(self.elapsed(now), self.metres(now), by);
+    }
+
+    /// A pretend route, winding round and round a park.
+    #[allow(clippy::cast_possible_truncation, reason = "half a kilometre")]
+    fn route(&self, now: u64) -> Sketch {
+        let mut route = Route::default();
+        for s in 0..self.far(now).s {
+            let turn = f64::from(s) / 80.0;
+            let out = 0.0018 + 0.0004 * libm::sin(turn * 3.0) + 0.0002 * libm::sin(turn * 0.31);
+            route.record((450_000_000 + (out * libm::sin(turn) * 1e7) as i32, -750_000_000 + (out * 1.9 * libm::cos(turn) * 1e7) as i32));
+        }
+        route.sketch()
+    }
+
+    fn far(&self, now: u64) -> Far {
+        self.progress.far(self.elapsed(now), self.metres(now))
+    }
 }
 
 pub struct Simulator {
@@ -172,8 +203,8 @@ pub struct Simulator {
     restart: Option<Restart>,
     restarted_at: Option<u64>,
     lit_until: Option<u64>,
-    /// The light's end while the workout page's question holds it.
-    stop_lit: Option<u64>,
+    /// The light's end while a workout's menu or a start's warning holds it.
+    question_lit: Option<u64>,
     compare_lit: bool,
     note: &'static str,
     charge: u8,
@@ -200,6 +231,8 @@ pub struct Simulator {
     sessions: u32,
     /// Since when the receiver is on.
     receiver: Option<u64>,
+    /// What the last recording to end came to.
+    ended: Option<(u32, Ended)>,
     tuning: Tuning,
     gps: usize,
     log: usize,
@@ -234,7 +267,7 @@ impl sim::Watch for Simulator {
         Control::new("key", "Bluetooth", "Key trouble", Kind::Choice(&["none", "phone kept an old key", "phone lost its key"])),
         Control::new("strap", "Heart-rate strap", "Strap", Kind::Choice(STRAP_NAMES)),
         Control::new("bpm", "Heart-rate strap", "Heart rate", Kind::Range { min: 30, max: 220, unit: "bpm" }),
-        Control::new("sport", "Workout", "Sport", Kind::Choice(&["cardio", "squash", "volleyball", "rowing"])),
+        Control::new("sport", "Workout", "Sport", Kind::Choice(&["cardio", "running", "squash", "volleyball", "rowing"])),
         Control::new("gps", "Workout", "GPS receiver", Kind::Choice(&["finds a fix", "keeps looking", "loses its fix", "does not answer", "not fitted"])),
         Control::new("rower", "Workout", "Rowing machine", Kind::Choice(STRAP_NAMES)),
         Control::new("log", "Workout", "Workout log", Kind::Choice(&["empty", "nearly full", "not working"])),
@@ -252,7 +285,7 @@ impl sim::Watch for Simulator {
             clock: None,
             nav: {
                 let mut nav = Nav::new();
-                nav.tuned(Some(Tuning::SUPPLIED));
+                nav.tuned(Tuning::SUPPLIED, true);
                 nav
             },
             buttons,
@@ -261,7 +294,7 @@ impl sim::Watch for Simulator {
             restart: None,
             restarted_at: None,
             lit_until: None,
-            stop_lit: None,
+            question_lit: None,
             compare_lit: false,
             note: "",
             charge: 82,
@@ -286,6 +319,7 @@ impl sim::Watch for Simulator {
             session: None,
             sessions: 0,
             receiver: None,
+            ended: None,
             tuning: Tuning::SUPPLIED,
             gps: 0,
             log: 0,
@@ -326,9 +360,6 @@ impl sim::Watch for Simulator {
                 self.restart = Some(Restart::Now);
                 self.restarted_at = Some(now);
             }
-        }
-        if was_held && !self.buttons.held() {
-            self.workout.released(now);
         }
     }
 
@@ -419,7 +450,15 @@ impl sim::Watch for Simulator {
         if let Some(left) = self.nav.tick(now, self.pairings(), self.recording()) {
             self.left(left);
         }
-        self.workout = self.workout.following(self.session.map(|s| s.id));
+        if self.nav.page() == Page::Workout {
+            self.workout = self.workout.following(self.recorded());
+            self.workout.meets(self.can_start());
+        }
+        if let Some(s) = &mut self.session {
+            if s.progress.laps_itself(s.metres(now)) {
+                s.lap(now, LapBy::Distance);
+            }
+        }
         self.follow_receiver();
         self.light();
     }
@@ -516,6 +555,11 @@ impl Simulator {
             }
             Taker::Workout => match self.press_workout(press, made) {
                 Pressed::Pages => {}
+                Pressed::Leaves => {
+                    self.left(up);
+                    self.nav.back(self.now, recording);
+                    return;
+                }
                 Pressed::Kept(act) => {
                     self.nav.take(up, self.now);
                     if let Some(act) = act {
@@ -531,10 +575,12 @@ impl Simulator {
             },
         }
         let pressed = self.nav.pressed(press, made, self.now, pairings, recording);
-        if self.nav.page() != up {
+        let page = self.nav.page();
+        if page != up {
             self.left(up);
         }
         if pressed.opened == Some(Page::Workout) {
+            self.workout.opened();
             self.workout_opened();
         }
         if pressed.opened == Some(Page::AlarmEditor) {
@@ -575,7 +621,7 @@ impl Simulator {
     }
 
     fn offer(&mut self) {
-        self.nav.tuned(self.fitted().then_some(self.tuning));
+        self.nav.tuned(self.tuning, self.fitted());
     }
 
     fn open_picker(&mut self, target: Target) {
@@ -627,14 +673,26 @@ impl Simulator {
     fn show_page(&mut self, page: Page) {
         let before = self.nav.page();
         if self.nav.show(page, self.now) {
-            self.left(before);
+            self.covered(before);
         }
     }
 
     fn left(&mut self, page: Page) {
         if page.records() {
-            self.workout = WorkoutPage::new();
+            self.workout.left();
         }
+        self.close_picker(page);
+    }
+
+    /// Another page over `page`, which comes back unless it is the picker.
+    fn covered(&mut self, page: Page) {
+        if page.records() {
+            self.workout.covered();
+        }
+        self.close_picker(page);
+    }
+
+    fn close_picker(&mut self, page: Page) {
         if matches!(page, Page::Picker(_)) {
             self.picker = None;
         }
@@ -653,7 +711,7 @@ impl Simulator {
         self.window_until = None;
         self.receiver = None;
         self.lit_until = None;
-        self.stop_lit = None;
+        self.question_lit = None;
         self.compare_lit = false;
         self.ringing_since = None;
         self.sensor_now(Target::Rower, Strap::None);
@@ -666,13 +724,13 @@ impl Simulator {
         self.note = "Held all the way, a button resets the watch into its bootloader. Here it starts again.";
     }
 
-    /// The app's `compare_light` and `stop_light`, and a press's light over.
+    /// The app's `compare_light` and `menu_light`, and a press's light over.
     fn light(&mut self) {
-        match self.workout.lit_until_ms(self.now, self.session.map(|s| s.id)) {
-            Some(off) if self.lit_until.is_none_or(|l| l < off) => (self.lit_until, self.stop_lit) = (Some(off), Some(off)),
+        match self.workout.waits_until_ms(self.now, self.recorded(), &self.activity()) {
+            Some(off) if self.lit_until.is_none_or(|l| l < off) => (self.lit_until, self.question_lit) = (Some(off), Some(off)),
             Some(_) => {}
             None => {
-                if self.stop_lit.take().is_some_and(|off| self.lit_until == Some(off)) {
+                if self.question_lit.take().is_some_and(|off| self.lit_until == Some(off)) {
                     self.lit_until = None;
                 }
             }
@@ -714,7 +772,7 @@ impl Simulator {
 
     fn ring(&mut self) {
         self.ringing_since = Some(self.now);
-        self.left(self.nav.page());
+        self.covered(self.nav.page());
         self.nav.ring(self.now);
     }
 
@@ -737,7 +795,7 @@ impl Simulator {
     }
 
     fn recording(&self) -> Option<Sport> {
-        self.session.map(|s| s.sport)
+        self.session.map(|s| s.progress.plan().kind())
     }
 
     fn fitted(&self) -> bool {
@@ -761,11 +819,15 @@ impl Simulator {
         self.sport().records_rower().then(|| state.fresh(self.rower == Strap::Live))
     }
 
-    fn press_workout(&mut self, press: Press, made: u64) -> Pressed {
+    fn can_start(&self) -> Result<u32, Refusal> {
         let left = self.headroom().map(|room| room / self.plan().typical().max(1));
-        let start = start_check(left, self.clock.is_some(), self.rower_state());
+        start_check(left, self.clock.is_some(), self.rower_state())
+    }
+
+    fn press_workout(&mut self, press: Press, made: u64) -> Pressed {
+        let start = self.can_start();
         let route = self.offers_route(self.sport());
-        self.workout.press(press, self.session.map(|s| s.id), made, start, route)
+        self.workout.press(press, self.recorded(), &self.activity(), made, start, route)
     }
 
     fn record(&mut self, act: Act) {
@@ -774,21 +836,29 @@ impl Simulator {
             Act::Route => {
                 self.tune(Change::ToggleRoute(self.sport()));
             }
-            Act::Lap => {
+            Act::Lap(now) => {
                 if let Some(s) = &mut self.session {
-                    s.laps += 1;
+                    s.lap(now, LapBy::Wearer);
+                }
+            }
+            Act::Pause | Act::Resume => {
+                let now = self.now;
+                if let Some(s) = &mut self.session {
+                    let elapsed = s.elapsed(now);
+                    if act == Act::Pause { s.progress.pause(elapsed) } else { s.progress.resume(elapsed) }
                 }
             }
             Act::Stop(id) => {
-                self.session = self.session.filter(|s| s.id != id);
-                self.receiver = self.receiver.filter(|_| self.session.is_some());
+                if let Some(s) = self.session.take_if(|s| s.id == id) {
+                    self.ended = Some((s.id, s.progress.ended(s.elapsed(self.now), Some(s.metres(self.now)))));
+                }
             }
             Act::Start => {
                 let refused = self.refusal();
-                self.workout.tried(None, refused);
+                self.workout.tried(self.recorded(), refused);
                 if refused.is_none() {
                     self.sessions += 1;
-                    self.session = Some(Session { id: self.sessions, sport: self.sport(), since: self.now, laps: 0, gps: self.plan().gps() });
+                    self.session = Some(Session { id: self.sessions, progress: Progress::new(self.plan()), since: self.now });
                     self.follow_receiver();
                 }
             }
@@ -808,7 +878,7 @@ impl Simulator {
 
     fn follow_receiver(&mut self) {
         let ahead = self.receiver.is_some() && self.nav.holds(Page::Workout);
-        self.power_receiver(self.session.map_or(ahead, |s| s.gps));
+        self.power_receiver(self.session.map_or(ahead, |s| s.progress.plan().gps()));
     }
 
     fn power_receiver(&mut self, on: bool) {
@@ -827,31 +897,52 @@ impl Simulator {
         }
     }
 
+    /// The app's `workout::followed`.
+    fn recorded(&self) -> Recorded {
+        match (self.session, self.ended) {
+            (Some(s), _) => Recorded::Now(s.id),
+            (None, Some((id, came))) => Recorded::Over(id, came),
+            (None, None) => Recorded::None,
+        }
+    }
+
+    fn activity(&self) -> Activity {
+        self.session.map_or(Activity::new(self.sport()), |s| s.progress.activity(self.strap != Strap::None))
+    }
+
+    fn bpm(&self) -> Option<u16> {
+        (self.radio_up() && matches!(self.strap, Strap::Live | Strap::Unstable)).then_some(self.rate)
+    }
+
     /// The app's `workout::view`.
-    fn recording_view(&self) -> Recording {
-        let id = self.session.map(|s| s.id);
-        if let Some(left) = self.workout.warning(self.now, id) {
-            return Recording::Warning { left };
+    fn recording_view(&self) -> Shown {
+        if let Some(s) = self.session {
+            let (activity, far) = (self.activity(), s.far(self.now));
+            let visit = self.workout.visit(self.recorded()).unwrap_or_default();
+            let gps = s.progress.plan().gps().then(|| self.gnss());
+            return Shown::Run(UnderWay {
+                activity,
+                visit,
+                now_ms: self.now,
+                far,
+                pace: far.m.and_then(|m| average_s_km(far.s, m)).filter(|_| !activity.paused).map(|s| s / 5 * 5),
+                laps: s.progress.laps(),
+                bpm: self.bpm(),
+                highest: self.tuning.value(Scope::Every, Setting::MaxHeart),
+                gps,
+                clock: self.clock.map(|c| Clock { h: c.hour, m: c.minute, s: 0 }),
+                charge: Some(self.charge),
+                rower: self.rower_state(),
+                route: if visit.up(&activity, self.now).is_some_and(|up| up.screen == ROUTE) { s.route(self.now) } else { Sketch::EMPTY },
+                full_in: None,
+                loss: None,
+            });
         }
-        match self.session {
-            Some(s) => Recording::Running {
-                elapsed_s: u32::try_from((self.now - s.since) / 1000).unwrap_or(u32::MAX),
-                laps: s.laps,
-                confirm: self.workout.asking(self.now, id),
-                route: s.gps.then(|| self.gnss()),
-            },
-            None => Recording::Ready {
-                room_s: self.headroom().map(|room| self.plan().room(room)),
-                refused: self.workout.shown(self.refusal()),
-                route: (self.headroom().is_some() && self.offers_route(self.sport())).then(|| {
-                    if self.plan().gps() {
-                        NextRoute::On(self.receiver.map(|_| self.gnss()))
-                    } else {
-                        NextRoute::Off
-                    }
-                }),
-            },
+        if let Some(ended) = self.workout.ended(self.recorded()) {
+            return Shown::Ended(ended);
         }
+        let gps = self.plan().gps().then(|| self.gnss());
+        Shown::Ready(Ready { kind: self.sport(), offer: self.workout.offer(self.now, self.can_start()), gps, strap: self.strap != Strap::None, bpm: self.bpm(), unarchived: false })
     }
 
     fn phone_now(&mut self, phone: Phone) {
@@ -1001,7 +1092,7 @@ impl Simulator {
         lines
             .into_iter()
             .map(|l| {
-                let chosen = !marked && band.is_some() && l.paint.map(|p| p.ground) == band;
+                let chosen = !marked && Some(l.paint.ground) == band;
                 marked |= chosen;
                 format!("{}{}", if chosen { "> " } else { "" }, l.text())
             })
@@ -1009,7 +1100,6 @@ impl Simulator {
     }
 
     fn glass(&self) -> Glass {
-        let (locale, faces) = (&EN_GB, FACES);
         let look = self.look();
         if let Some(restart) = self.restart {
             return compose_restart(restart, Rotation::of(self.wear), look).0;
@@ -1041,7 +1131,7 @@ impl Simulator {
                     tuning: self.tuning,
                     gps: self.fitted(),
                 };
-                self.nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(list, &rows, at, &values, look))
+                self.nav.rows().map_or_else(|| Sheet::new(look).done(), |(rows, at)| compose_list(list, &rows, at, &values, look))
             }
             Page::Edit(scope, setting) => compose_edit(scope, setting, self.nav.rows().map_or(0, |(_, at)| at), &self.tuning, look),
             Page::Alarms => compose_alarms(self.alarms.summary(next), self.nav.glance_at(), look),
@@ -1052,13 +1142,12 @@ impl Simulator {
             Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), self.nav.glance_at(), look),
             Page::Bluetooth => compose_bluetooth(&self.bluetooth(core.phone), self.nav.bluetooth(self.now, self.pairings()), look),
             Page::Sensor => compose_sensor(&Sensor::of(&core), self.nav.glance_at(), look),
-            Page::Workout => {
-                let workout = pages::Workout {
-                    bpm: (self.radio_up() && matches!(self.strap, Strap::Live | Strap::Unstable)).then_some(self.rate),
-                    ..pages::Workout::of(&Sensor::of(&core), self.recording_view())
-                };
-                pages::compose_workout(&workout.titled(self.sport()).with_rower(self.rower_state()), locale, faces)
-            }
+            Page::Workout => match self.recording_view() {
+                Shown::Ready(ready) => compose_ready(&ready, look),
+                Shown::Run(run) => compose_under_way(&run, look),
+                Shown::Told(by) => compose_told(by, look),
+                Shown::Ended(ended) => compose_ended(&ended, look),
+            },
             Page::Picker(_) => compose_picker(&self.picker_view(), look),
             Page::System => compose_system(self.wear, look),
             Page::About => {

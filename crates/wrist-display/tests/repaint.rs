@@ -1,18 +1,16 @@
 //! Repainting the columns that changed leaves the frame a full render draws, whatever was there.
 
 use wrist_display::glass::face::compose_face;
-use wrist_display::glass::pages::{render, repaint, Clock, Date, Faces, Status, ATKINSON, EN_GB, POPPINS};
+use wrist_display::glass::pages::{render, repaint, Clock, Date, Status, EN_GB};
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::{Paint, CORAL};
-use wrist_display::glass::sheet::{Look, Side, SMALL, TITLE};
-use wrist_logic::pages::Kind;
+use wrist_display::glass::sheet::{Look, Side, CLOCK, SMALL, TITLE};
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::text::{strips, Across, Fill, Glass, Line, MAX_GLYPHS};
 use wrist_display::glass::{HEIGHT, WIDTH};
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
-const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
 const WIDTHS: [usize; 4] = [1, 7, 16, W];
 
 fn pixels(g: &Glass) -> Vec<u8> {
@@ -64,38 +62,6 @@ fn every_minute_of_a_day() {
 }
 
 #[test]
-fn the_cardio_and_rowing_pages_and_their_controls_repaint_cleanly() {
-    use wrist_display::glass::pages::{compose_workout, Recording, Workout};
-    use wrist_display::glass::peers::Sensor;
-    use wrist_display::glass::symbols::{Mark, Shape, Symbol};
-    use wrist_display::glass::text::Tint;
-    use wrist_display::l10n::Msg;
-    use wrist_logic::workout::RowerState;
-    let sensor = Sensor { symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }), state: Some(Msg::SensorFinding), ..Sensor::NONE };
-    for faces in FAMILIES {
-        let mut frames = Vec::new();
-        for rowing in [false, true, false] {
-            let titled = |w: Workout, rower| if rowing { w.titled(Kind::Rowing).with_rower(Some(rower)) } else { w };
-            for rower in [RowerState::Unselected, RowerState::Connecting, RowerState::Failed, RowerState::Connecting, RowerState::Connected] {
-                let workout = titled(Workout::of(&sensor, Recording::Ready { room_s: Some(28_600), refused: None, route: None }), rower);
-                frames.push(compose_workout(&workout, &EN_GB, faces).0);
-            }
-            for recording in [
-                Recording::Ready { room_s: Some(28_600), refused: None, route: None },
-                Recording::Running { elapsed_s: 3, laps: 0, confirm: false, route: None },
-                Recording::Running { elapsed_s: 4, laps: 1, confirm: false, route: None },
-                Recording::Running { elapsed_s: 5, laps: 1, confirm: true, route: None },
-                Recording::Ready { room_s: Some(28_590), refused: None, route: None },
-            ] {
-                let workout = titled(Workout::of(&sensor, recording), RowerState::Connected);
-                frames.push(compose_workout(&workout, &EN_GB, faces).0);
-            }
-        }
-        walk(faces.name, &frames);
-    }
-}
-
-#[test]
 fn every_charge_up_and_down() {
     let up = (0..=u8::MAX).map(|p| face(9, 41, 27, Some(p)));
     let down = (0..=u8::MAX).rev().map(|p| face(9, 41, 27, Some(p)));
@@ -105,25 +71,27 @@ fn every_charge_up_and_down() {
 
 #[test]
 fn through_every_stress_screen() {
-    for faces in FAMILIES {
-        let frames: Vec<_> =
-            Stress::ALL.into_iter().flat_map(|k| (0..40).map(move |step| compose_stress(k, step, faces).0)).collect();
-        walk(faces.name, &frames);
-    }
+    let frames: Vec<_> = Stress::ALL.into_iter().flat_map(|k| (0..40).map(move |step| compose_stress(k, step).0)).collect();
+    walk("stress", &frames);
 }
 
 #[test]
 fn a_box_for_a_missing_character() {
-    for faces in FAMILIES {
-        let glass = |s: &str| {
-            let mut line = Line::new();
-            line.push_verbatim(s).unwrap();
-            let mut g = Glass::new();
-            let _ = g.put(faces.time, 143, &line);
-            g
-        };
-        walk(faces.name, &[glass("1 2"), glass("1\u{2007}2"), glass("\u{2603}"), glass("1 2")]);
-    }
+    let glass = |s: &str| {
+        let (mut g, mut line) = (Glass::plain(CORAL.base.ground), Line::new());
+        line.push_verbatim(s).unwrap();
+        let _ = g.place(CLOCK, 143, (Across::Middle(120), CORAL.base), &line, (0..240, 5));
+        g
+    };
+    walk("a box", &[glass("1 2"), glass("1\u{2007}2"), glass("\u{2603}"), glass("1 2")]);
+}
+
+#[test]
+fn a_wrong_sized_buffer_draws_nothing() {
+    let mut fb = [0xA5; 10];
+    let glass = face(9, 41, 27, None);
+    assert!(!render(&mut fb, &glass) && !repaint(&mut fb, &Scene::of(&glass), None, 0..240));
+    assert_eq!(fb, [0xA5; 10]);
 }
 
 #[test]
@@ -209,22 +177,29 @@ fn a_glass_holds_so_many_characters_and_no_more() {
         line
     };
     let place = |g: &mut Glass, n| g.place(SMALL, 120, (Across::Middle(120), CORAL.base), &line(n), (0..240, 5)).is_ok();
-    let put = |g: &mut Glass, n| g.put(SMALL, 120, &line(n)).is_ok();
-    for add in [&place as &dyn Fn(&mut Glass, usize) -> bool, &put] {
-        let mut g = Glass::new();
-        for _ in 0..12 {
-            assert!(add(&mut g, 20));
-        }
-        assert!(!add(&mut g, MAX_GLYPHS - 240 + 1) && g.len() == 12);
-        assert!(add(&mut g, MAX_GLYPHS - 240));
-        assert!(!add(&mut g, 1) && g.len() == 13);
+    let mut g = Glass::plain(CORAL.base.ground);
+    for _ in 0..12 {
+        assert!(place(&mut g, 20));
     }
+    assert!(!place(&mut g, MAX_GLYPHS - 240 + 1) && g.len() == 12);
+    assert!(place(&mut g, MAX_GLYPHS - 240));
+    assert!(!place(&mut g, 1) && g.len() == 13);
 }
 
 #[test]
 fn the_stress_of_pages_goes_round_the_face_the_battery_and_about() {
     for (step, says) in [(0, "34"), (1, "bat"), (2, "0.2.0"), (3, "34")] {
-        let (glass, _) = compose_stress(Stress::Pages, step, &ATKINSON);
+        let (glass, _) = compose_stress(Stress::Pages, step);
         assert!(glass.lines().any(|l| l.text().contains(says)), "{step}: {glass:?}");
     }
+}
+
+#[test]
+fn each_step_of_the_stress_changes_what_it_draws() {
+    let says = |kind, step| compose_stress(kind, step).0.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>();
+    let starts = |step| says(Stress::Full, step).iter().map(|l| l.chars().next().unwrap()).collect::<String>();
+    assert_eq!(says(Stress::Churn, 12), ["2222 mV", "22:22", "222 %"]);
+    assert_eq!(says(Stress::Edge, 1).iter().map(|l| l.chars().next().unwrap()).collect::<String>(), "BIOUY");
+    assert_eq!(says(Stress::Full, 2), ["888888", "8888"]);
+    assert_eq!((starts(1).as_str(), starts(3).as_str()), ("BGLQV0", "DINSX2"));
 }

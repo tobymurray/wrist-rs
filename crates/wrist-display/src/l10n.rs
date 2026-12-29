@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn a_message_draws_its_arguments() {
         let mut t = Text::default();
-        EN_GB.message(&mut t, Msg::WorkoutBpm { bpm: 144 }).unwrap();
+        EN_GB.message(&mut t, Msg::RecordInBpm { n: 144 }).unwrap();
         assert_eq!(t.0, "144 bpm");
     }
 }

@@ -128,6 +128,7 @@ const fn pulse(level: u8, on_ms: u16, off_ms: u16) -> Pulse {
 const TAP: Pulse = pulse(RTP_FULL, 40, 0);
 const RESTART: Pulse = pulse(RTP_FULL, 250, 0);
 const NOTICE: Pulse = pulse(RTP_FULL, 250, 250);
+const LAP: Pulse = pulse(RTP_FULL, 250, 150);
 const ALARM: Pulse = pulse(RTP_FULL, 350, 250);
 
 /// The longest an alarm rings.
@@ -144,12 +145,14 @@ pub enum Pattern {
     Restart,
     /// Two firm buzzes, for what the wearer should look at now.
     Notice,
+    /// Two firm buzzes, as a lap is marked.
+    Lap,
     /// A strong buzz repeated until it is stopped, or for [`ALARM_FOR_MS`].
     Alarm,
 }
 
 impl Pattern {
-    pub const ALL: [Self; 4] = [Self::Tap, Self::Restart, Self::Notice, Self::Alarm];
+    pub const ALL: [Self; 5] = [Self::Tap, Self::Restart, Self::Notice, Self::Lap, Self::Alarm];
 
     /// What each of its pulses plays.
     #[must_use]
@@ -158,6 +161,7 @@ impl Pattern {
             Self::Tap => TAP,
             Self::Restart => RESTART,
             Self::Notice => NOTICE,
+            Self::Lap => LAP,
             Self::Alarm => ALARM,
         }
     }
@@ -169,7 +173,7 @@ impl Pattern {
         let p = self.pulse();
         let over = match self {
             Self::Tap | Self::Restart => played > 0,
-            Self::Notice => played > 1,
+            Self::Notice | Self::Lap => played > 1,
             Self::Alarm => elapsed_ms.saturating_add(cycle_ms(p)) > ALARM_FOR_MS,
         };
         if over { None } else { Some(p) }
@@ -181,6 +185,7 @@ impl Pattern {
             Self::Tap => "tap",
             Self::Restart => "restart",
             Self::Notice => "notice",
+            Self::Lap => "lap",
             Self::Alarm => "alarm",
         }
     }

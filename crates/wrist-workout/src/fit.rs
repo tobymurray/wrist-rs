@@ -2,11 +2,15 @@
 //! the file for its header and once to write it, so the sink never seeks.
 
 pub use fit_encoder::{AsyncSink, WriteError};
-use fit_encoder::{AsyncWriter, Device, Manufacturer, Options, Record, Sport, SubSport, Timestamp};
+use fit_encoder::{
+    AsyncWriter, Device, LapTrigger, Manufacturer, Options, Record, Sport, SubSport, Timestamp,
+};
 
 use crate::flash::Flash;
 use crate::read::{Event, Follow, Followed, Summary, EVENTS_MAX};
+use crate::record::LapBy;
 use crate::sample::{Rower, Sample};
+use crate::track::metres_between;
 
 // UNA's identity for activity files: UNA's SDK, `Libs/Header/SDK/Fit/FitProfile.hpp`.
 
@@ -157,20 +161,6 @@ fn device<'a>(c: &Creator<'a>) -> Device<'a> {
     d
 }
 
-/// The Earth's mean radius (IUGG).
-const EARTH_RADIUS_M: f64 = 6_371_008.8;
-
-/// The great-circle distance between two positions in 1e-7 degrees.
-fn metres_between(from: (i32, i32), to: (i32, i32)) -> f64 {
-    let radians = |e7: i32| (f64::from(e7) * 1e-7).to_radians();
-    let (lat0, lat1) = (radians(from.0), radians(to.0));
-    let half_lat = (lat1 - lat0) / 2.0;
-    let half_lon = (radians(to.1) - radians(from.1)) / 2.0;
-    let (sin_lat, sin_lon) = (libm::sin(half_lat), libm::sin(half_lon));
-    let h = sin_lat * sin_lat + libm::cos(lat0) * libm::cos(lat1) * sin_lon * sin_lon;
-    2.0 * EARTH_RADIUS_M * libm::asin(libm::sqrt(h.min(1.0)))
-}
-
 /// What a quad-word told of, held while the sink takes it.
 struct Batch {
     list: [Option<Event>; EVENTS_MAX],
@@ -188,7 +178,7 @@ impl Batch {
 
 /// Writes the activity's messages: the start, a session of its sport, a record for each
 /// second with a heart rate or a position (a strap's 0, no contact, is left out like no
-/// reading) and with it the distance from the last position, the timer
+/// reading) and with it the distance from the last position since it last resumed, the timer
 /// stopping and starting with each pause, its laps, and the end. Awaits `pace` after each
 /// message, and each quad-word.
 async fn emit<F: Flash, S: AsyncSink>(
@@ -220,8 +210,17 @@ async fn emit<F: Flash, S: AsyncSink>(
                     }
                 }
                 Event::Pause(t) => w.pause(at(t)?).await?,
-                Event::Resume(t) => w.resume(at(t)?).await?,
-                Event::Lap(t) => w.lap(at(t)?).await?,
+                Event::Resume(t) => {
+                    last_position = None;
+                    w.resume(at(t)?).await?;
+                }
+                Event::Lap(t, by) => {
+                    let by = match by {
+                        LapBy::Wearer => LapTrigger::Manual,
+                        LapBy::Distance => LapTrigger::Distance,
+                    };
+                    w.lap_by(at(t)?, by).await?;
+                }
                 Event::ClockStep { .. } => continue,
                 Event::End { elapsed, .. } => w.end(at(elapsed)?).await?,
             }

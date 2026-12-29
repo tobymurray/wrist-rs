@@ -8,7 +8,7 @@ use wrist_display::glass::pages::{BUILT_IN, EN_GB};
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::{Across, Glass, Placed};
-use wrist_logic::pages::{Items, Kind, LogicalButton, Nav, Page, Press};
+use wrist_logic::pages::{Item, Items, Kind, LogicalButton, Nav, Page, Press};
 use wrist_logic::time::alarms::{Alarm, Days, Summary};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::WearOrientation;
@@ -50,7 +50,7 @@ fn rows(tuning: Tuning) -> Vec<(Page, Items, usize)> {
     for page in lists {
         for gps in [true, false] {
             let mut nav = Nav::new();
-            nav.tuned(gps.then_some(tuning));
+            nav.tuned(tuning, gps);
             nav.take(page, 0);
             // Without the receiver, the settings every sport shares have no rows.
             let n = nav.rows().map_or(0, |(rows, _)| rows.len());
@@ -118,7 +118,7 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
         let shown = all.map(|(page, rows, at)| compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), LOOK).0);
         shown.map(|g| words(&g)).collect()
     };
-    assert_eq!(of(Page::SportPicker)[..2], [vec!["start", "cardio", "GPS on foot", "rowing", "squash"], vec!["start", "squash", "cardio", "volleyball"]]);
+    assert_eq!(of(Page::SportPicker)[..3], [vec!["start", "cardio", "GPS on foot", "rowing", "running"], vec!["start", "running", "GPS on foot", "cardio", "squash"], vec!["start", "squash", "running", "volleyball"]]);
     assert_eq!(of(Page::Utilities)[0], ["utilities", "alarms", "20:08", "settings", "Bluetooth"]);
     assert_eq!(of(Page::Settings)[0], ["settings", "GPS", "off", "about", "heart strap"]);
     assert_eq!(of(Page::SetUp(CARDIO))[0], ["cardio", "GPS", "on foot", "advanced", "heart strap"]);
@@ -127,6 +127,20 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
     assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
     assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "band", "L1 and L5", "movement", "min height"]);
     assert_eq!(of(Page::Advanced(CARDIO))[3], ["advanced", "min height", "5 deg", "band", "min signal"]);
+}
+
+/// Giving up what was chosen for a sport goes back to every sport's, but for a run, which has GPS by
+/// default whatever the others do.
+#[test]
+fn a_default_says_whose_it_is() {
+    for (kind, whose) in [(Kind::Cardio, "as every sport"), (Kind::Running, "the default")] {
+        let scope = Scope::Sport(kind);
+        let mut tuning = Tuning::default();
+        tuning.apply(Change::NextMode(scope));
+        let (page, all, at) = rows(tuning).into_iter().find(|r| r.0 == Page::SetUp(scope) && r.1[r.2] == Item::UseDefault(scope)).unwrap();
+        let glass = compose_list(page, &all, at, &values(tuning, WearOrientation::LeftWrist, true), LOOK).0;
+        assert_eq!(words(&glass)[1..3], ["use default", whose]);
+    }
 }
 
 #[test]

@@ -1,0 +1,138 @@
+clock, GPS failed, dark: 5d6c0b36308131b7
+clock, GPS failed, left: 9c5976983d032bc3
+clock, GPS failed, light: 1e204b588432ff5f
+clock, dark: 7620116d8aaaa7bb
+clock, left: 7c9b937d8a14b7af
+clock, light: 4456de03824fe8b7
+heart, dark: cf1c080892a09444
+heart, left: 411ca3e4d8244418
+heart, light: fdf177faa904d8c4
+lap, dark: 31567cb2ab277fc2
+lap, left: 47da996030534578
+lap, light: be1b9d7da1d943f6
+lap, ten minutes, dark: 5339a6d8554068e2
+lap, ten minutes, left: 52ebd15aae7e6f8e
+lap, ten minutes, light: cec2da3e16672a2e
+laps, dark: 93a7df58a80e86dd
+laps, left: 9be9fd66baef114d
+laps, light: 724d029a06f550b5
+laps, long ones, dark: e23b84054dd69a7d
+laps, long ones, left: 16192dae8845597f
+laps, long ones, light: dc40ff33180ce5d5
+laps, one, dark: b5926c687917129c
+laps, one, left: 1729536ced87f5c0
+laps, one, light: 10f5b228c3f9f9bc
+log full, dark: 871346ad1a214469
+log full, left: 52860bdf4d3c0eff
+log full, light: b7f4a306bcf7f599
+menu, dark: 2a2435126a2667cb
+menu, left: 270d4b38dd7d1de7
+menu, light: fdaf29c2f3cfb139
+menu, pause, dark: 745bb01abf9331b7
+menu, pause, left: 39e4bdfef3f19f31
+menu, pause, light: d9ef3285317fcf3d
+menu, paused, dark: 32afd7606578c295
+menu, paused, left: 7233b4f5769aa4e1
+menu, paused, light: 39522929daf24a4f
+restarted, dark: 2c183e32511febf4
+restarted, left: ccaf5e40fa5be54c
+restarted, light: 657570765b6c0de8
+route, dark: 8c14ca460a876df3
+route, left: 6c0e4c450200f62d
+route, light: 6ede7a3824542dc3
+route, none yet, dark: 19de73a8c167eb98
+route, none yet, left: 66b1b267554fced4
+route, none yet, light: c53b493ba14e7310
+rowing, dark: 6da03bc364860f9a
+rowing, finding it, dark: 71756b3e7d0ebf86
+rowing, finding it, left: 302f40a02602d3ba
+rowing, finding it, light: 33b9c5f0560c7f90
+rowing, left: 9c00e83f09beda90
+rowing, light: bd35995d32d8effa
+rowing, machine lost, dark: bb42f13a59b5ebc2
+rowing, machine lost, left: 84a8d8ed6f243e46
+rowing, machine lost, light: e34c24bf263ceeea
+rowing, no machine, dark: 778ebdac80454a28
+rowing, no machine, left: c80a3747d5869bbc
+rowing, no machine, light: a3c7dd0edb963df2
+rowing, start, dark: c9acb55d2eede3de
+rowing, start, left: b7bfaeeb409476f2
+rowing, start, light: 8361445769686f70
+rowing, whole, dark: 4dda05850e8fd137
+rowing, whole, left: 3506897739543d9b
+rowing, whole, light: 7092f0205247ce3f
+run, GPS lost, dark: b9f2af5bc2c026ad
+run, GPS lost, left: 6c56bd414d3e5cb3
+run, GPS lost, light: ddf1270a81cd72c1
+run, a marathon, dark: 448cecbf58390c38
+run, a marathon, left: 4afb032600c93644
+run, a marathon, light: 70173102a79b779c
+run, dark: 7abfe1d3f881dd0c
+run, ended, dark: 02d2c60767f5ec34
+run, ended, left: 776e67f0a8fd1a56
+run, ended, light: 9dba656e5ad32bbc
+run, left: cb7424103fff9096
+run, light: 3255b0bf69e137a4
+run, no GPS or strap, dark: 6e80a292b1a71876
+run, no GPS or strap, left: b515dd2b5c8adfea
+run, no GPS or strap, light: 0f17b87320d5d59e
+run, not saving, dark: fef2bdc6dd36ef9e
+run, not saving, left: f4fca4e4fcaca666
+run, not saving, light: 4365a200b7ddfb5a
+run, paused, dark: 11edc46d5e15b022
+run, paused, left: 11b5d0be485e9002
+run, paused, light: c320d1730c78161a
+run, the log nearly full, dark: ea04010292a478be
+run, the log nearly full, left: db08b9f4260d68d6
+run, the log nearly full, light: 25a18c1e4171d80e
+save failed, dark: 0589095278625d23
+save failed, left: 210f4a9bb0bd989f
+save failed, light: 7f839ad7cec08ebf
+squash, an hour, dark: 279b04aec3c59652
+squash, an hour, left: 6e6934cbb0c1156e
+squash, an hour, light: 3d2a1852c04aa7ae
+squash, dark: 139c681fa3bd3cc8
+squash, ended, dark: 050796af7752aab9
+squash, ended, left: 8a33cc990b866ecd
+squash, ended, light: c041bae43b1fd855
+squash, left: 55f023bb0c3ff21c
+squash, light: 3e813281000da72c
+squash, no strap, dark: bb089600ec8fcf17
+squash, no strap, left: 4a170666d27ef86d
+squash, no strap, light: 7bfd1603c099252b
+squash, not saving, dark: 1f0351b83d74de90
+squash, not saving, left: 7f3fa70f6492ac9c
+squash, not saving, light: fd5467abcffef354
+squash, paused, dark: ee1172add1dc0ddd
+squash, paused, left: 41027e792722e99b
+squash, paused, light: e87548134e08d001
+squash, start, dark: 0e141927770411fe
+squash, start, left: e0b27efa9f71661e
+squash, start, light: 9ef3e0d18c17a67c
+start, a workout not archived, dark: 2bf98ac400be5982
+start, a workout not archived, left: 31c334ad2952d01c
+start, a workout not archived, light: df79e3a8c6f42d84
+start, dark: 58c9f85b90008598
+start, finding GPS, dark: 9362b4316aacb12f
+start, finding GPS, left: 130762a55fd60cff
+start, finding GPS, light: bb533590ee9735d9
+start, left: e5b2bab3387419d0
+start, light: 667dfea8e299f35a
+start, no GPS or strap, dark: 96fe332e9fd22cc0
+start, no GPS or strap, left: b6b278e8fbd413d6
+start, no GPS or strap, light: 0bd86ee83f9be5b2
+start, room for a few, dark: 8c40b3b4fead03b5
+start, room for a few, left: 9b91ddc9f37bf7e5
+start, room for a few, light: 3e62aa051691750f
+start, the clock not set, dark: 942af388a5feeab6
+start, the clock not set, left: 11cb805bd5b84572
+start, the clock not set, light: d76eb494714a7d84
+start, the log full, dark: 21b79dc6c263fe41
+start, the log full, left: d25f1444ae1b2eed
+start, the log full, light: 57888eff1873d16b
+whole, a marathon, dark: 4abc5c4e5535b2f7
+whole, a marathon, left: fbd4227e21a1e923
+whole, a marathon, light: 1e9dc3285fd347df
+whole, dark: 46305aff95961de0
+whole, left: 96e0fb61285e27aa
+whole, light: 979e8e60cf0111d0

@@ -135,7 +135,7 @@ impl Item {
 }
 
 /// The most rows a list can have: [`Items`] drops any past them.
-pub(crate) const MOST_ITEMS: usize = 12;
+pub(crate) const MOST_ITEMS: usize = 15;
 
 /// A list's rows as they stand now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,10 +209,12 @@ impl Target {
     }
 }
 
+const MAX_HEART: Page = Page::Edit(Scope::Every, Setting::MaxHeart);
+
 /// Up and Down go round these.
 pub const GLANCES: &[Page] = &[Page::Sensor, Page::Alarms, Page::Battery];
 const UTILITIES: &[Page] = &[Page::AlarmEditor, Page::Bluetooth, Page::Settings];
-const SETTINGS: &[Page] = &[Page::SetUp(Scope::Every), Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::System, Page::About];
+const SETTINGS: &[Page] = &[Page::SetUp(Scope::Every), Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), MAX_HEART, Page::System, Page::About];
 
 impl Page {
     /// The pages this lists, if it is a list of pages.
@@ -610,7 +612,9 @@ pub struct Nav {
     /// What it was opened from, the face at the bottom left out.
     path: Path<Step>,
     /// The settings as they are kept ([`Nav::tuned`]).
-    tuning: Option<Tuning>,
+    tuning: Tuning,
+    /// The watch has the GPS receiver.
+    gps: bool,
     /// When the page last changed other than by a press ([`Nav::meant`]).
     changed_ms: Option<u64>,
     /// When the Bluetooth page's switch last came back ([`Nav::settled`]).
@@ -618,6 +622,8 @@ pub struct Nav {
     /// When the page's wait began, in the image's milliseconds: at a press, or as the watch
     /// changed the page.
     pressed_at_ms: u64,
+    /// One was being recorded at the last [`Nav::tick`].
+    recorded: bool,
     sport: Kind,
     /// A pairing key wants seeing to ([`Nav::key_trouble`]).
     key_trouble: bool,
@@ -638,10 +644,12 @@ impl Nav {
         Self {
             up: Step::FACE,
             path: Path::new(),
-            tuning: None,
+            tuning: Tuning::SUPPLIED,
+            gps: false,
             changed_ms: None,
             switch_ms: None,
             pressed_at_ms: 0,
+            recorded: false,
             sport: Kind::ALL[0],
             key_trouble: false,
             comparison: Comparison::None,
@@ -744,12 +752,12 @@ impl Nav {
         Some((GLANCES.iter().position(|&g| g == self.up.page)?, GLANCES.len()))
     }
 
-    /// The settings were changed, or read at boot; `None` on a watch without the GPS receiver,
-    /// which offers none of them. If the marked row goes, the mark moves to the row now in its
+    /// The settings were changed, or read at boot; a watch without the `gps` receiver offers none
+    /// of the receiver's. If the marked row goes, the mark moves to the row now in its
     /// place, or to the last.
-    pub fn tuned(&mut self, tuning: Option<Tuning>) {
+    pub fn tuned(&mut self, tuning: Tuning, gps: bool) {
         let marked = self.rows().map(|(_, at)| at);
-        self.tuning = tuning;
+        (self.tuning, self.gps) = (tuning, gps);
         if let Some((at, rows)) = marked.zip(self.items(self.up.page)) {
             if !rows.iter().any(|&row| Some(row) == self.up.row) {
                 self.up.row = Some(rows[at.min(rows.len() - 1)]);
@@ -766,7 +774,7 @@ impl Nav {
     /// The rows of `page`, if it is a list and has any.
     fn items(&self, page: Page) -> Option<Items> {
         // GPS's settings, where they are offered for `scope`.
-        let tunes = |scope: Scope| self.tuning.filter(|_| scope.takes(Setting::Route));
+        let tunes = |scope: Scope| (self.gps && scope.takes(Setting::Route)).then_some(self.tuning);
         let default = |scope| tunes(scope).is_some_and(|t| t.differs(scope)).then_some(Item::UseDefault(scope));
         let items = match page {
             Page::SportPicker => Items::of(Kind::ALL.map(Item::Sport)),
@@ -783,11 +791,11 @@ impl Nav {
                 )
             }
             Page::Edit(_, setting) => Items::of((0..).zip(setting.definition().choices).map(|(at, _)| Item::Choice(setting, at))),
-            Page::Advanced(scope) => Items::of(tunes(scope).into_iter().flat_map(|_| Setting::ALL).map(|s| Item::Setting(scope, s)).chain(default(scope))),
+            Page::Advanced(scope) => Items::of(tunes(scope).into_iter().flat_map(|_| Setting::GPS).map(|s| Item::Setting(scope, s)).chain(default(scope))),
             Page::Bluetooth => Items::of(BLUETOOTH_ROWS),
             _ => {
                 let pages = page.listed()?.iter().copied();
-                Items::of(pages.filter(|&p| self.tuning.is_some() || p != Page::SetUp(Scope::Every)).map(Item::Open))
+                Items::of(pages.filter(|&p| self.gps || p != Page::SetUp(Scope::Every)).map(Item::Open))
             }
         };
         (!items.is_empty()).then_some(items)
@@ -824,7 +832,7 @@ impl Nav {
         match page {
             Page::SportPicker => Some(Item::Sport(self.sport)),
             Page::Bluetooth if self.key_trouble => Some(Item::Pairing),
-            Page::Edit(scope, setting) => self.tuning.map(|t| Item::Choice(setting, t.choice(scope, setting))),
+            Page::Edit(scope, setting) => Some(Item::Choice(setting, self.tuning.choice(scope, setting))),
             _ => self.items(page).and_then(|rows| rows.first().copied()),
         }
     }
@@ -1101,6 +1109,9 @@ impl Nav {
     /// `None` while the page stays ([`Page::wait_ms`]).
     const fn wait_ends_ms(&self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
         match (self.up.page.wait_ms(pairing, recording), self.up.page, self.comparison) {
+            // What a recording just ended came to is only now there to see: its wait starts at
+            // the next tick.
+            (Some(_), Page::Workout, _) if self.recorded => None,
             // The page stays for the end of a pairing whose comparison was on it.
             (_, Page::Bluetooth, Comparison::Answered(..)) | (None, ..) => None,
             // Nobody pressed at the comparison that brought the page up: it goes as its rows
@@ -1155,6 +1166,9 @@ impl Nav {
         let pairings = pairings.into();
         self.see(now_ms, pairings);
         let pairing = pairings.ask();
+        if core::mem::replace(&mut self.recorded, recording.is_some()) && recording.is_none() && self.up.page == Page::Workout {
+            self.pressed_at_ms = now_ms;
+        }
         if self.up.page == Page::SportPicker && recording.is_some() {
             self.pressed_at_ms = now_ms;
             self.up = Step { page: Page::Workout, row: None };
@@ -1382,7 +1396,7 @@ mod tests {
     #[test]
     fn every_page_is_reached_without_a_hold() {
         let mut home = Nav::new();
-        home.tuned(Some(Tuning::SUPPLIED));
+        home.tuned(Tuning::SUPPLIED, true);
         let mut seen = vec![home];
         let mut next = 0;
         while next < seen.len() {
@@ -1566,11 +1580,11 @@ mod tests {
         let cardio = Scope::Sport(Kind::Cardio);
         let mut tuning = Tuning::default();
         let mut nav = Nav::new();
-        nav.tuned(Some(tuning));
+        nav.tuned(tuning, true);
         let mut press = |nav: &mut Nav, button| {
             if let Some(Action::Tune(change)) = nav.pressed(short(button), 0, 0, None, None).action {
                 tuning.apply(change);
-                nav.tuned(Some(tuning));
+                nav.tuned(tuning, true);
             }
             tuning
         };
@@ -1585,7 +1599,7 @@ mod tests {
         press(&mut nav, Up);
         assert_eq!(row(&nav), Some(Item::Open(Page::Advanced(cardio))), "Advanced is last");
         press(&mut nav, Select);
-        let everything: Vec<_> = Setting::ALL.map(|s| Item::Setting(cardio, s)).into_iter().chain([Item::UseDefault(cardio)]).collect();
+        let everything: Vec<_> = Setting::GPS.map(|s| Item::Setting(cardio, s)).into_iter().chain([Item::UseDefault(cardio)]).collect();
         assert_eq!(*nav.rows().unwrap().0, everything[..], "and has everything");
         press(&mut nav, Down);
         press(&mut nav, Down);
@@ -1619,7 +1633,7 @@ mod tests {
         for kind in Kind::ALL {
             for gps in [true, false] {
                 let mut nav = Nav { sport: kind, ..Nav::new() };
-                nav.tuned(gps.then_some(Tuning::SUPPLIED));
+                nav.tuned(Tuning::SUPPLIED, gps);
                 nav.take(Page::Workout, 0);
                 nav.press(short(LogicalButton::Down), 0, None);
                 let rows = nav.rows().unwrap().0;
@@ -2684,8 +2698,8 @@ mod tests {
         assert_eq!(nav.tick(60_000 + WORK_MS, None, None), Some(Page::Sensor));
     }
 
-    /// A recording keeps the workout page up, and only that page; once it ends the page's usual
-    /// wait runs from the last press.
+    /// A recording keeps the workout page up, and only that page; once it ends, however long
+    /// after the last press, what it came to has the page's usual wait.
     #[test]
     fn the_workout_page_stays_while_recording() {
         for page in every_page().filter(|p| !p.records()) {
@@ -2695,8 +2709,12 @@ mod tests {
         nav.take(Page::Workout, 1_000);
         assert_eq!(nav.deadline_ms(None, Some(Kind::Cardio)), None);
         assert_eq!(nav.tick(u64::MAX, None, Some(Kind::Cardio)), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, None), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS, None, None), Some(Page::Workout));
+        let ends = 5 * WORK_MS;
+        assert_eq!((nav.at(ends, None, None), nav.deadline_ms(None, None)), (Page::Workout, None));
+        assert_eq!(nav.tick(ends, None, None), None);
+        assert_eq!(nav.deadline_ms(None, None), Some(ends + WORK_MS));
+        assert_eq!(nav.tick(ends + WORK_MS - 1, None, None), None);
+        assert_eq!(nav.tick(ends + WORK_MS, None, None), Some(Page::Workout));
     }
 
     #[test]

@@ -21,7 +21,7 @@ use wrist_archive::fake::{Alone, FakeCard};
 use wrist_archive::{keep, Archive, AreaId, File, Sector};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{Creator, FitOptions};
-use wrist_workout::record::{Kind, Plan};
+use wrist_workout::record::{Kind, LapBy, Plan};
 use wrist_workout::sample::{Rower, Sample};
 use wrist_workout::Log;
 
@@ -81,6 +81,7 @@ fn profile(kind: Kind) -> (&'static str, &'static str) {
         Kind::Squash => ("racket", "squash"),
         Kind::Volleyball => ("volleyball", "generic"),
         Kind::Rowing => ("rowing", "indoor_rowing"),
+        Kind::Running => ("running", "generic"),
     }
 }
 
@@ -109,7 +110,7 @@ impl Bench {
         for step in &script.steps {
             match *step {
                 Second(t, sample) => log.record(t, sample).unwrap(),
-                Lap(t) => log.lap(t).unwrap(),
+                Lap(t) => log.lap(t, LapBy::Wearer).unwrap(),
                 Pause(t) => log.pause(t).unwrap(),
                 Resume(t) => log.resume(t).unwrap(),
                 Stop(t) => log.stop(t).unwrap(),

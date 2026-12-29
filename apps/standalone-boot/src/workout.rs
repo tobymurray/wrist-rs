@@ -4,8 +4,8 @@
 use core::fmt::Write as _;
 #[cfg(feature = "emmc-write")]
 use core::ops::ControlFlow;
-use core::sync::atomic::{AtomicBool, Ordering};
 use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_futures::select::{select4, Either4};
 use embassy_sync::channel::Channel;
@@ -14,8 +14,9 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
-use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
-use wrist_logic::debrief::{Debrief, Second};
+use wrist_workout::measured::Measured;
+use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, LapBy, Plan, WallClock};
+use wrist_logic::debrief::{Debrief, Second, Strap};
 use wrist_logic::power::Charge;
 use wrist_nmea::Taker;
 use wrist_ble::profiles::concept2::Sample as RowingSample;
@@ -23,17 +24,19 @@ use wrist_ble::profiles::concept2::Sample as RowingSample;
 use wrist_archive::NextToKeep;
 use wrist_archive::{each, newest, page, Cursor, Entry, Logged, Status, What};
 use wrist_workout::fit::{software_version, Creator, FitOptions};
-use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
 #[cfg(feature = "emmc-write")]
 use wrist_workout::Kept;
 use wrist_workout::{Ending, Error, Header, Log, Mark, NotAPrefix, Nonce, Pick, Prefix, Standing, Summary, WorkoutId};
 
-use wrist_display::glass::pages::{NextRoute, Recording};
+use wrist_display::glass::pages::Clock;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
 use wrist_logic::tuning::{Change, Scope, Setting};
-use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Ended, Loss, Notice, Page, Pressed, Refusal, RowerState};
+use wrist_display::glass::workout::{Ready, Shown, UnderWay};
+use wrist_logic::haptic::Pattern;
+use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Activity, Ended, EndedBy, Far, Notice, Page, Pressed, Progress, Recorded, Refusal, RowerState, ROUTE};
+use wrist_workout::route::Sketch;
 
 use crate::archive::WORKOUTS;
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
@@ -42,21 +45,37 @@ use crate::uart::Uart;
 
 struct Session {
     id: WorkoutId,
-    plan: Plan,
-    /// Indoor rowing's distance, counted from the PM5's reading at the start.
-    rower: Option<Distance>,
+    progress: Progress,
     cadence: Cadence,
     clock: WallClock,
     /// The zone at the start, in minutes east, for while the clock has none.
     zone_minutes: i32,
     started_ms: u64,
-    laps: u32,
     /// The fixes already recorded.
     fixes: Taker,
     /// The wearer was warned that it nears the end of the log.
     warned: bool,
     /// The wearer was told that the log lost some of it.
     loss_told: bool,
+    measured: Measured,
+}
+
+impl Session {
+    fn far(&self, elapsed: u32) -> Far {
+        self.progress.far(elapsed, self.metres())
+    }
+
+    fn activity(&self) -> Activity {
+        self.progress.activity(crate::ble::strap() != Strap::Off)
+    }
+
+    fn ended(&self, elapsed: u32) -> Ended {
+        self.progress.ended(elapsed, self.measured.metres())
+    }
+
+    fn metres(&self) -> u32 {
+        self.measured.metres().unwrap_or(0)
+    }
 }
 
 struct Workout {
@@ -65,6 +84,8 @@ struct Workout {
     /// The workout being recorded or the last one since boot, by name, fed only the seconds the log
     /// took.
     debrief: Maybe<(WorkoutId, Debrief)>,
+    /// The last workout to end since boot, by its nonce, and what it came to.
+    ended: Option<(u32, Ended)>,
 }
 
 /// Locked only around calls that never await.
@@ -73,11 +94,10 @@ static WORKOUT: Mutex<ThreadModeRawMutex, RefCell<Maybe<Workout>>> = Mutex::new(
 /// A recording started or ended.
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// A start or a lap a workout page asked for, with what its page would start, done by the
-/// recorder as the console's commands do it.
+/// A start, lap, pause or resume a workout page asked for, with what its page would start.
 static ASKED: Channel<CriticalSectionRawMutex, (Act, Plan), 2> = Channel::new();
 
-/// The recording the page's "Stop?" was confirmed for: never dropped, however busy the recorder.
+/// The recording the page's Finish was chosen for: never dropped, however busy the recorder.
 static STOPPING: Signal<CriticalSectionRawMutex, u32> = Signal::new();
 
 /// The wearer is to be told of the recording, by a buzz and its page, once neither a ring nor a
@@ -105,18 +125,18 @@ fn selected(kind: Kind) -> Plan {
 
 /// The recording's nonce and whether it records a route, if one is recording.
 pub fn recorded() -> Option<(u32, bool)> {
-    with(|w| w.session.as_ref().map(|s| (s.id.nonce.get(), s.plan.gps()))).flatten()
+    with(|w| w.session.as_ref().map(|s| (s.id.nonce.get(), s.progress.plan().gps()))).flatten()
 }
 
 /// Whether the workout being recorded records a route.
 pub fn recording_route() -> bool {
-    with(|w| w.session.as_ref().is_some_and(|s| s.plan.gps())).unwrap_or(false)
+    with(|w| w.session.as_ref().is_some_and(|s| s.progress.plan().gps())).unwrap_or(false)
 }
 
 /// The sport whose page the receiver looks for its fix from, ahead of a start.
 static AHEAD: Mutex<CriticalSectionRawMutex, Cell<Maybe<Kind>>> = Mutex::new(Cell::new(Maybe::Empty));
 
-fn look_ahead(kind: Option<Kind>) {
+fn set_ahead(kind: Option<Kind>) {
     if AHEAD.lock(|a| a.replace(kind.map_or(Maybe::Empty, Maybe::Full))).get() != kind {
         crate::gnss::wake();
     }
@@ -136,13 +156,13 @@ pub fn receiver_sport() -> Option<Kind> {
 }
 
 /// The wearer opened the workout page for `kind`, or changed the settings from it.
-pub fn page_opened(kind: Kind) {
-    look_ahead((with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps()).then_some(kind));
+pub fn look_ahead(kind: Kind) {
+    set_ahead((with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps()).then_some(kind));
 }
 
 /// The workout page is neither up nor covered.
 pub fn page_gone() {
-    look_ahead(None);
+    set_ahead(None);
 }
 
 /// A recording started or ended, for the recorder and the receiver.
@@ -207,7 +227,7 @@ pub fn mount(uart: Uart, label: &str) {
                     }
                 }
             }
-            WORKOUT.lock(|w| w.replace(Maybe::Full(Workout { log, session: None, debrief: Maybe::Empty })));
+            WORKOUT.lock(|w| w.replace(Maybe::Full(Workout { log, session: None, debrief: Maybe::Empty, ended: None })));
         }
     }
     uart.write_str(" (");
@@ -255,7 +275,7 @@ fn ask(act: Act, plan: Plan) -> bool {
             crate::settings::tune(Change::ToggleRoute(plan.kind()));
             true
         }
-        Act::Start | Act::Lap => ASKED.try_send((act, plan)).is_ok(),
+        Act::Start | Act::Lap(_) | Act::Pause | Act::Resume => ASKED.try_send((act, plan)).is_ok(),
     }
 }
 
@@ -266,7 +286,7 @@ fn recording_nonce() -> Option<Nonce> {
 
 /// The kind of workout being recorded, if one is.
 pub fn recording() -> Option<Kind> {
-    with(|w| w.session.as_ref().map(|s| s.plan.kind())).flatten()
+    with(|w| w.session.as_ref().map(|s| s.progress.plan().kind())).flatten()
 }
 
 /// The PM5 a start of `kind` records from, as it stands now; [`None`] for a kind that records
@@ -275,21 +295,42 @@ fn rower(kind: Kind) -> Option<RowerState> {
     kind.records_rower().then(|| crate::ble::pm5::shown().fresh(rowing(now_ms()).is_some()))
 }
 
-/// `f` on the page's state, with the recording it follows.
-fn on_page<R>(f: impl FnOnce(&mut Page, Option<u32>) -> R) -> R {
-    let id = recording_nonce().map(Nonce::get);
+/// What the page follows.
+fn followed() -> Recorded {
+    let now = |w: &mut Workout| match (&w.session, w.ended) {
+        (Some(s), _) => Recorded::Now(s.id.nonce.get()),
+        (None, Some((id, came))) => Recorded::Over(id, came),
+        (None, None) => Recorded::None,
+    };
+    with(now).unwrap_or(Recorded::None)
+}
+
+/// `f` on the page's state, with what it follows.
+fn on_page<R>(f: impl FnOnce(&mut Page, Recorded) -> R) -> R {
+    let recorded = followed();
     PAGE.lock(|p| {
         let mut page = p.get();
-        let r = f(&mut page, id);
+        let r = f(&mut page, recorded);
         p.set(page);
         r
     })
 }
 
-/// The page left: what it held goes with it.
+/// The page left: the screen of a recording is kept, its menu and what else the page held go.
 pub fn page_left() {
-    PAGE.lock(|p| p.set(Page::new()));
+    on_page(|p, _| p.left());
     END_SHOWN.lock(|s| s.set(None));
+}
+
+/// Another page over the workout page, which comes back.
+pub fn page_covered() {
+    on_page(|p, _| p.covered());
+    END_SHOWN.lock(|s| s.set(None));
+}
+
+/// The wearer on the workout page afresh.
+pub fn page_opened() {
+    on_page(|p, _| p.opened());
 }
 
 /// Workouts of `plan`, each as long as the mean of the newest few, that fit before the log drops
@@ -298,12 +339,18 @@ fn room_left(plan: Plan) -> Option<u32> {
     with(|w| w.log.room_left(plan)).flatten()
 }
 
+/// What a start of `plan` would meet now.
+fn can_start(plan: Plan) -> Result<u32, Refusal> {
+    start_check(room_left(plan), clock_set(), rower(plan.kind()))
+}
+
 /// `press`, made at `made_ms`, on the workout page for `kind`: what it did, the act it asked for
 /// handed on.
 pub fn press(uart: Uart, press: Press, made_ms: u64, kind: Kind) -> Pressed {
     let plan = selected(kind);
-    let start = start_check(room_left(plan), clock_set(), rower(kind));
-    let pressed = on_page(|p, id| p.press(press, id, made_ms, start, offers_route(kind)));
+    let start = can_start(plan);
+    let activity = activity().unwrap_or(Activity::new(kind));
+    let pressed = on_page(|p, recorded| p.press(press, recorded, &activity, made_ms, start, offers_route(kind)));
     if let Pressed::Kept(Some(act)) = pressed {
         if !ask(act, plan) {
             uart.write_line("[workout] the page's press dropped: the recorder is busy");
@@ -312,68 +359,80 @@ pub fn press(uart: Uart, press: Press, made_ms: u64, kind: Kind) -> Pressed {
     pressed
 }
 
-/// Every button let go at `now_ms`: true if that started "Stop?"'s wait.
-pub fn released(now_ms: u64) -> bool {
-    on_page(|p, _| {
-        let held = p.ends_ms().is_none();
-        p.released(now_ms);
-        held && p.ends_ms().is_some()
-    })
+/// The recording as its page goes by it, if there is one.
+fn activity() -> Option<Activity> {
+    with(|w| w.session.as_ref().map(Session::activity)).flatten()
 }
 
-/// Until when "Stop?" or a start's warning keeps the face lit, at `now_ms`.
+/// Until when the recording's menu or a start's warning keeps the face lit, at `now_ms`.
 pub fn lit_until_ms(now_ms: u64) -> Option<u64> {
-    on_page(|p, id| p.lit_until_ms(now_ms, id))
+    // With none recorded, any kind does.
+    let activity = activity().unwrap_or(Activity::new(Kind::Cardio));
+    on_page(|p, recorded| p.waits_until_ms(now_ms, recorded, &activity))
 }
 
 fn clock_set() -> bool {
     rtc::now_civil().is_some_and(|local| utc_of(rtc::seconds_of(local), rtc::zone().map_or(0, |z| z.offset)) >= 0)
 }
 
-/// What the workout page for `kind` shows at `now_ms`, the PM5 it records from for indoor rowing,
-/// and when it next changes by itself: the recording's next second, or "Stop?" or a start's
-/// warning timing out.
-pub fn view(now_ms: u64, kind: Kind) -> (Recording, Option<RowerState>, Option<u64>) {
-    let (recording, next) = view_of(now_ms, kind);
-    (recording, rower(kind), next)
-}
-
-fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
-    let page = on_page(|p, id| {
-        *p = p.following(id);
+/// What the workout page for `kind` shows at `now_ms`, `charge` the battery's, and when it next
+/// changes by itself: the recording's next second, or its menu or a start's warning timing out.
+pub fn view(now_ms: u64, kind: Kind, charge: Option<u8>) -> (Shown, Option<u64>) {
+    let page = on_page(|p, recorded| {
+        *p = p.following(recorded);
         *p
     });
     let ended = rtc::end_noted().unseen();
     END_SHOWN.lock(|s| s.set(ended.and(s.get().or(Some(now_ms)))));
-    if let Some(why) = ended {
-        return (Recording::Ended(why), None);
+    if let Some(by) = ended {
+        return (Shown::Told(by), None);
     }
-    if let Some(left) = page.warning(now_ms, None) {
-        return (Recording::Warning { left }, page.ends_ms());
-    }
-    let shown = with(|w| {
-        if let Some(s) = &w.session {
-            let elapsed_s = s.cadence.elapsed(now_ms);
-            let next = s.started_ms.saturating_add(u64::from(elapsed_s).saturating_add(1) * 1_000);
-            let asking = page.asking(now_ms, Some(s.id.nonce.get()));
-            let next = page.ends_ms().filter(|_| asking).map_or(next, |ends| ends.min(next));
-            let route = s.plan.gps().then(|| crate::gnss::state(now_ms));
-            (Recording::Running { elapsed_s, laps: s.laps, confirm: asking, route }, Some(next))
-        } else {
-            let plan = selected(kind);
-            let looking = ahead().map(|_| crate::gnss::state(now_ms));
-            let route = offers_route(kind).then_some(if plan.gps() { NextRoute::On(looking) } else { NextRoute::Off });
-            (Recording::Ready { room_s: Some(plan.room(w.log.headroom())), refused: None, route }, None)
-        }
+    let bpm = heart_rate(now_ms, kind).map(u16::from);
+    let rowing_speed = rowing(now_ms).and_then(|row| row.speed_mm_s);
+    let recording = with(|w| {
+        let s = w.session.as_ref()?;
+        let (id, elapsed) = (Recorded::Now(s.id.nonce.get()), s.cadence.elapsed(now_ms));
+        let (activity, far) = (s.activity(), s.far(elapsed));
+        let second = s.started_ms.saturating_add(u64::from(elapsed).saturating_add(1) * 1_000);
+        let next = page.waits_until_ms(now_ms, id, &activity).map_or(second, |ends| ends.min(second));
+        let visit = page.visit(id)?;
+        let gps = s.progress.plan().gps().then(|| crate::gnss::state(now_ms));
+        let shown = Shown::Run(UnderWay {
+            activity,
+            visit,
+            now_ms,
+            far,
+            pace: s.measured.pace_s_km(elapsed, rowing_speed).filter(|_| !activity.paused),
+            laps: s.progress.laps(),
+            bpm,
+            highest: crate::settings::tuning().value(Scope::Every, Setting::MaxHeart),
+            gps,
+            clock: rtc::now_civil().map(|c| Clock { h: c.hour, m: c.minute, s: 0 }),
+            charge,
+            rower: rower(kind),
+            full_in: w.log.seconds_left().and_then(minutes_left),
+            loss: w.log.loss(),
+            route: if visit.up(&activity, now_ms).is_some_and(|up| up.screen == ROUTE) { s.measured.sketch() } else { Sketch::EMPTY },
+        });
+        Some((shown, Some(next)))
     })
-    .unwrap_or((Recording::Ready { room_s: None, refused: None, route: None }, None));
-    match shown {
-        (Recording::Ready { room_s, route, .. }, next) => {
-            let refused = page.shown(refusal(room_s.is_some(), clock_set(), rower(kind)));
-            (Recording::Ready { room_s, refused, route }, next)
-        }
-        running => running,
+    .flatten();
+    if let Some(recording) = recording {
+        return recording;
     }
+    if let Page::Ended(came) = page {
+        return (Shown::Ended(came), None);
+    }
+    let plan = selected(kind);
+    let start = can_start(plan);
+    let page = on_page(|p, _| {
+        p.meets(start);
+        *p
+    });
+    let offer = page.offer(now_ms, start);
+    let gps = plan.gps().then(|| crate::gnss::state(now_ms));
+    let ready = Ready { kind, offer, gps, strap: crate::ble::strap() != Strap::Off, bpm, unarchived: unarchived() };
+    (Shown::Ready(ready), page.waits_until_ms(now_ms, Recorded::None, &Activity::new(kind)))
 }
 
 fn strap_bpm(now_ms: u64) -> Option<u8> {
@@ -417,7 +476,8 @@ pub async fn record() -> ! {
             Either4::Third((Act::Start, plan)) => {
                 start(uart, plan).await;
             }
-            Either4::Third((Act::Lap, _)) => lap(uart).await,
+            Either4::Third((Act::Lap(at), _)) => lap(uart, at).await,
+            Either4::Third((act @ (Act::Pause | Act::Resume), _)) => pause(uart, act == Act::Pause).await,
             Either4::Third((Act::Stop(id), _)) | Either4::Fourth(id) => stop(uart, Some(id)).await,
             Either4::First(()) | Either4::Second(()) | Either4::Third((Act::Route | Act::RetryRower, _)) => {}
         }
@@ -449,19 +509,17 @@ fn sample(uart: Uart) {
     with(|w| {
         let Some(s) = w.session.as_mut() else { return };
         let Some(second) = s.cadence.due(now) else { return };
+        if s.progress.paused() {
+            return;
+        }
         let receiver = crate::gnss::take(&mut s.fixes);
-        let rower = match (s.rower.as_mut(), row) {
-            (Some(distance), Some(row)) => Rower {
-                distance_cm: Some(distance.update(row.distance_dm, row.elapsed_cs)),
-                speed_mm_s: row.speed_mm_s,
-                watts: row.watts,
-                strokes_min: row.strokes_min,
-            },
-            _ => Rower::default(),
-        };
-        let sample = Sample { heart_rate: heart_rate(now, s.plan.kind()), rower, position: receiver.and_then(|r| r.taken.position()) };
+        let machine = row.and_then(|row| Some((row, s.measured.rowed(row.distance_dm, row.elapsed_cs)?)));
+        let rower = machine.map_or(Rower::default(), |(row, cm)| Rower { distance_cm: Some(cm), speed_mm_s: row.speed_mm_s, watts: row.watts, strokes_min: row.strokes_min });
+        let sample = Sample { heart_rate: heart_rate(now, s.progress.plan().kind()), rower, position: receiver.and_then(|r| r.taken.position()) };
         match w.log.record(second, sample) {
             Ok(()) => {
+                s.measured.recorded(second, &sample);
+                lap_itself(&mut w.log, s, now);
                 if let Some((_, d)) = w.debrief.as_mut() {
                     d.second(&Second { now_ms: now, receiver, strap, heart_rate: strap_bpm.is_some() });
                 }
@@ -478,7 +536,7 @@ fn sample(uart: Uart) {
 }
 
 /// The minutes until the recording fills the log, once near.
-pub fn full_in() -> Option<u32> {
+fn full_in() -> Option<u32> {
     with(|w| w.log.seconds_left()).flatten().and_then(minutes_left)
 }
 
@@ -492,10 +550,6 @@ fn warn_low(uart: Uart) {
     tell_wearer();
 }
 
-pub fn loss() -> Option<Loss> {
-    with(|w| w.log.loss()).flatten()
-}
-
 /// Warns, once a recording, that the log is losing it.
 fn warn_loss(uart: Uart) {
     let told = |w: &mut Workout| w.log.loss().is_none() || w.session.as_mut().is_none_or(|s| core::mem::replace(&mut s.loss_told, true));
@@ -504,6 +558,16 @@ fn warn_loss(uart: Uart) {
     }
     uart.write_line("[workout] the recording is not being saved");
     tell_wearer();
+}
+
+/// Marks the lap a run ends by itself, and buzzes.
+fn lap_itself(log: &mut Log<Region>, s: &mut Session, now: u64) {
+    let (metres, elapsed) = (s.metres(), s.cadence.elapsed(now));
+    if s.progress.laps_itself(metres) && log.lap(elapsed, LapBy::Distance).is_ok() {
+        s.progress.lap(elapsed, metres, LapBy::Distance);
+        crate::haptic::start(Pattern::Lap);
+        crate::wake_display();
+    }
 }
 
 /// Notes a step of the wall clock, from `time set` or a zone change, in the recording.
@@ -536,8 +600,9 @@ fn follow_clock(uart: Uart) {
 /// Stops the recording the log refused, and says why, on the watch until it is seen.
 fn end(w: &mut Workout, uart: Uart, refused: Error<Fault>, now: u64) {
     let Some(s) = w.session.take() else { return };
+    w.ended = Some((s.id.nonce.get(), s.ended(s.cadence.elapsed(now))));
     let stopped = w.log.stop(s.cadence.elapsed(now));
-    let why = if matches!(refused, Error::Full) { Ended::Full } else { Ended::Lost };
+    let why = if matches!(refused, Error::Full) { EndedBy::Full } else { EndedBy::Lost };
     rtc::note_end(Notice::ended(Some(why), w.log.loss().is_some()));
     changed();
     tell_wearer();
@@ -589,7 +654,9 @@ pub async fn command(args: &[u8], uart: Uart) {
             start_cardio(uart, true).await;
         }
         b"stop" => stop(uart, None).await,
-        b"lap" => lap(uart).await,
+        b"lap" => lap(uart, now_ms()).await,
+        b"pause" => pause(uart, true).await,
+        b"resume" => pause(uart, false).await,
         b"list" => list(uart).await,
         b"list all" => list_all(uart).await,
         b"dump" => dump(uart).await,
@@ -602,7 +669,7 @@ pub async fn command(args: &[u8], uart: Uart) {
             });
             match (kind, marked) {
                 (Some(kind), _) => {
-                    start(uart, kind.into()).await;
+                    start(uart, selected(kind)).await;
                 }
                 (_, Some(Ok((prefix, what)))) => mark(uart, prefix, what).await,
                 (_, Some(Err(e @ NotAPrefix))) => uart.say(format_args!("[workout] not marked: {e}")),
@@ -622,7 +689,7 @@ pub fn write_usage(uart: Uart) {
         }
         out.write_str(kind.word());
     }
-    out.write_line("|gps]|stop|lap|list [all]|dump|mark saved|given-up <id>]");
+    out.write_line("|gps]|stop|lap|pause|resume|list [all]|dump|mark saved|given-up <id>]");
 }
 
 fn write_nonce(uart: Uart, nonce: Nonce) {
@@ -692,7 +759,7 @@ pub async fn start_cardio(uart: Uart, gps: bool) -> Option<u32> {
 async fn start(uart: Uart, plan: Plan) -> Option<u32> {
     let started = try_start(uart, plan).await;
     if crate::page_up().records() {
-        on_page(|p, id| p.tried(id, started.err().flatten()));
+        on_page(|p, recorded| p.tried(recorded, started.err().flatten()));
     }
     crate::wake_display();
     started.ok().map(Nonce::get)
@@ -728,16 +795,15 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
         let clock = WallClock::new(utc, now);
         w.session = Some(Session {
             id,
-            plan,
-            rower: row.filter(|_| plan.kind().records_rower()).map(|row| Distance::new(row.distance_dm, row.elapsed_cs)),
+            progress: Progress::new(plan),
             cadence: Cadence::new(now),
             clock,
             zone_minutes: zone.unwrap_or(0),
             started_ms: now,
-            laps: 0,
             fixes: Taker::default(),
             warned: false,
             loss_told: false,
+            measured: Measured::new(row.filter(|_| plan.kind().records_rower()).map(|row| (row.distance_dm, row.elapsed_cs))),
         });
         w.debrief = Maybe::Full((id, Debrief::new(crate::power::run_from(now), crate::power::charge())));
         Ok(id.nonce)
@@ -755,7 +821,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
         Some(Ok(nonce)) => {
             rtc::note_end(Notice::Open);
             give_notice();
-            look_ahead(None);
+            set_ahead(None);
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");
@@ -810,6 +876,7 @@ async fn stop(uart: Uart, only: Option<u32>) {
     let stopped = with(|w| {
         let s = w.session.take_if(|s| only.is_none_or(|n| s.id.nonce.get() == n))?;
         let elapsed = s.cadence.elapsed(now);
+        w.ended = Some((s.id.nonce.get(), s.ended(elapsed)));
         let stopped = w.log.stop(elapsed);
         let lost = w.log.loss().is_some();
         rtc::note_end(Notice::ended(None, lost));
@@ -836,15 +903,56 @@ async fn stop(uart: Uart, only: Option<u32>) {
     }
 }
 
-async fn lap(uart: Uart) {
+/// Stops the recording's time, or starts it again.
+async fn pause(uart: Uart, pausing: bool) {
     catch_up(uart).await;
     let now = now_ms();
-    let lapped = with(|w| {
+    let row = rowing(now);
+    let done = with(|w| {
         let s = w.session.as_mut()?;
         let elapsed = s.cadence.elapsed(now);
-        let result = w.log.lap(elapsed);
+        let result = if pausing { w.log.pause(elapsed) } else { w.log.resume(elapsed) };
+        let id = s.id.nonce;
+        match result {
+            Ok(()) if pausing => s.progress.pause(elapsed),
+            Ok(()) => {
+                s.progress.resume(elapsed);
+                s.measured.resumed(row.map(|r| (r.distance_dm, r.elapsed_cs)));
+            }
+            Err(e @ (Error::Full | Error::Unsupported)) => {
+                end(w, uart, e, now);
+                return Some(None);
+            }
+            Err(_) => {}
+        }
+        Some(Some((id, elapsed, result)))
+    });
+    let Some(done) = done else { return not_mounted(uart) };
+    let Some(done) = done else { return uart.write_line("[workout] not recording") };
+    let Some((id, elapsed, result)) = done else { return };
+    crate::wake_display();
+    uart.write_str("[workout] ");
+    write_nonce(uart, id);
+    match result {
+        Ok(()) => {
+            uart.write_str(if pausing { " paused at " } else { " resumed at " });
+            uart.write_u32(elapsed);
+            uart.write_str(" s");
+        }
+        Err(e) => write_error(uart, if pausing { " not paused" } else { " not resumed" }, e),
+    }
+    uart.write_line("");
+}
+
+/// Ends the lap under way at `at_ms`.
+async fn lap(uart: Uart, at_ms: u64) {
+    catch_up(uart).await;
+    let lapped = with(|w| {
+        let s = w.session.as_mut()?;
+        let elapsed = s.cadence.marked(at_ms);
+        let result = if s.progress.lap_just_began(elapsed) { Err(Error::TimeWentBack) } else { w.log.lap(elapsed, LapBy::Wearer) };
         if result.is_ok() {
-            s.laps += 1;
+            s.progress.lap(elapsed, s.metres(), LapBy::Wearer);
         }
         Some((s.id.nonce, elapsed, result))
     });
@@ -856,6 +964,8 @@ async fn lap(uart: Uart) {
             write_nonce(uart, id);
             match result {
                 Ok(()) => {
+                    // Felt, as the screen up need not show laps.
+                    crate::haptic::start(Pattern::Lap);
                     crate::wake_display();
                     uart.write_str(" lap at ");
                     uart.write_u32(elapsed);

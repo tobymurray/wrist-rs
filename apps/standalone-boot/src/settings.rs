@@ -142,7 +142,7 @@ pub fn tuning() -> Tuning {
 
 fn hold(t: Tuning) {
     TUNING.lock(|c| c.set(t));
-    crate::nav(|n| n.tuned(crate::gnss::available().then_some(t)));
+    crate::nav(|n| n.tuned(t, crate::gnss::available()));
     crate::wake_display();
 }
 

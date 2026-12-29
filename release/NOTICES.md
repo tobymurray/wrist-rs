@@ -16,8 +16,8 @@ Known bundled material:
 - **Rust's `core` and compiler builtins**: under `licenses/rust-toolchain/`.
 - **InscribedDisc**: MIT.
 - **IncisedText** draws the face's text. Its code is MIT OR Apache-2.0; its glyph data is
-  rendered from Poppins and Atkinson Hyperlegible Next, which makes it a Modified Version of
-  each under the SIL Open Font License 1.1, whose texts are in
+  rendered from Atkinson Hyperlegible Next, which makes it a Modified Version of that font under
+  the SIL Open Font License 1.1, whose text is in
   `licenses/app/incised-text-*/Fonts/`.
 - **Embassy**, including the vendored and patched HAL and USB driver: MIT OR Apache-2.0.
   Other Rust crates carry their own licences.

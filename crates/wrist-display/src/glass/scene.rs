@@ -9,7 +9,7 @@ use incised_text::{Face, Ink, Node, Style};
 use inscribed_disc::{Abgr2222, Surface};
 
 use crate::glass::scheme::Paint;
-use crate::glass::text::{Fill, Fills, Glass, Ground, Tint, MAX_FILLS, MAX_GLYPHS, MAX_LINES};
+use crate::glass::text::{Fill, Fills, Glass, Trace, MAX_FILLS, MAX_GLYPHS, MAX_LINES};
 use crate::glass::{HEIGHT, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -60,7 +60,6 @@ struct Key {
     ink: (i16, i16),
     x: i16,
     figure: bool,
-    tint: Tint,
 }
 
 /// All zeros is nothing, so an empty scene costs no flash.
@@ -74,7 +73,7 @@ struct Drawn {
 }
 
 const NOTHING: Drawn = Drawn {
-    key: Key { ch: '\0', pen: 0, advance: 0, ink: (0, 0), x: 0, figure: false, tint: Tint::Ink },
+    key: Key { ch: '\0', pen: 0, advance: 0, ink: (0, 0), x: 0, figure: false },
     face: None,
     c: '\0',
     node: None,
@@ -91,16 +90,14 @@ struct LineAt {
     glyphs: (u16, u16),
 }
 
-/// What a line is in that says nothing of it.
-const PLAIN: Paint = Paint { ink: Abgr2222::WHITE, ground: Abgr2222::BLACK };
-
 #[derive(Clone)]
 pub struct Scene {
     glyphs: [Drawn; MAX_GLYPHS],
     n: usize,
     lines: [Option<LineAt>; MAX_LINES],
-    ground: Ground,
+    ground: Abgr2222,
     fills: Fills,
+    trace: Option<Trace>,
 }
 
 impl Default for Scene {
@@ -116,7 +113,8 @@ fn short(v: i32) -> i16 {
 impl Scene {
     #[must_use]
     pub const fn new() -> Self {
-        Self { glyphs: [NOTHING; MAX_GLYPHS], n: 0, lines: [None; MAX_LINES], ground: Ground::Ringed, fills: [None; MAX_FILLS] }
+        // No page's ground, and zeros with the rest.
+        Self { glyphs: [NOTHING; MAX_GLYPHS], n: 0, lines: [None; MAX_LINES], ground: Abgr2222(0), fills: [None; MAX_FILLS], trace: None }
     }
 
     /// Every line of `glass`.
@@ -136,6 +134,7 @@ impl Scene {
             self.lines = [None; MAX_LINES];
             self.ground = glass.ground();
             self.fills = *glass.fills();
+            self.trace = glass.trace().copied();
         }
         let (Some(placed), Some(slot)) = (glass.lines().nth(i), self.lines.get_mut(i)) else {
             return;
@@ -144,7 +143,7 @@ impl Scene {
         for g in placed.glyphs() {
             let Some(at) = self.glyphs.get_mut(self.n) else { break };
             let (face, c) = placed.font.source(g.ch, g.figure);
-            let key = Key { ch: g.ch, pen: short(g.pen), advance: short(g.advance), ink: (short(g.ink.0), short(g.ink.1)), x: short(g.x), figure: g.figure, tint: g.tint };
+            let key = Key { ch: g.ch, pen: short(g.pen), advance: short(g.advance), ink: (short(g.ink.0), short(g.ink.1)), x: short(g.x), figure: g.figure };
             *at = Drawn { key, face: Some(face), c, node: face.glyph(c) };
             self.n += 1;
         }
@@ -153,7 +152,7 @@ impl Scene {
             face: placed.font.face,
             figures: placed.font.figures,
             baseline: placed.baseline,
-            paint: placed.paint.unwrap_or(PLAIN),
+            paint: placed.paint,
             glyphs: (as_u16(start), as_u16(self.n)),
         });
     }
@@ -198,6 +197,11 @@ impl Scene {
         })
     }
 
+    /// The columns and rows of the traces that differ from `before`'s.
+    fn retraced<'a>(&'a self, before: &'a Self) -> impl Iterator<Item = (Range<i32>, Range<i32>)> + 'a {
+        [&self.trace, &before.trace].into_iter().filter(|_| self.trace != before.trace).flatten().map(crate::glass::blit::covered)
+    }
+
     /// [`Glass::changed_columns`] between the glasses these scenes lay out.
     #[must_use]
     pub fn changed_columns(&self, before: Option<&Self>) -> [bool; WIDTH as usize] {
@@ -205,7 +209,7 @@ impl Scene {
             return [true; WIDTH as usize];
         };
         let mut changed = [false; WIDTH as usize];
-        for x in self.moved(before).flat_map(|(_, columns)| columns).filter_map(|x| usize::try_from(x).ok()) {
+        for x in self.moved(before).map(|(_, columns)| columns).chain(self.retraced(before).map(|(columns, _)| columns)).flatten().filter_map(|x| usize::try_from(x).ok()) {
             if let Some(c) = changed.get_mut(x) {
                 *c = true;
             }
@@ -244,14 +248,12 @@ impl Scene {
         changed
     }
 
-    /// `columns` of `fb` as the glass draws there, `background` drawing a [`Ground::Ringed`] one;
-    /// put back only on the rows covered by a character of this scene or of `before`, the one `fb`
-    /// holds, or by a fill that differs between them, and on every row without a `before` of the
-    /// same ground.
+    /// `columns` of `fb` as the glass draws there; put back only on the rows covered by a character
+    /// of this scene or of `before`, the one `fb` holds, or by a fill or a trace that differs
+    /// between them, and on every row without a `before` of the same ground.
     pub fn repaint(
         &self,
         fb: &mut [u8],
-        mut background: impl FnMut(&mut [u8], Range<i32>, Range<i32>),
         before: Option<&Self>,
         columns: Range<i32>,
     ) {
@@ -265,24 +267,27 @@ impl Scene {
                 for (fill, _) in self.moved(before) {
                     rows.mark(fill.rows.0..fill.rows.1);
                 }
+                for (_, covered) in self.retraced(before) {
+                    rows.mark(covered);
+                }
                 before.cover(&columns, &mut rows);
                 self.cover(&columns, &mut rows);
             }
             None => rows.mark(0..H),
         }
         for run in rows.runs() {
-            match self.ground {
-                Ground::Ringed => background(fb, run.clone(), columns.clone()),
-                Ground::Plain(colour) => crate::glass::blit::fill(fb, run.clone(), columns.clone(), colour.0),
-            }
+            crate::glass::blit::fill(fb, run.clone(), columns.clone(), self.ground.0);
             for f in self.fills.iter().flatten() {
                 let within = |a: &Range<i32>, b: (i32, i32)| a.start.max(b.0)..a.end.min(b.1);
                 crate::glass::blit::fill(fb, within(&run, f.rows), within(&columns, f.columns), f.colour.0);
             }
+            if let Some(t) = &self.trace {
+                crate::glass::blit::trace(fb, t, &run, &columns);
+            }
         }
         for at in self.lines.iter().flatten() {
             let Paint { ink, ground } = at.paint;
-            let ramps = Tint::ALL.map(|tint| [1, 2, 3].map(|level| tint.on(ink).shade(ground, level).0));
+            let ramp = [1, 2, 3].map(|level| ink.shade(ground, level).0);
             for d in self.line(at) {
                 let (left, right) = (i32::from(d.key.ink.0), i32::from(d.key.ink.1));
                 if left >= columns.end || right <= columns.start {
@@ -292,12 +297,12 @@ impl Scene {
                 let Some(face) = d.face else { continue };
                 if let Some(n) = d.node {
                     let top_left = (x + i32::from(n.left), at.baseline - i32::from(n.top));
-                    crate::glass::blit::node(fb, face, n, top_left, ramps[d.key.tint as usize], &columns);
+                    crate::glass::blit::node(fb, face, n, top_left, ramp, &columns);
                 } else if let Some(mut surface) = Surface::<Abgr2222>::round(fb, WIDTH, HEIGHT) {
                     let width = u32::try_from(columns.end - columns.start).unwrap_or(0);
                     let band = Rectangle::new(Point::new(columns.start, 0), Size::new(width, HEIGHT));
                     let mut buf = [0u8; 4];
-                    let style = Style::left(d.key.tint.on(ink), ground);
+                    let style = Style::left(ink, ground);
                     let _ = face.draw(&mut surface.clipped(&band), d.c.encode_utf8(&mut buf), x, at.baseline, style);
                 }
             }

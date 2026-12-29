@@ -1,5 +1,5 @@
 use wrist_logic::time::backup::{Flags, Reference, OWNED, STOCK};
-use wrist_logic::workout::{Ended, Notice};
+use wrist_logic::workout::{EndedBy, Notice};
 
 #[test]
 fn every_register_written_is_one_stock_never_touches() {
@@ -17,7 +17,7 @@ fn every_register_written_is_one_stock_never_touches() {
 fn flags_read_only_a_tagged_word() {
     for source in 0..=3 {
         for radio in [false, true] {
-            let unseen = [Ended::Full, Ended::Lost, Ended::Cut].map(Notice::Unseen);
+            let unseen = [EndedBy::Full, EndedBy::Lost, EndedBy::Cut].map(Notice::Unseen);
             for notice in unseen.into_iter().chain([Notice::Open, Notice::Seen]) {
                 let f = Flags { source, radio, notice };
                 assert_eq!(Flags::decode(f.encode()), Some(f));

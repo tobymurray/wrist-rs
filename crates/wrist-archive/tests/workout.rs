@@ -17,6 +17,7 @@ use wrist_archive::{
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{Channels, QUADS_PER_PAGE};
+use wrist_workout::record::LapBy;
 use wrist_workout::{marks, raw, read, Flash, Kept, Log, Mark, Nonce, Start, Summary, WorkoutId};
 
 const PLACE: u32 = 409_600;
@@ -52,7 +53,7 @@ fn record(log: &mut Log<FakeFlash>, seconds: u32) -> Summary {
     for t in 0..seconds {
         log.heart_rate(t, Some(100 + (t % 70) as u8)).unwrap();
     }
-    log.lap(seconds).unwrap();
+    log.lap(seconds, LapBy::Wearer).unwrap();
     log.stop(seconds + 5).unwrap();
     log.find(id).unwrap()
 }

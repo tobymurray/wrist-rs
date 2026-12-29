@@ -19,6 +19,8 @@ pub enum Setting {
     Horizon,
     /// The weakest satellite signal used, in dB.
     Signal,
+    /// The wearer's highest heart rate, for [`crate::workout::zone`].
+    MaxHeart,
 }
 
 /// How far in a setting is.
@@ -35,7 +37,8 @@ pub enum Level {
 pub struct Choice {
     pub word: &'static str,
     pub value: u8,
-    /// What it costs the battery; `None` while not measured.
+    /// What it costs the battery, 0 for one that changes only what is shown; `None` while not
+    /// measured.
     pub cost_ua: Option<u32>,
 }
 
@@ -51,6 +54,11 @@ pub struct Definition {
 
 const fn choice(word: &'static str, value: u8) -> Choice {
     Choice { word, value, cost_ua: None }
+}
+
+/// One that changes only what is shown.
+const fn shown(word: &'static str, value: u8) -> Choice {
+    Choice { word, value, cost_ua: Some(0) }
 }
 
 /// [`Setting::Movement`]'s choices, each `$PAIR080`'s mode for it.
@@ -95,8 +103,33 @@ const SIGNAL: Definition = Definition {
     level: Level::Advanced,
 };
 
+const MAX_HEART: Definition = Definition {
+    word: "max-heart",
+    choices: &[
+        shown("150", 150),
+        shown("155", 155),
+        shown("160", 160),
+        shown("165", 165),
+        shown("170", 170),
+        shown("175", 175),
+        shown("180", 180),
+        shown("185", 185),
+        shown("190", 190),
+        shown("195", 195),
+        shown("200", 200),
+        shown("205", 205),
+        shown("210", 210),
+        shown("215", 215),
+        shown("220", 220),
+    ],
+    supplied: 8,
+    level: Level::SetUp,
+};
+
 impl Setting {
-    pub const ALL: [Self; 5] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal];
+    pub const ALL: [Self; 6] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal, Self::MaxHeart];
+    /// The receiver's, which a sport may have its own of.
+    pub const GPS: [Self; 5] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal];
 
     #[must_use]
     pub const fn definition(self) -> &'static Definition {
@@ -106,6 +139,7 @@ impl Setting {
             Self::Band => &BAND,
             Self::Horizon => &HORIZON,
             Self::Signal => &SIGNAL,
+            Self::MaxHeart => &MAX_HEART,
         }
     }
 
@@ -119,6 +153,12 @@ impl Definition {
     #[must_use]
     pub fn parse(&self, word: &str) -> Option<u8> {
         self.choices.iter().position(|c| c.word.eq_ignore_ascii_case(word)).and_then(|at| u8::try_from(at).ok())
+    }
+
+    /// Whether no choice costs the battery anything.
+    #[must_use]
+    pub fn free(&self) -> bool {
+        self.choices.iter().all(|c| c.cost_ua == Some(0))
     }
 
     /// The choice `at`, or the supplied one for one it does not have.
@@ -142,6 +182,7 @@ impl Scope {
     pub const fn takes(self, setting: Setting) -> bool {
         match (self, setting) {
             (Self::Every, _) => true,
+            (Self::Sport(_), Setting::MaxHeart) => false,
             (Self::Sport(kind), Setting::Route | Setting::Movement | Setting::Band | Setting::Horizon | Setting::Signal) => kind.takes_gps(),
         }
     }
@@ -168,9 +209,8 @@ impl Layer {
 }
 
 const SPORTS: usize = Kind::ALL.len();
-const LAYER_BYTES: usize = Setting::ALL.len().div_ceil(2);
-/// The bytes [`Tuning::encode`] gives.
-pub const BYTES: usize = (1 + SPORTS) * LAYER_BYTES;
+/// The bytes [`Tuning::encode`] gives: a sport keeps only the settings it can have of its own, GPS's.
+pub const BYTES: usize = (Setting::ALL.len() + SPORTS * Setting::GPS.len()).div_ceil(2);
 
 /// Every setting, for every sport.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,7 +229,7 @@ pub enum Change {
     Set(Scope, Setting, u8),
     /// One setting back to its default.
     Clear(Scope, Setting),
-    /// Every setting back to its default.
+    /// The receiver's settings back to their defaults.
     UseDefault(Scope),
 }
 
@@ -207,11 +247,11 @@ impl Tuning {
     /// The choice of `setting` in force for `scope`.
     #[must_use]
     pub fn choice(&self, scope: Scope, setting: Setting) -> u8 {
-        let own = match scope {
-            Scope::Every => None,
+        let kept = match scope {
+            Scope::Every => self.every.get(setting),
             Scope::Sport(kind) => self.sports[kind as usize].get(setting),
         };
-        own.or(self.every.get(setting)).unwrap_or(setting.definition().supplied)
+        kept.unwrap_or_else(|| self.default_of(scope, setting))
     }
 
     /// What `scope` would have if it changed nothing.
@@ -219,6 +259,7 @@ impl Tuning {
     pub fn default_of(&self, scope: Scope, setting: Setting) -> u8 {
         match scope {
             Scope::Every => setting.definition().supplied,
+            Scope::Sport(kind) if setting == Setting::Route && kind.wants_gps() => 1,
             Scope::Sport(_) => self.choice(Scope::Every, setting),
         }
     }
@@ -248,7 +289,7 @@ impl Tuning {
             Scope::Every => self.every,
             Scope::Sport(kind) => self.sports[kind as usize],
         };
-        layer != Layer::default()
+        Setting::GPS.into_iter().any(|s| layer.get(s).is_some())
     }
 
     #[must_use]
@@ -281,7 +322,7 @@ impl Tuning {
         match change {
             Change::Set(scope, setting, choice) => self.set(scope, setting, choice),
             Change::Clear(scope, setting) => self.layer(scope).0[setting as usize] = 0,
-            Change::UseDefault(scope) => *self.layer(scope) = Layer::default(),
+            Change::UseDefault(scope) => Setting::GPS.into_iter().for_each(|s| self.layer(scope).0[s as usize] = 0),
             Change::ToggleRoute(kind) => {
                 let scope = Scope::Sport(kind);
                 self.set_value(scope, Setting::Route, u8::from(self.value(scope, Setting::Route) == 0));
@@ -299,7 +340,13 @@ impl Tuning {
                     // On by the default until now: a named choice for a sport is both settings.
                     self.set_value(scope, Setting::Route, 1);
                 }
-                (Mode::Faster | Mode::Custom, _) => self.set_value(scope, Setting::Route, 0),
+                (mode @ (Mode::Faster | Mode::Custom), _) => {
+                    // Else a sport that wants GPS would still take it from here.
+                    if mode == Mode::Faster && scope == Scope::Every {
+                        self.set_value(scope, Setting::Movement, Movement::OnFoot as u8);
+                    }
+                    self.set_value(scope, Setting::Route, 0);
+                }
             },
         }
     }
@@ -312,15 +359,22 @@ impl Tuning {
         }
     }
 
+    /// Each scope with each setting it can have of its own, in the order they are kept.
+    fn kept() -> impl Iterator<Item = (Scope, Setting)> {
+        let every = Setting::ALL.into_iter().map(|s| (Scope::Every, s));
+        every.chain(Kind::ALL.into_iter().flat_map(|kind| Setting::GPS.into_iter().map(move |s| (Scope::Sport(kind), s))))
+    }
+
     /// Two settings a byte, a layer after another.
     #[must_use]
     pub fn encode(&self) -> [u8; BYTES] {
         let mut out = [0; BYTES];
-        let layers = core::iter::once(&self.every).chain(&self.sports);
-        for (bytes, layer) in out.as_chunks_mut::<LAYER_BYTES>().0.iter_mut().zip(layers) {
-            for (byte, two) in bytes.iter_mut().zip(layer.0.chunks(2)) {
-                *byte = two[0] | two.get(1).map_or(0, |b| b << 4);
-            }
+        for (at, (scope, s)) in Self::kept().enumerate() {
+            let layer = match scope {
+                Scope::Every => &self.every,
+                Scope::Sport(kind) => &self.sports[kind as usize],
+            };
+            out[at / 2] |= layer.0[s as usize] << (4 * (at % 2));
         }
         out
     }
@@ -329,16 +383,12 @@ impl Tuning {
     #[must_use]
     pub fn decode(bytes: &[u8; BYTES]) -> Option<Self> {
         let mut out = Self::default();
-        let layers = core::iter::once(&mut out.every).chain(&mut out.sports);
-        for (bytes, layer) in bytes.as_chunks::<LAYER_BYTES>().0.iter().zip(layers) {
-            for s in Setting::ALL {
-                let at = s as usize;
-                let kept = bytes[at / 2] >> (4 * (at % 2)) & 0xF;
-                if usize::from(kept) > s.definition().choices.len() {
-                    return None;
-                }
-                layer.0[at] = kept;
+        for (at, (scope, s)) in Self::kept().enumerate() {
+            let kept = bytes[at / 2] >> (4 * (at % 2)) & 0xF;
+            if usize::from(kept) > s.definition().choices.len() {
+                return None;
             }
+            out.layer(scope).0[s as usize] = kept;
         }
         (out.encode() == *bytes).then_some(out)
     }
@@ -440,6 +490,16 @@ mod tests {
         }
     }
 
+    /// A run takes the shared choices its own page does not change, though the shared GPS is off.
+    #[test]
+    fn a_look_round_the_named_choices_ends_where_it_began() {
+        let mut t = Tuning::SUPPLIED;
+        for _ in 0..3 {
+            t.apply(Change::NextMode(Scope::Every));
+        }
+        assert_eq!(t, Tuning::SUPPLIED);
+    }
+
     #[test]
     fn a_named_choice_for_a_sport_holds_whatever_the_default_becomes() {
         for before in 0..3 {
@@ -502,6 +562,31 @@ mod tests {
     }
 
     #[test]
+    fn a_run_records_its_route_unless_told_not_to() {
+        let (mut t, run) = (Tuning::default(), Scope::Sport(Kind::Running));
+        assert!(t.plan(Kind::Running, true).gps() && !t.plan(Kind::Running, false).gps() && !t.plan(Kind::Cardio, true).gps());
+        t.apply(Change::Set(Scope::Every, Setting::Movement, 1));
+        assert_eq!((t.mode(run), t.differs(run)), (Mode::Faster, false), "and follows the rest");
+        t.apply(Change::ToggleRoute(Kind::Running));
+        assert!(!t.plan(Kind::Running, true).gps());
+        t.apply(Change::UseDefault(run));
+        assert!(t.plan(Kind::Running, true).gps());
+    }
+
+    /// The highest heart rate is no part of GPS, whose defaults leave it.
+    #[test]
+    fn the_highest_heart_rate_is_the_wearers_alone() {
+        let mut t = Tuning::default();
+        assert_eq!(t.value(Scope::Every, Setting::MaxHeart), 190);
+        t.apply(Change::Set(Scope::Every, Setting::MaxHeart, 5));
+        assert_eq!((t.differs(Scope::Every), t.mode(Scope::Every)), (false, Mode::Off));
+        t.apply(Change::UseDefault(Scope::Every));
+        assert_eq!(t.value(Scope::Every, Setting::MaxHeart), 175);
+        t.apply(Change::Clear(Scope::Every, Setting::MaxHeart));
+        assert_eq!(t, Tuning::default());
+    }
+
+    #[test]
     fn the_console_reaches_every_setting_by_its_definition() {
         assert_eq!(parse(""), Some(Asked::List(Scope::Every)));
         assert_eq!(parse(" cardio"), Some(Asked::List(CARDIO)));
@@ -509,6 +594,10 @@ mod tests {
         for s in Setting::ALL {
             let d = s.definition();
             assert_eq!(parse(d.word), Some(Asked::Show(Scope::Every, s)));
+            if !CARDIO.takes(s) {
+                assert_eq!(parse(&std::format!("cardio {}", d.word)), None, "the wearer's, whatever they do");
+                continue;
+            }
             assert_eq!(parse(&std::format!("cardio {} default", d.word)), Some(Asked::Change(Change::Clear(CARDIO, s))));
             for (at, c) in (0..).zip(d.choices) {
                 assert_eq!(parse(&std::format!("cardio {} {}", d.word, c.word)), Some(Asked::Change(Change::Set(CARDIO, s, at))));

@@ -6,7 +6,7 @@ use wrist_display::glass::pages::{render, repaint};
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side, EDGE, MARGIN, SMALL, STRIP};
-use wrist_display::glass::text::{strips, Across, Fill, Glass, Ground, Placed};
+use wrist_display::glass::text::{strips, Across, Fill, Glass, Placed};
 use wrist_display::glass::{HEIGHT, WIDTH};
 use wrist_display::l10n::Locale;
 
@@ -34,7 +34,7 @@ pub fn check(what: &str, g: &Glass, look: Look) {
     let strip = if look.side == Side::Right { W - STRIP..W } else { 0..STRIP };
     let axis = if look.side == Side::Right { 208 } else { 32 };
     let edge = if look.side == Side::Right { strip.start - EDGE } else { strip.end + EDGE };
-    let Ground::Plain(under) = g.ground() else { panic!("{what}: a plain ground") };
+    let under = g.ground();
     let mut boxes: Vec<(String, Boxed)> = Vec::new();
     for l in g.lines() {
         let what = format!("{what}: {:?}", l.text());
@@ -67,8 +67,7 @@ pub fn check(what: &str, g: &Glass, look: Look) {
                 assert!(whole, "{what}: {columns:?} {rows:?} is half on {f:?}");
             }
         }
-        let paint = l.paint.unwrap_or_else(|| panic!("{what} has no paint"));
-        assert!(whole && paint.ground == on, "{what}: inked for {:?}, on {on:?}", paint.ground);
+        assert!(whole && l.paint.ground == on, "{what}: inked for {:?}, on {on:?}", l.paint.ground);
         for (other, (c, r)) in &boxes {
             assert!(apart(c, &columns) || apart(r, &rows), "{what} meets {other}");
         }

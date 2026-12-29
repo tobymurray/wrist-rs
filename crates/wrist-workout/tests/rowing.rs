@@ -113,6 +113,22 @@ fn a_piece_restarted_in_a_gap_counts_all_its_distance() {
     assert_eq!(distance.update(15_100, 20_100), 271_000);
 }
 
+/// Metres rowed in a pause are not the recording's, nor is a piece begun in it.
+#[test]
+fn a_pause_leaves_its_distance_out() {
+    let mut distance = Distance::new(0, 0);
+    assert_eq!(distance.update(10_000, 24_000), 100_000);
+    distance.resumed(None);
+    assert_eq!(distance.update(12_000, 29_000), 100_000);
+    assert_eq!(distance.update(12_100, 29_200), 101_000);
+    distance.resumed(None);
+    assert_eq!(distance.update(300, 700), 101_000);
+    assert_eq!(distance.update(310, 720), 101_100);
+    // With a reading as it resumes, all from there counts.
+    distance.resumed(Some((900, 2_000)));
+    assert_eq!(distance.update(1_500, 8_000), 107_100);
+}
+
 #[derive(Default)]
 struct Bytes(Vec<u8>);
 impl Sink for Bytes {

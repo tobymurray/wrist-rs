@@ -1,16 +1,15 @@
 use wrist_logic::power::ChargeNow;
 use wrist_display::glass::face::compose_face;
 use wrist_display::glass::system::compose_about;
-use wrist_display::glass::pages::{compose_battery, render, About, Clock, Date, Faces, Status, ATKINSON, EN_GB, POPPINS};
+use wrist_display::glass::pages::{compose_battery, render, About, Clock, Date, Status, EN_GB};
 use wrist_display::glass::stress::{compose_stress, Stress};
-use wrist_display::glass::sheet::{Look, Side};
-use wrist_display::glass::text::{Glass, Line};
+use wrist_display::glass::sheet::{Look, Side, CLOCK, TITLE};
+use wrist_display::glass::text::{Across, Glass, Line};
 use wrist_display::glass::{HEIGHT, WIDTH};
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
 const LOOK: Look = Look::new(Side::Right, &EN_GB);
-const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
 
 fn glass(h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
     let status = Status {
@@ -47,24 +46,22 @@ fn partial_redraw(before: &Glass, after: &Glass) -> Vec<u8> {
 
 #[test]
 fn a_partial_redraw_is_the_full_redraw() {
-    for faces in FAMILIES {
-        let mut frames = Vec::new();
-        for (h, m) in (0..24).flat_map(|h| (0..60).map(move |m| (h, m))) {
-            frames.push(glass(h, m, 29, Some(100)));
-        }
-        frames.push(glass(0, 0, 30, Some(100)));
-        frames.extend((0..=u8::MAX).map(|pct| glass(23, 59, 30, Some(pct))));
-        frames.push(glass(23, 59, 30, None));
-        frames.push(compose_face(&Status::default(), LOOK).0);
-        frames.push(compose_battery(ChargeNow::of(87), Some(false), Some((2, 3)), Look::new(Side::Right, &EN_GB)).0);
-        frames.push(compose_battery(ChargeNow::of(100), Some(true), Some((2, 3)), Look::new(Side::Left, &EN_GB)).0);
-        frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, LOOK).0);
-        frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, LOOK).0);
-        frames.push(glass(9, 41, 30, Some(55)));
-        frames.extend(Stress::ALL.into_iter().flat_map(|k| (0..12).map(move |step| compose_stress(k, step, faces).0)));
-        for pair in frames.windows(2) {
-            assert!(partial_redraw(&pair[0], &pair[1]) == pixels(&pair[1]), "{}: {:?} -> {:?}", faces.name, pair[0], pair[1]);
-        }
+    let mut frames = Vec::new();
+    for (h, m) in (0..24).flat_map(|h| (0..60).map(move |m| (h, m))) {
+        frames.push(glass(h, m, 29, Some(100)));
+    }
+    frames.push(glass(0, 0, 30, Some(100)));
+    frames.extend((0..=u8::MAX).map(|pct| glass(23, 59, 30, Some(pct))));
+    frames.push(glass(23, 59, 30, None));
+    frames.push(compose_face(&Status::default(), LOOK).0);
+    frames.push(compose_battery(ChargeNow::of(87), Some(false), Some((2, 3)), Look::new(Side::Right, &EN_GB)).0);
+    frames.push(compose_battery(ChargeNow::of(100), Some(true), Some((2, 3)), Look::new(Side::Left, &EN_GB)).0);
+    frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, LOOK).0);
+    frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, LOOK).0);
+    frames.push(glass(9, 41, 30, Some(55)));
+    frames.extend(Stress::ALL.into_iter().flat_map(|k| (0..12).map(move |step| compose_stress(k, step).0)));
+    for pair in frames.windows(2) {
+        assert!(partial_redraw(&pair[0], &pair[1]) == pixels(&pair[1]), "{:?} -> {:?}", pair[0], pair[1]);
     }
 }
 
@@ -100,18 +97,24 @@ fn without_a_previous_glass_every_column_is_marked() {
 
 #[test]
 fn a_character_drawn_as_a_box_is_redrawn_where_it_is() {
-    for faces in FAMILIES {
-        for font in [faces.words, faces.time] {
-            let glass = |s: &str| {
-                let mut line = Line::new();
-                line.push_verbatim(s).unwrap();
-                let mut g = Glass::new();
-                let _ = g.put(font, 143, &line);
-                g
-            };
-            let (a, b) = (glass("1 2"), glass("1\u{2007}2"));
-            assert!(partial_redraw(&a, &b) == pixels(&b), "{}: {a:?} -> {b:?}", faces.name);
-            assert!(partial_redraw(&b, &a) == pixels(&a), "{}: {b:?} -> {a:?}", faces.name);
-        }
+    for font in [TITLE, CLOCK] {
+        let glass = |s: &str| {
+            let (mut g, mut line) = (Glass::plain(LOOK.scheme.base.ground), Line::new());
+            line.push_verbatim(s).unwrap();
+            let _ = g.place(font, 143, (Across::Middle(120), LOOK.scheme.base), &line, (0..240, 5));
+            g
+        };
+        let (a, b) = (glass("1 2"), glass("1\u{2007}2"));
+        assert!(partial_redraw(&a, &b) == pixels(&b), "{a:?} -> {b:?}");
+        assert!(partial_redraw(&b, &a) == pixels(&a), "{b:?} -> {a:?}");
     }
+}
+
+#[test]
+fn weekdays() {
+    let wd = |year, month, day| Date { year, month, day }.weekday();
+    assert_eq!(wd(2026, 10, 17), 5);
+    assert_eq!(wd(2000, 1, 1), 5);
+    assert_eq!(wd(2024, 2, 29), 3);
+    assert_eq!(wd(1970, 1, 1), 3);
 }

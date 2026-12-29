@@ -34,10 +34,11 @@ pub enum Icon {
     Next,
     /// Says it is not so.
     Refuse,
+    Pause,
 }
 
 impl Icon {
-    pub const ALL: [Self; 11] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under, Self::Next, Self::Refuse];
+    pub const ALL: [Self; 12] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under, Self::Next, Self::Refuse, Self::Pause];
 
     /// The character that draws it in [`FONT`].
     #[must_use]
@@ -61,6 +62,7 @@ impl Icon {
             Self::Under => &UNDER,
             Self::Next => &NEXT,
             Self::Refuse => &REFUSE,
+            Self::Pause => &PAUSE,
         }
     }
 }
@@ -405,6 +407,31 @@ const REFUSE: Art = [
     "  #####        #####  ",
     "  ####          ####  ",
     "  ###            ###  ",
+    "                      ",
+    "                      ",
+];
+
+const PAUSE: Art = [
+    "                      ",
+    "                      ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
+    "   ######    ######   ",
     "                      ",
     "                      ",
 ];
