@@ -1,12 +1,13 @@
-//! Every page as it usually looks, dark and light and worn on either wrist: the pictures
-//! `examples/pages.rs` writes, and the sums `drawn/pages.txt` keeps of them.
+//! Every page as it usually looks, dark and light, worn on either wrist and in large text: the
+//! pictures `examples/pages.rs` writes, and the sums `drawn/pages.txt` keeps of them.
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::PhoneStatus;
 use wrist_ble::SixDigits;
+use wrist_logic::tuning::Worn;
 use wrist_display::glass::alarms::{compose_alarm_editor, compose_alarms};
 use wrist_display::glass::bluetooth::compose_bluetooth;
-use wrist_display::glass::face::{compose_face, compose_ringing};
+use wrist_display::glass::face::{compose_choosing, compose_face, compose_ringing};
 use wrist_display::glass::pages::{About, Admission, Bluetooth, ChosenPage, KeyNotice, Label, Picker, PickerRow, PickerScan, Restart, Status, WindowEnd, EN_GB};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::scheme::Scheme;
@@ -40,13 +41,19 @@ pub fn shown() -> Vec<(String, Glass)> {
     };
     let white = Scheme::ALL[0].white();
     let mut all = Vec::new();
-    for (name, scheme, side) in [("dark", Scheme::ALL[0], Side::Right), ("light", &white, Side::Right), ("left", Scheme::ALL[0], Side::Left)] {
-        let look = Look { scheme, side, locale: &EN_GB, under: false };
+    for (name, scheme, side, large) in [("dark", *Scheme::ALL[0], Side::Right, false), ("light", white, Side::Right, false), ("left", *Scheme::ALL[0], Side::Left, false), ("large", *Scheme::ALL[0], Side::Right, true)] {
+        let look = Look { scheme, side, locale: &EN_GB, under: false, large };
         let pages = vec![
-            ("face", compose_face(&status, look)),
-            ("face, low and recording", compose_face(&Status { soc_pct: Some(9), alarm: false, recording: true, ..status }, look)),
-            ("face, with news", compose_face(&Status { missed: true, see_bluetooth: true, ..status }, look)),
-            ("face, nothing known", compose_face(&Status::default(), look)),
+            ("face", compose_face(Worn::Rail, &status, look)),
+            ("face, low and recording", compose_face(Worn::Rail, &Status { soc_pct: Some(9), alarm: false, recording: true, ..status }, look)),
+            ("face, with news", compose_face(Worn::Rail, &Status { missed: true, see_bluetooth: true, ..status }, look)),
+            ("face, nothing known", compose_face(Worn::Rail, &Status::default(), look)),
+            ("horizon", compose_face(Worn::Horizon, &status, look)),
+            ("horizon at night, with news", compose_face(Worn::Horizon, &Status { clock: Some(Clock { h: 2, m: 5, s: 0 }), missed: true, ..status }, look)),
+            ("Swiss", compose_face(Worn::Swiss, &status, look)),
+            ("Swiss, low and recording", compose_face(Worn::Swiss, &Status { soc_pct: Some(9), recording: true, ..status }, look)),
+            ("Swiss, nothing known", compose_face(Worn::Swiss, &Status::default(), look)),
+            ("Swiss, being chosen", compose_choosing(Worn::Swiss, &status, look)),
             ("alarm ringing", compose_ringing(status.clock, look)),
             ("heart rate", compose_sensor(&live, at, look)),
             ("heart rate, old", compose_sensor(&Sensor { reading: Some(Reading { value: 148, stale_s: Some(12) }), ..live }, at, look)),

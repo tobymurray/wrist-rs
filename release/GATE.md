@@ -54,9 +54,9 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    the cable at about half way and plugging it back in: the next `update` is accepted. Once
    more, killing the tool half way: about 5 s later the console prints `[update] error: no
    data for 5 s; transfer abandoned`, answers `version`, and the next `update` is accepted.
-5. The face: the hours over the minutes, the battery, the day and date on the strip, and the
-   minute rolls over on time. The time survived the update. `.venv/bin/python tools/wrist-time.py`
-   prints `[rtc] set` and `[rtc] zone …, N change(s) kept`; `cmd time` shows the zone and
+5. The face (`cmd "set face"` reads `rail`): the hours over the minutes, the battery, the day and
+   date on the strip, and the minute rolls over on time. The time survived the update.
+   `.venv/bin/python tools/wrist-time.py` prints `[rtc] set` and `[rtc] zone …, N change(s) kept`; `cmd time` shows the zone and
    its changes, and still shows them after `reset`. Then a forced change: with `T` fifteen
    seconds ahead as UTC seconds since 1970 (`date +%s`), `cmd "time zone <offset> T
    <offset+60>"`; within 10 s of `T` the face is an hour ahead and the console says
@@ -80,11 +80,15 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    stops and the console says `alarm stopped after … ms`, ending `PF2 low`.
 8. Buttons. A short press of each of Up, Down, Back and Select lights the face. `cmd "page
    light on"`, then a short press: the light goes off, and the next press lights the face
-   for 3 s. Pages: from the face, Down shows the glances: the heart rate, the alarms, then the battery (the charge and its level,
-   `on USB`), and Down again the first; Up goes the other way. Up from the face lists the utilities: alarms, Bluetooth and settings; in the settings, `worn on` opens the system page (`left wrist`) and `about`
-   the version and `build_id` in upper case. Back goes back one step, with the row opened still
-   marked, and holding Back a second returns to the face. Select on the face
-   opens the sport list (`[page] sports`). Left on the battery, the face comes back within 30 s.
+   for 3 s. Pages: from the face, Down shows the glances: the heart rate, the alarms, then the
+   battery (the charge and its level, `on USB`), and Down again the first; Up goes the other way.
+   Up from the face lists the utilities: alarms, Bluetooth and settings; in the settings, `worn on`
+   opens the system page (`left wrist`) and `about`
+   the version and `build_id` in upper case. `display` there, then `face`: Down shows each face in
+   turn, and Back leaves the one worn as it was; on `ground` Select makes the watch white, and again
+   dark. Back goes back one step, with the row opened still marked, and holding Back a second returns
+   to the face. Select on the face opens the sport list (`[page] sports`).
+   Left on the battery, the face comes back within 30 s.
    Hold Down on the face: after half a second the glances go by, eight a second, until it is let go. Then the same
    setting an alarm's minute, and held on, the countdown starts at 7 s; let go to cancel.
    `cmd "press down hold 5"` does five steps. On a watch with the GPS module,

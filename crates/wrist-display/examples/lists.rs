@@ -20,19 +20,21 @@ fn main() {
     let cardio = Scope::Sport(Kind::Cardio);
     let mut tuning = Tuning::default();
     tuning.apply(Change::NextMode(cardio));
+    tuning.apply(Change::Arrange(Kind::Running, wrist_logic::workout::LAPS, wrist_logic::screens::Arrange::Hide));
     let values = Values { alarms: Summary::Next(Alarm::new(7, 0, Days::ONCE).unwrap()), phone: wrist_ble::policy::status::PhoneStatus::Connected, strap: true, wear: WearOrientation::LeftWrist, tuning, gps: true };
     let pages = [
         Page::SportPicker, Page::Utilities, Page::Settings, Page::SetUp(Scope::Every), Page::SetUp(cardio), Page::SetUp(Scope::Sport(Kind::Rowing)),
         Page::SetUp(Scope::Sport(Kind::Squash)), Page::Advanced(cardio), Page::Edit(cardio, Setting::Movement), Page::Edit(cardio, Setting::Band),
-        Page::Edit(cardio, Setting::Horizon), Page::Edit(Scope::Every, Setting::Signal),
+        Page::Edit(cardio, Setting::Horizon), Page::Edit(Scope::Every, Setting::Signal), Page::Display,
+        Page::Edit(Scope::Every, Setting::MaxHeart), Page::Screens(Kind::Running), Page::Screen(Kind::Running, wrist_logic::workout::HEART),
     ];
     let white = Scheme::ALL[0].white();
-    for (look, scheme, side) in [("dark", Scheme::ALL[0], Side::Right), ("white", &white, Side::Right), ("left", Scheme::ALL[0], Side::Left)] {
+    for (look, scheme, side, large) in [("dark", *Scheme::ALL[0], Side::Right, false), ("white", white, Side::Right, false), ("left", *Scheme::ALL[0], Side::Left, false), ("large", *Scheme::ALL[0], Side::Right, true)] {
         for (i, page) in pages.into_iter().enumerate() {
             let mut nav = Nav::new();
             nav.tuned(tuning, true);
             nav.take(page, 0);
-            let look_as = Look { scheme, side, locale: &EN_GB, under: !matches!(page, Page::SportPicker | Page::Utilities) };
+            let look_as = Look { scheme, side, locale: &EN_GB, under: !matches!(page, Page::SportPicker | Page::Utilities), large };
             let draw = |name: String, (glass, short)| {
                 assert_eq!(short, 0, "{name} is cut");
                 let mut fb = vec![0u8; (WIDTH * HEIGHT) as usize];

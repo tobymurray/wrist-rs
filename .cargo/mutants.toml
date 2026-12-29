@@ -9,7 +9,7 @@ additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the
 # The replay's reading of a capture is a diagnostic: its fixtures check the core through it.
 # The display's catalogue is generated from l10n/, fit-encoder's profile tables from Garmin's
 # profile, and the sync protocol's messages from its schema.
-exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-display/src/l10n/generated.rs", "crates/fit-encoder/src/types/profile.rs", "crates/wrist-sync-proto/src/generated.rs"]
+exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-display/src/l10n/generated.rs", "crates/wrist-display/src/glass/faces.rs", "crates/fit-encoder/src/types/profile.rs", "crates/wrist-sync-proto/src/generated.rs"]
 # A put that claims to have gone without emptying the line leaves `feed` no room: it spins.
 # A FIT record or definition header's bits do not overlap, nor do a characteristic's writes and
 # its other properties, a sync frame's flags or the halves of a workout's name, so `|` and `^`
@@ -22,6 +22,8 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 # A character never dropped from a line too long spins.
 # Half way round the earth is as short either way, and a place just the spacing off a line is near
 # enough or not. A route not thinned, never far enough apart or never on its own lines spins.
+# Where a hand may be is taken a little wide, and the ground at the very edge of its rim is the
+# ground already there. A place in a list that never moves on spins.
 # A read that never waits for a write to begin or end spins, as does one that takes nothing in or
 # gives the same packet again. No host test has a defmt logger to read a `Format` back with.
 # A tick given though none is owed is followed by another: `advance` spins.
@@ -31,4 +33,7 @@ exclude_re = ["SpiTransport<B, C, I, D>::writing with \\(\\)", "Chip<B, C, I, D>
     "format_named", "defmt::Format for", "crates/bluenrg2/.*Vec::leak",
     "replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace \\| with \\^ in CharDecl::properties", "replace \\| with \\^ in Receiver<N>::take", "replace \\| with \\^ in WorkoutId::to_u64", "replace [<>] with [<>]= in Climb::step",
     "icons.rs.* replace [<>] with [<>]= in bounds", "replace > with >= in layout", "replace \\|\\| with && in (beyond|trace)", "replace [<>] with ([<>]=|==) in beyond", "replace beyond -> bool with false", "replace [-+] with [*/] in beyond", "replace Line::pop with", "in Placed::draw", "replace > with >= in Route::sketch", "replace < with (<=|==) in Route::add", "route.rs.* replace lines -> .* with ::std::iter::empty", "route.rs.* replace & with [|^] in lines", "replace - with / in off_squared", "replace / with % in Route::add", "replace == with != in Route::record", "replace Route::thin with", "replace \\* with / in (squared|Route::thin)",
+    "art.rs.* replace \\+ with [-*] in Dial::covers", "art.rs.* replace > with >= in (around|rimmed)", "art.rs.* replace (>|-) with .* in beside", "art.rs.* replace < with <= in (Dial::clear_of_the_hands|sky)",
+    "art.rs.* replace \\|\\| with && in dial", "art.rs.* replace [<>] with .* in dial", "art.rs.* replace \\+ with \\* in (beside|sky|dial)",
+    "art.rs.* replace \\+ with - in dial", "art.rs.* replace - with / in dial", "replace \\+= with \\*= in screen_word",
     "replace <= with > in owed_tick", "replace owed_tick -> .* with Some"]

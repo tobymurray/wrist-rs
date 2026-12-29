@@ -7,7 +7,7 @@ use incised_text::{Face, Node};
 use inscribed_disc::geometry::is_lit;
 use inscribed_disc::Abgr2222;
 
-use crate::glass::text::Trace;
+use crate::glass::art::Trace;
 use crate::glass::{HEIGHT, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -135,18 +135,23 @@ fn beyond(a: i32, b: i32, part: &Range<i32>) -> bool {
     a.max(b) + LINE < part.start || a.min(b) - LINE > part.end
 }
 
-/// `across` of row `y`, where it is lit and in `columns`.
-#[allow(clippy::cast_sign_loss)]
-fn dash(fb: &mut [u8], y: i32, across: Range<i32>, columns: &Range<i32>, colour: u8) {
-    let Some(&lit) = usize::try_from(y).ok().and_then(|y| LIT.get(y)) else { return };
+/// The pixels of row `y` on `columns` that are lit, and which columns those are; `fb` is
+/// `WIDTH * HEIGHT` bytes.
+#[allow(clippy::cast_sign_loss, reason = "clipped to the glass")]
+pub fn row(fb: &mut [u8], y: i32, columns: Range<i32>) -> (&mut [u8], Range<i32>) {
+    let Some(&lit) = usize::try_from(y).ok().and_then(|y| LIT.get(y)) else { return (&mut [], 0..0) };
     let lit = i32::from(lit);
-    let (from, to) = (across.start.max(columns.start).max(lit), across.end.min(columns.end).min(W - lit));
+    let (from, to) = (columns.start.max(lit), columns.end.min(W - lit));
     if from >= to {
-        return;
+        return (&mut [], 0..0);
     }
-    if let Some(out) = fb.get_mut((y * W + from) as usize..(y * W + to) as usize) {
-        out.fill(colour);
-    }
+    (fb.get_mut((y * W + from) as usize..(y * W + to) as usize).unwrap_or_default(), from..to)
+}
+
+/// `across` of row `y`, where it is lit and in `columns`.
+fn dash(fb: &mut [u8], y: i32, across: Range<i32>, columns: &Range<i32>, colour: u8) {
+    let (out, _) = row(fb, y, across.start.max(columns.start)..across.end.min(columns.end));
+    out.fill(colour);
 }
 
 #[cfg(test)]
@@ -169,7 +174,7 @@ mod tests {
     use super::{covered, trace, Range, H, LIT, W};
     use crate::glass::{HEIGHT, WIDTH};
     use crate::glass::sheet::FONTS;
-    use crate::glass::text::Trace;
+    use crate::glass::art::Trace;
 
     fn faces() -> impl Iterator<Item = &'static Face> {
         FONTS.iter().flat_map(|font| [font.face, font.figures])

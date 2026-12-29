@@ -19,6 +19,7 @@ pub mod path;
 pub mod picker;
 pub mod power;
 pub mod record;
+pub mod screens;
 pub mod time;
 pub mod tuning;
 pub mod wear;

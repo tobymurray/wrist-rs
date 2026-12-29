@@ -4,8 +4,10 @@
 
 use wrist_workout::record::Plan;
 
+use crate::app::ScreenId;
 use crate::gnss::Band;
 use crate::pages::Kind;
+use crate::screens::{self, Arrange, Chosen, Screens};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
@@ -21,12 +23,20 @@ pub enum Setting {
     Signal,
     /// The wearer's highest heart rate, for [`crate::workout::zone`].
     MaxHeart,
+    /// Which face the watch wears.
+    Face,
+    /// What the screens are written on.
+    Ground,
+    /// The places' colours.
+    Colours,
+    /// Fewer and larger lines.
+    Text,
 }
 
 /// How far in a setting is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
-    /// Set by the named choices at set-up ([`Mode`]), and under Advanced too.
+    /// Set without Advanced: by the named choices at set-up ([`Mode`]), or as a row of its own.
     SetUp,
     /// Under Advanced alone.
     Advanced,
@@ -126,10 +136,96 @@ const MAX_HEART: Definition = Definition {
     level: Level::SetUp,
 };
 
+/// The faces there are, [`Setting::Face`]'s choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Worn {
+    #[default]
+    Rail,
+    Horizon,
+    Swiss,
+}
+
+impl Worn {
+    pub const ALL: [Self; 3] = [Self::Rail, Self::Horizon, Self::Swiss];
+
+    /// The one a choice's `value` is.
+    #[must_use]
+    pub fn of(value: u8) -> Self {
+        Self::ALL.into_iter().find(|&w| w as u8 == value).unwrap_or_default()
+    }
+}
+
+/// [`Setting::Ground`]'s choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ground {
+    #[default]
+    Dark,
+    White,
+}
+
+impl Ground {
+    pub const ALL: [Self; 2] = [Self::Dark, Self::White];
+
+    /// The one a choice's `value` is.
+    #[must_use]
+    pub fn of(value: u8) -> Self {
+        Self::ALL.into_iter().find(|&g| g as u8 == value).unwrap_or_default()
+    }
+}
+
+/// [`Setting::Colours`]' choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Colours {
+    #[default]
+    Coral,
+    Distinct,
+}
+
+impl Colours {
+    pub const ALL: [Self; 2] = [Self::Coral, Self::Distinct];
+
+    /// The one a choice's `value` is.
+    #[must_use]
+    pub fn of(value: u8) -> Self {
+        Self::ALL.into_iter().find(|&c| c as u8 == value).unwrap_or_default()
+    }
+}
+
+/// [`Setting::Text`]'s choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextSize {
+    #[default]
+    Normal,
+    Large,
+}
+
+impl TextSize {
+    pub const ALL: [Self; 2] = [Self::Normal, Self::Large];
+
+    /// The one a choice's `value` is.
+    #[must_use]
+    pub fn of(value: u8) -> Self {
+        Self::ALL.into_iter().find(|&t| t as u8 == value).unwrap_or_default()
+    }
+}
+
+/// One that changes only what is on the glass.
+const fn look(word: &'static str, choices: &'static [Choice]) -> Definition {
+    Definition { word, choices, supplied: 0, level: Level::SetUp }
+}
+
+const FACE: Definition = look("face", &[shown("rail", Worn::Rail as u8), shown("horizon", Worn::Horizon as u8), shown("swiss", Worn::Swiss as u8)]);
+const GROUND: Definition = look("ground", &[shown("dark", Ground::Dark as u8), shown("white", Ground::White as u8)]);
+const COLOURS: Definition = look("colours", &[shown("coral", Colours::Coral as u8), shown("distinct", Colours::Distinct as u8)]);
+const TEXT: Definition = look("text", &[shown("normal", TextSize::Normal as u8), shown("large", TextSize::Large as u8)]);
+
 impl Setting {
-    pub const ALL: [Self; 6] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal, Self::MaxHeart];
+    pub const ALL: [Self; 10] =
+        [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal, Self::MaxHeart, Self::Face, Self::Ground, Self::Colours, Self::Text];
     /// The receiver's, which a sport may have its own of.
     pub const GPS: [Self; 5] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal];
+    /// How the watch looks.
+    pub const LOOK: [Self; 4] = [Self::Face, Self::Ground, Self::Colours, Self::Text];
 
     #[must_use]
     pub const fn definition(self) -> &'static Definition {
@@ -140,12 +236,24 @@ impl Setting {
             Self::Horizon => &HORIZON,
             Self::Signal => &SIGNAL,
             Self::MaxHeart => &MAX_HEART,
+            Self::Face => &FACE,
+            Self::Ground => &GROUND,
+            Self::Colours => &COLOURS,
+            Self::Text => &TEXT,
         }
     }
 
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.definition().word == word)
+    }
+
+    /// Two choices that cost the battery nothing: its row changes from one to the other, with no
+    /// page of its own.
+    #[must_use]
+    pub fn switches(self) -> bool {
+        let d = self.definition();
+        d.choices.len() == 2 && d.free()
     }
 }
 
@@ -182,8 +290,8 @@ impl Scope {
     pub const fn takes(self, setting: Setting) -> bool {
         match (self, setting) {
             (Self::Every, _) => true,
-            (Self::Sport(_), Setting::MaxHeart) => false,
             (Self::Sport(kind), Setting::Route | Setting::Movement | Setting::Band | Setting::Horizon | Setting::Signal) => kind.takes_gps(),
+            (Self::Sport(_), _) => false,
         }
     }
 }
@@ -209,14 +317,25 @@ impl Layer {
 }
 
 const SPORTS: usize = Kind::ALL.len();
-/// The bytes [`Tuning::encode`] gives: a sport keeps only the settings it can have of its own, GPS's.
-pub const BYTES: usize = (Setting::ALL.len() + SPORTS * Setting::GPS.len()).div_ceil(2);
+/// The bytes [`Tuning::encode`] gives.
+pub const BYTES: usize = KEPT + screens::BYTES;
+/// Of those, the settings': a sport keeps only the ones it can have of its own, GPS's.
+const KEPT: usize = (Setting::ALL.len() + SPORTS * Setting::GPS.len()).div_ceil(2);
+// GPS's are numbered first, as `Tuning::place` has a sport's.
+const _: () = {
+    let mut at = 0;
+    while at < Setting::GPS.len() {
+        assert!((Setting::GPS[at] as usize) < Setting::GPS.len());
+        at += 1;
+    }
+};
 
-/// Every setting, for every sport.
+/// Every setting and each sport's screens, as the wearer has them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tuning {
     every: Layer,
     sports: [Layer; SPORTS],
+    screens: Screens,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,17 +350,49 @@ pub enum Change {
     Clear(Scope, Setting),
     /// The receiver's settings back to their defaults.
     UseDefault(Scope),
+    /// One of a sport's screens shown, hidden or moved.
+    Arrange(Kind, ScreenId, Arrange),
+    /// Those named, in their order.
+    Screens(Kind, Chosen),
+    /// A sport's screens as it is supplied.
+    OwnScreens(Kind),
 }
 
 impl Tuning {
+    /// The face worn.
+    #[must_use]
+    pub fn face(&self) -> Worn {
+        Worn::of(self.value(Scope::Every, Setting::Face))
+    }
+
+    #[must_use]
+    pub fn ground(&self) -> Ground {
+        Ground::of(self.value(Scope::Every, Setting::Ground))
+    }
+
+    #[must_use]
+    pub fn colours(&self) -> Colours {
+        Colours::of(self.value(Scope::Every, Setting::Colours))
+    }
+
+    #[must_use]
+    pub fn text(&self) -> TextSize {
+        TextSize::of(self.value(Scope::Every, Setting::Text))
+    }
+
     /// As the watch is supplied.
-    pub const SUPPLIED: Self = Self { every: Layer([0; Setting::ALL.len()]), sports: [Layer([0; Setting::ALL.len()]); SPORTS] };
+    pub const SUPPLIED: Self = Self { every: Layer([0; Setting::ALL.len()]), sports: [Layer([0; Setting::ALL.len()]); SPORTS], screens: Screens::SUPPLIED };
 
     fn layer(&mut self, scope: Scope) -> &mut Layer {
         match scope {
             Scope::Every => &mut self.every,
             Scope::Sport(kind) => &mut self.sports[kind as usize],
         }
+    }
+
+    #[must_use]
+    pub const fn screens(&self) -> &Screens {
+        &self.screens
     }
 
     /// The choice of `setting` in force for `scope`.
@@ -322,6 +473,9 @@ impl Tuning {
         match change {
             Change::Set(scope, setting, choice) => self.set(scope, setting, choice),
             Change::Clear(scope, setting) => self.layer(scope).0[setting as usize] = 0,
+            Change::Arrange(kind, id, how) => self.screens.arrange(kind, id, how),
+            Change::Screens(kind, ids) => self.screens.set(kind, ids.ids()),
+            Change::OwnScreens(kind) => self.screens.set(kind, &[]),
             Change::UseDefault(scope) => Setting::GPS.into_iter().for_each(|s| self.layer(scope).0[s as usize] = 0),
             Change::ToggleRoute(kind) => {
                 let scope = Scope::Sport(kind);
@@ -365,32 +519,44 @@ impl Tuning {
         every.chain(Kind::ALL.into_iter().flat_map(|kind| Setting::GPS.into_iter().map(move |s| (Scope::Sport(kind), s))))
     }
 
-    /// Two settings a byte, a layer after another.
+    /// Where a record keeps `s` for `scope`, in half bytes: by their numbers, whatever order the
+    /// pages list them in.
+    const fn place(scope: Scope, s: Setting) -> usize {
+        match scope {
+            Scope::Every => s as usize,
+            Scope::Sport(kind) => Setting::ALL.len() + kind as usize * Setting::GPS.len() + s as usize,
+        }
+    }
+
+    /// Two settings a byte, a layer after another, then the screens.
     #[must_use]
     pub fn encode(&self) -> [u8; BYTES] {
         let mut out = [0; BYTES];
-        for (at, (scope, s)) in Self::kept().enumerate() {
+        for (scope, s) in Self::kept() {
+            let at = Self::place(scope, s);
             let layer = match scope {
                 Scope::Every => &self.every,
                 Scope::Sport(kind) => &self.sports[kind as usize],
             };
             out[at / 2] |= layer.0[s as usize] << (4 * (at % 2));
         }
+        out[KEPT..].copy_from_slice(&self.screens.encode());
         out
     }
 
-    /// `None` for bytes that name a choice there is not.
+    /// `None` for bytes that name a choice there is not. The screens are never why.
     #[must_use]
     pub fn decode(bytes: &[u8; BYTES]) -> Option<Self> {
-        let mut out = Self::default();
-        for (at, (scope, s)) in Self::kept().enumerate() {
+        let mut out = Self { screens: Screens::decode(bytes[KEPT..].try_into().ok()?), ..Self::default() };
+        for (scope, s) in Self::kept() {
+            let at = Self::place(scope, s);
             let kept = bytes[at / 2] >> (4 * (at % 2)) & 0xF;
             if usize::from(kept) > s.definition().choices.len() {
                 return None;
             }
             out.layer(scope).0[s as usize] = kept;
         }
-        (out.encode() == *bytes).then_some(out)
+        (out.encode()[..KEPT] == bytes[..KEPT]).then_some(out)
     }
 }
 
@@ -401,9 +567,12 @@ pub enum Asked {
     List(Scope),
     /// One, with its choices.
     Show(Scope, Setting),
+    /// A sport's screens.
+    Screens(Kind),
     Change(Change),
 }
 
+/// `<sport> screens [<screen>...|default]`, or
 /// `[sport] [setting [choice|default] | default]`, `None` for anything else.
 #[must_use]
 pub fn parse(args: &str) -> Option<Asked> {
@@ -413,6 +582,14 @@ pub fn parse(args: &str) -> Option<Asked> {
         words.next();
         Scope::Sport(kind)
     });
+    if let Some(kind) = sport.filter(|_| words.peek() == Some(&"screens")) {
+        words.next();
+        return match words.peek() {
+            None => Some(Asked::Screens(kind)),
+            Some(&"default") => words.nth(1).is_none().then_some(Asked::Change(Change::OwnScreens(kind))),
+            Some(_) => Chosen::named(kind, words).map(|ids| Asked::Change(Change::Screens(kind, ids))),
+        };
+    }
     let asked = match (words.next(), words.next()) {
         (None, _) => Asked::List(scope),
         (Some("default"), None) => Asked::Change(Change::UseDefault(scope)),
@@ -428,8 +605,14 @@ pub fn parse(args: &str) -> Option<Asked> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workout::HEART;
 
     const CARDIO: Scope = Scope::Sport(Kind::Cardio);
+
+    #[test]
+    fn each_choice_of_face_is_another() {
+        assert!(Setting::Face.definition().choices.iter().map(|c| Worn::of(c.value)).eq(Worn::ALL));
+    }
 
     #[test]
     fn every_definition_holds_together() {
@@ -530,6 +713,39 @@ mod tests {
         t.apply(Change::Set(Scope::Every, Setting::Route, 1));
         assert!(!t.plan(Kind::Rowing, true).gps(), "a sport with no route");
         assert!(!t.plan(Kind::Cardio, true).gps(), "turned off by the wearer");
+    }
+
+    #[test]
+    fn a_sports_screens_are_named_on_the_console() {
+        use crate::workout::{LAP, RUN};
+        let run = Kind::Running;
+        assert_eq!(parse("running screens"), Some(Asked::Screens(run)));
+        assert_eq!(parse("running screens default"), Some(Asked::Change(Change::OwnScreens(run))));
+        let Some(Asked::Change(change)) = parse("running screens lap heart pace") else { panic!("a list") };
+        let mut t = Tuning::default();
+        t.apply(change);
+        assert_eq!(t.screens().shown(run), [LAP, HEART, RUN]);
+        for bad in ["screens", "running screens lap lap", "running screens hop", "squash screens route", "running screens default lap", "running screens lap default"] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_sport_has_only_gps_of_its_own() {
+        assert!(Setting::ALL.into_iter().all(|s| Scope::Sport(Kind::Running).takes(s) == Setting::GPS.contains(&s)));
+    }
+
+    #[test]
+    fn a_sports_screens_are_kept_with_the_settings_and_given_up_apart() {
+        let run = Scope::Sport(Kind::Running);
+        let mut t = Tuning::default();
+        t.apply(Change::Set(run, Setting::Signal, 2));
+        t.apply(Change::Arrange(Kind::Running, HEART, Arrange::Hide));
+        assert_eq!(Tuning::decode(&t.encode()), Some(t));
+        t.apply(Change::UseDefault(run));
+        assert_eq!((t.differs(run), t.screens().place(Kind::Running, HEART)), (false, None));
+        t.apply(Change::OwnScreens(Kind::Running));
+        assert_eq!(t, Tuning::default());
     }
 
     #[test]

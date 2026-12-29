@@ -253,7 +253,7 @@ fn every_widget_is_drawn_as_it_was_last_seen() {
             }
         }
         for scheme in Scheme::ALL.into_iter().flat_map(|s| [*s, s.white()]) {
-            let page = compose_battery(ChargeNow::of(37), None, Some((2, 3)), Look { scheme: &scheme, ..look }).0;
+            let page = compose_battery(ChargeNow::of(37), None, Some((2, 3)), Look { scheme, ..look }).0;
             all.push((format!("{side:?} battery in {} on {:?}", scheme.name, scheme.base.ground), page));
         }
         for icon in Icon::ALL {

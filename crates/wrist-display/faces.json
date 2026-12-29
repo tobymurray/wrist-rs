@@ -1,9 +1,10 @@
 {
-  "_comment": "The large figures only this crate draws, for incised-text's Tools/atlas.py (--manifest faces.json --out src/glass/faces.rs). '-' stands in for a digit not yet known.",
+  "_comment": "The large figures and words only this crate draws, for incised-text's Tools/atlas.py (--manifest faces.json --out src/glass/faces.rs). '-' stands in for a digit not yet known.",
   "faces": [
     {"name": "ATKINSON_EXTRABOLD_104_FIGURES", "font": "AtkinsonHyperlegibleNext[wght].ttf", "wght": 800, "px": 104, "charset": "0123456789-", "features": ["tnum"]},
     {"name": "ATKINSON_EXTRABOLD_76_FIGURES", "font": "AtkinsonHyperlegibleNext[wght].ttf", "wght": 800, "px": 76, "charset": "0123456789:.-", "features": ["tnum"]},
     {"name": "ATKINSON_EXTRABOLD_54_CLOCK", "font": "AtkinsonHyperlegibleNext[wght].ttf", "wght": 800, "px": 54, "charset": "0123456789:.-", "features": ["tnum"]},
-    {"name": "ATKINSON_EXTRABOLD_40_CLOCK", "font": "AtkinsonHyperlegibleNext[wght].ttf", "wght": 800, "px": 40, "charset": "0123456789:.-", "features": ["tnum"]}
+    {"name": "ATKINSON_EXTRABOLD_40_CLOCK", "font": "AtkinsonHyperlegibleNext[wght].ttf", "wght": 800, "px": 40, "charset": "0123456789:.-", "features": ["tnum"]},
+    {"name": "ATKINSON_EXTRABOLD_35_ASCII", "font": "AtkinsonHyperlegibleNext[wght].ttf", "wght": 800, "px": 35, "charset": "ascii"}
   ]
 }

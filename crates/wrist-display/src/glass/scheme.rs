@@ -4,6 +4,7 @@
 //! alone.
 
 use inscribed_disc::Abgr2222;
+use wrist_logic::tuning::{Colours, Ground, Tuning};
 
 const fn c(r: u8, g: u8, b: u8) -> Abgr2222 {
     Abgr2222::from_levels(r, g, b)
@@ -50,12 +51,25 @@ const ALARM: Paint = Paint { ink: c(3, 3, 3), ground: c(3, 0, 0) };
 
 pub const CORAL: Scheme = Scheme { name: "coral", base: DARK, second: c(3, 1, 0), face: on(c(3, 1, 0)), glances: on(c(0, 2, 3)), start: on(c(0, 3, 0)), utilities: on(c(3, 0, 3)), alarm: ALARM };
 
-/// Places told apart with any kind of colour blindness.
+/// Places told apart with red-green or blue-yellow colour blindness.
 pub const DISTINCT: Scheme =
     Scheme { name: "distinct", base: DARK, second: c(2, 1, 0), face: on(c(2, 1, 0)), glances: on(c(1, 2, 3)), start: on(c(3, 3, 0)), utilities: on(c(2, 0, 3)), alarm: ALARM };
 
 impl Scheme {
     pub const ALL: [&'static Self; 2] = [&CORAL, &DISTINCT];
+
+    /// The wearer's.
+    #[must_use]
+    pub fn of(tuning: &Tuning) -> Self {
+        let scheme = match tuning.colours() {
+            Colours::Coral => CORAL,
+            Colours::Distinct => DISTINCT,
+        };
+        match tuning.ground() {
+            Ground::Dark => scheme,
+            Ground::White => scheme.white(),
+        }
+    }
 
     /// The same on a white ground.
     #[must_use]
@@ -85,10 +99,21 @@ impl Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wrist_logic::tuning::{Change, Scope, Setting};
 
     /// Relative luminance, near enough to order the 64 colours.
     fn light(c: Abgr2222) -> u32 {
         2 * u32::from(c.r()) + 7 * u32::from(c.g()) + u32::from(c.b())
+    }
+
+    #[test]
+    fn each_choice_of_colours_is_the_scheme_of_its_name() {
+        let worn = (0..).zip(Setting::Colours.definition().choices).map(|(at, c)| {
+            let mut tuning = Tuning::SUPPLIED;
+            tuning.apply(Change::Set(Scope::Every, Setting::Colours, at));
+            (c.word, Scheme::of(&tuning).name)
+        });
+        assert!(worn.eq(Scheme::ALL.map(|s| (s.name, s.name))));
     }
 
     #[test]

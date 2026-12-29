@@ -205,11 +205,12 @@ or sets the wear (left wrist, right wrist with the sides swapped, or turned half
 lists the button each role is on, as Select on the system page cycles it. A new wear is saved
 with the settings and kept across restarts. `wear inverted` also turns the picture half a
 turn. A hold resets into the bootloader whatever the wear.
-`set` lists the GPS settings every sport shares and your highest heart rate, each with its default,
-its choices and what it costs the battery, if measured; `set cardio` lists a sport's own.
+`set` lists the GPS settings every sport shares, your highest heart rate and how the watch looks,
+each with its default, its choices and what it costs the battery, if measured; `set cardio` lists a
+sport's own.
 `set cardio gps on` changes one, `set cardio gps default` gives that back, and `set cardio default`
-all of them. They are the rows the watch has under GPS and `max heart`, from the same definitions
-([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
+all of them. They are the rows the watch has under GPS, `max heart` and `display`, from the same
+definitions ([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
 given them as a workout's page or its start powers it on, and one changed while it runs at once,
 recording or not. The console says how it answered, as
 `[gps] PAIR80 answered 0`: `PAIR80` for movement, `PAIR72` for the lowest satellite used and
@@ -217,10 +218,19 @@ recording or not. The console says how it answered, as
 receiver is switched to another band without being turned off, its GNSS stopped and started
 again around the band, and the `[gps] L1 setup done; tracking L1` line says which it tracks; a
 workout's receiver line names each band it tracked.
+
+`set face rail|horizon|swiss`, `set ground dark|white`, `set colours coral|distinct` and `set text
+normal|large` are the rows under `display`: `distinct` tells the places apart with red-green or
+blue-yellow colour blindness, and `large` makes words a size larger where they fit and leaves out
+lines. `set running screens` lists a sport's screens in their order, then those hidden, `set running
+screens pace lap heart` shows those three in that order, and `set running screens default` gives
+the sport its own again.
+
 `page dump`
 writes the frame last drawn, upright whatever the wear, one run-length row a line, and
 [`tools/wrist-frame.py`](tools/wrist-frame.py) makes it a PNG. To compare it with the host's
-render, pass the example what the watch was showing (it prints its usage for the other pages):
+render, pass the example what the watch was showing, with `horizon` or `swiss`, `white`,
+`distinct` and `large` for a face and a look other than the ones supplied (it prints its usage for the other pages):
 
 ```sh
 .venv/bin/python tools/wrist-cmd.py "press select"

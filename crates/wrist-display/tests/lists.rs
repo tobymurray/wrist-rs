@@ -3,15 +3,17 @@
 use std::collections::BTreeSet;
 
 use wrist_ble::policy::status::PhoneStatus;
-use wrist_display::glass::lists::{compose_edit, compose_list, Values};
-use wrist_display::glass::pages::{BUILT_IN, EN_GB};
+use wrist_display::glass::lists::{compose_edit, compose_list, compose_rows, Values};
+use wrist_display::glass::pages::{Status, BUILT_IN, EN_GB};
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::{Across, Glass, Placed};
 use wrist_logic::pages::{Item, Items, Kind, LogicalButton, Nav, Page, Press};
 use wrist_logic::time::alarms::{Alarm, Days, Summary};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
+use wrist_logic::screens::Arrange;
 use wrist_logic::wear::WearOrientation;
+use wrist_logic::workout::Activity;
 
 mod rules;
 
@@ -33,7 +35,7 @@ fn tunings() -> Vec<Tuning> {
             t.apply(Change::NextMode(scope));
             all.push(t);
         }
-        for s in Setting::ALL {
+        for s in Setting::ALL.into_iter().filter(|s| scope == Scope::Every || scope.takes(*s)) {
             for at in 0..u8::try_from(s.definition().choices.len()).unwrap() {
                 t.apply(Change::Set(scope, s, at));
                 all.push(t);
@@ -46,6 +48,8 @@ fn tunings() -> Vec<Tuning> {
 /// Every row of every list there is with `tuning`, by pressing Down round it.
 fn rows(tuning: Tuning) -> Vec<(Page, Items, usize)> {
     let lists = [Page::SportPicker, Page::Utilities, Page::Settings].into_iter().chain(scopes().map(Page::Advanced)).chain(core::iter::once(Page::SetUp(Scope::Every))).chain(Kind::ALL.map(|k| Page::SetUp(Scope::Sport(k))));
+    let lists = lists.chain([Page::Display]).chain(Kind::ALL.map(Page::Screens));
+    let lists = lists.chain(Kind::ALL.into_iter().flat_map(|k| Activity::screens(k).iter().map(move |&id| Page::Screen(k, id))));
     let mut all = Vec::new();
     for page in lists {
         for gps in [true, false] {
@@ -64,6 +68,18 @@ fn rows(tuning: Tuning) -> Vec<(Page, Items, usize)> {
     all
 }
 
+/// Every tuning in the first scheme, and some of them in the others: a colour moves nothing.
+fn tried(look: Look) -> impl Iterator<Item = Tuning> {
+    let plain = look.scheme.name == Scheme::ALL[0].name && look.scheme.base == Scheme::ALL[0].base;
+    let mut all = tunings();
+    let last = all.last_mut().unwrap();
+    for kind in Kind::ALL {
+        last.apply(Change::Arrange(kind, Activity::screens(kind)[1], Arrange::Earlier));
+        last.apply(Change::Arrange(kind, Activity::screens(kind)[2], Arrange::Hide));
+    }
+    all.into_iter().rev().step_by(if plain { 1 } else { 9 })
+}
+
 fn values(tuning: Tuning, wear: WearOrientation, on: bool) -> Values {
     Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, phone: if on { PhoneStatus::Connected } else { PhoneStatus::Off }, strap: on, wear, tuning, gps: on }
 }
@@ -72,7 +88,7 @@ fn values(tuning: Tuning, wear: WearOrientation, on: bool) -> Values {
 fn every_row_of_every_list_keeps_the_layout() {
     for l in BUILT_IN {
         looks(l, &mut |look_name, look| {
-            for tuning in tunings() {
+            for tuning in tried(look) {
                 for (page, rows, at) in rows(tuning) {
                     for (wear, on) in WearOrientation::ALL.into_iter().zip([true, false, true]) {
                         let (glass, short) = compose_list(page, &rows, at, &values(tuning, wear, on), look);
@@ -90,7 +106,7 @@ fn every_row_of_every_list_keeps_the_layout() {
 fn every_choice_of_every_setting_keeps_the_layout() {
     for l in BUILT_IN {
         looks(l, &mut |look_name, look| {
-            for (tuning, scope, s) in tunings().into_iter().flat_map(|t| scopes().flat_map(move |scope| Setting::ALL.map(|s| (t, scope, s)))) {
+            for (tuning, scope, s) in tried(look).flat_map(|t| scopes().flat_map(move |scope| Setting::ALL.map(|s| (t, scope, s)))) {
                 for draft in 0..s.definition().choices.len() {
                     let (glass, short) = compose_edit(scope, s, draft, &tuning, look);
                     let what = format!("{s:?} {draft} for {scope:?}, {look_name}");
@@ -122,7 +138,10 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
     assert_eq!(of(Page::Utilities)[0], ["utilities", "alarms", "20:08", "settings", "Bluetooth"]);
     assert_eq!(of(Page::Settings)[0], ["settings", "GPS", "off", "about", "heart strap"]);
     assert_eq!(of(Page::SetUp(CARDIO))[0], ["cardio", "GPS", "on foot", "advanced", "heart strap"]);
-    assert_eq!(of(Page::SetUp(CARDIO))[2], ["cardio", "use default", "as every sport", "heart strap", "advanced"]);
+    assert_eq!(of(Page::SetUp(CARDIO))[2], ["cardio", "screens", "heart strap", "use default"]);
+    assert_eq!(of(Page::SetUp(CARDIO))[3], ["cardio", "use default", "as every sport", "screens", "advanced"]);
+    assert_eq!(of(Page::Display)[0], ["display", "face", "rail", "text", "ground"]);
+    assert_eq!(of(Page::Screens(Kind::Running))[1], ["screens", "lap", "2 of 7", "pace", "laps"]);
     // Two rows are not three.
     assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
     assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "band", "L1 and L5", "movement", "min height"]);
@@ -200,16 +219,17 @@ fn only_a_list_over_another_page_has_the_arrow() {
 fn a_list_is_drawn_as_it_was_last_seen_and_repainted_the_same() {
     let white = Scheme::ALL[0].white();
     let mut all = Vec::new();
-    for (scheme, side, under) in [(Scheme::ALL[0], SIDES[0], false), (&white, SIDES[1], true)] {
+    for (scheme, side, under, large) in [(*Scheme::ALL[0], SIDES[0], false, false), (white, SIDES[1], true, false), (*Scheme::ALL[0], SIDES[0], true, true)] {
         for (set, tuning) in [("as supplied", Tuning::default()), ("GPS on foot", tunings()[1])] {
-            for (page, rows, at) in rows(tuning) {
-                let look = Look { scheme, side, locale: &EN_GB, under };
+            // How the watch looks and a sport's screens have nothing of GPS's.
+            for (page, rows, at) in rows(tuning).into_iter().filter(|r| tuning == Tuning::default() || !matches!(r.0, Page::Display | Page::Screens(_) | Page::Screen(..))) {
+                let look = Look { scheme, side, locale: &EN_GB, under, large };
                 let glass = compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), look).0;
-                all.push((format!("{side:?} {page:?} {:?}, {set}", rows[at]), glass));
+                all.push((format!("{}{side:?} {page:?} {:?}, {set}", if large { "large " } else { "" }, rows[at]), glass));
             }
         }
     }
-    for s in Setting::ALL {
+    for s in Setting::ALL.into_iter().filter(|s| !s.switches()) {
         for draft in 0..s.definition().choices.len() {
             all.push((format!("{s:?} {draft}"), compose_edit(CARDIO, s, draft, &tunings()[1], LOOK).0));
         }
@@ -225,5 +245,24 @@ fn bluetooths_row_says_what_its_page_does() {
         let values = Values { phone, ..values(Tuning::default(), WearOrientation::LeftWrist, true) };
         let (glass, _) = compose_list(Page::Utilities, &[wrist_logic::pages::Item::Open(Page::Bluetooth)], 0, &values, Look::new(Side::Right, &EN_GB));
         assert!(glass.lines().any(|l| l.text() == says), "{phone:?}: {says}");
+    }
+}
+
+/// Tried on the glass as it is chosen, with the arrow of the page Back goes to.
+#[test]
+fn a_look_being_chosen_is_drawn_in_it() {
+    let mut nav = Nav::new();
+    nav.take(Page::Edit(Scope::Every, Setting::Text), 0);
+    let supplied = values(Tuning::default(), WearOrientation::LeftWrist, true);
+    let page = |nav: &Nav, under| compose_rows(nav, &supplied, &Status::default(), Look { under, ..LOOK }).0;
+    let mut large = Tuning::default();
+    large.apply(Change::Set(Scope::Every, Setting::Text, 1));
+    for (choice, tried) in [(0, Tuning::default()), (1, large)] {
+        for under in [false, true] {
+            let look = Look { under, ..Look::of(&tried, LOOK.side, LOOK.locale) };
+            assert_eq!(page(&nav, under), compose_edit(Scope::Every, Setting::Text, choice, &supplied.tuning, look).0, "{choice} {under}");
+        }
+        assert_ne!(page(&nav, false), page(&nav, true));
+        nav.pressed(Press { button: LogicalButton::Down, long: false }, 0, 0, None, None);
     }
 }

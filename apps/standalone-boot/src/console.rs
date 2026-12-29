@@ -592,7 +592,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] set [<sport>] [<setting> [<choice>|default]|default] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|notice|lap|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] set [<sport>] [<setting> [<choice>|default]|default]|<sport> screens [<screen>...|default] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|notice|lap|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -767,6 +767,7 @@ async fn press(args: &[u8], uart: Uart) {
     }
 }
 
+/// `set <sport> screens [<screen>...|default]`: a sport's screens.
 /// `set [<sport>] [<setting> [<choice>|default]|default]`: the settings, for a sport or as every
 /// sport has them, each with its default and its choices, or one changed.
 fn set(args: &[u8], uart: Uart) {
@@ -777,9 +778,10 @@ fn set(args: &[u8], uart: Uart) {
             uart.write_str(s.definition().word);
             uart.write_str("|");
         }
-        return uart.write_line("default] [<choice>|default]");
+        return uart.write_line("default] [<choice>|default], or set <sport> screens [<screen>...|default]");
     };
     let (scope, only) = match asked {
+        Asked::Screens(kind) => return write_screens(kind, uart),
         Asked::List(scope) => (scope, None),
         Asked::Show(scope, s) => (scope, Some(s)),
         Asked::Change(change) => {
@@ -788,15 +790,18 @@ fn set(args: &[u8], uart: Uart) {
                 Change::Set(scope, s, _) | Change::Clear(scope, s) => (scope, Some(s)),
                 Change::NextMode(scope) | Change::UseDefault(scope) => (scope, None),
                 Change::ToggleRoute(kind) => (Scope::Sport(kind), None),
+                Change::Screens(kind, _) | Change::Arrange(kind, ..) | Change::OwnScreens(kind) => return write_screens(kind, uart),
             }
         }
     };
     let tuning = crate::settings::tuning();
-    if !crate::gnss::available() {
-        uart.write_line("[set] this watch has no GPS receiver: only max-heart does anything on it");
-    }
-    if Setting::ALL.into_iter().all(|s| !scope.takes(s)) {
-        uart.write_line("[set] nothing to set for that sport");
+    if !crate::gnss::available() && Setting::GPS.into_iter().any(|s| only.is_none_or(|o| o == s)) {
+        uart.write_str("[set] this watch has no GPS receiver, so these do nothing on it:");
+        for s in Setting::GPS {
+            uart.write_str(" ");
+            uart.write_str(s.definition().word);
+        }
+        uart.write_line("");
     }
     for s in Setting::ALL.into_iter().filter(|&s| scope.takes(s) && only.is_none_or(|o| o == s)) {
         let d = s.definition();
@@ -824,6 +829,25 @@ fn set(args: &[u8], uart: Uart) {
             None => uart.write_line("not measured"),
         }
     }
+    if let (Scope::Sport(kind), None) = (scope, only) {
+        write_screens(kind, uart);
+    }
+}
+
+/// A sport's screens in their order, then those it has that are not shown.
+fn write_screens(kind: wrist_logic::pages::Kind, uart: Uart) {
+    let tuning = crate::settings::tuning();
+    let word = |id| {
+        uart.write_str(" ");
+        uart.write_str(wrist_logic::workout::screen_word(id));
+    };
+    uart.write_str("[set] ");
+    uart.write_str(kind.word());
+    uart.write_str(" screens");
+    tuning.screens().shown(kind).iter().copied().for_each(word);
+    uart.write_str(", hidden");
+    tuning.screens().hidden(kind).for_each(word);
+    uart.write_line("");
 }
 
 /// `wear [left|mirrored|inverted]`: how the watch is worn, and what each button means.

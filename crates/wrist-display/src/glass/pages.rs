@@ -230,8 +230,8 @@ pub fn render(fb: &mut [u8], glass: &Glass) -> bool {
     for f in glass.fills().iter().flatten() {
         blit::fill(fb, f.rows.0..f.rows.1, f.columns.0..f.columns.1, f.colour.0);
     }
-    if let Some(t) = glass.trace() {
-        blit::trace(fb, t, &(0..H), &(0..W));
+    if let Some(art) = glass.art() {
+        art.draw(fb, &(0..H), &(0..W));
     }
     let Some(mut surface) = Surface::<Abgr2222>::round(fb, WIDTH, HEIGHT) else { return false };
     (0..glass.len()).for_each(|i| glass.draw_line(&mut surface, i));

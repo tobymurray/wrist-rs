@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU8;
 
+use wrist_display::glass::art::Art;
 use wrist_display::glass::icons::Icon;
 use wrist_display::glass::pages::{BUILT_IN, EN_GB};
 use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, compose_under_way, Ready, UnderWay};
@@ -11,6 +12,8 @@ use wrist_display::glass::text::Glass;
 use wrist_logic::app::{shown as screens_of, MENU_WAITS_MS};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
+use wrist_logic::record::LOW_PCT;
+use wrist_logic::screens::Chosen;
 use wrist_logic::workout::{Activity, Ended, EndedBy, Far, Laps, Loss, Offer, Refusal, RowerState, route::{Route, Sketch}, CLOCK, HEART, LAP, LAPS, ROUTE, RUN, WHOLE};
 
 mod rules;
@@ -57,7 +60,7 @@ fn others(kind: Kind) -> Vec<UnderWay> {
     for (s, m) in [(0, 0), (1_431, 4_278), (3_599, 9_999), (36_000, 88_888), (86_399, 188_888)] {
         for (heart, far, paused) in [(true, true, false), (true, false, false), (false, false, false), (true, true, true)] {
             for (&rower, bpm) in rowers.iter().flat_map(|r| [(r, None), (r, Some(208))]) {
-                let activity = Activity { kind, heart, far, paused, laps: true, route: far && rower.is_none() };
+                let activity = Activity { kind, heart, far, paused, laps: true, route: far && rower.is_none(), chosen: Chosen::NONE };
                 let gps = (far && rower.is_none()).then_some(RECEIVER[2]);
                 all.extend(screens(&UnderWay { activity, far: Far { s, m: far.then_some(m) }, pace: bpm.map(|_| 118), bpm, rower, gps, ..run() }));
             }
@@ -136,6 +139,40 @@ fn what_changes_on_the_move_is_large_enough() {
     }
 }
 
+/// Large text leaves lines out and makes none smaller.
+#[test]
+fn large_text_is_never_smaller() {
+    for side in SIDES {
+        let look = Look::new(side, &EN_GB);
+        let mut larger = 0;
+        for r in runs().iter().chain(&others(Kind::Rowing)).chain(&others(Kind::Squash)) {
+            let (normal, large) = (compose_under_way(r, look).0, compose_under_way(r, Look { large: true, ..look }).0);
+            assert!(large.lines().count() <= normal.lines().count(), "{r:?}");
+            for l in large.lines() {
+                // What is said under the band in place of a line over it is new there.
+                let Some(before) = normal.lines().filter(|n| n.text() == l.text()).min_by_key(|n| n.font.face.px) else { continue };
+                assert!(l.font.face.px >= before.font.face.px, "{:?} of {r:?}", l.text());
+                larger += usize::from(l.font.face.px > before.font.face.px);
+            }
+        }
+        assert!(larger > 1_000, "{larger}");
+    }
+}
+
+/// A battery running low is said in large text too, before what the receiver does.
+#[test]
+fn the_clocks_screen_says_the_charge() {
+    let clock = UnderWay { visit: on(RUNNING, CLOCK, None), charge: Some(84), ..run() };
+    for (r, says) in [(UnderWay { gps: None, ..clock }, "84 %"), (UnderWay { charge: Some(5), ..clock }, "5 %"), (UnderWay { charge: Some(LOW_PCT), ..clock }, "15 %")] {
+        for large in [false, true] {
+            let (glass, _) = compose_under_way(&r, Look { large, ..Look::new(Side::Right, &EN_GB) });
+            assert!(glass.lines().any(|l| l.text() == says), "{large} {r:?}");
+        }
+    }
+    let (glass, _) = compose_under_way(&clock, Look { large: true, ..Look::new(Side::Right, &EN_GB) });
+    assert!(!glass.lines().any(|l| l.text() == "84 %"), "the receiver's line");
+}
+
 fn read(r: &UnderWay) -> Vec<String> {
     let (glass, _) = compose_under_way(r, Look::new(Side::Right, &EN_GB));
     glass.lines().map(|l| l.text().to_owned()).filter(|t| !t.starts_with(|c: char| c >= '\u{E000}') && !(1..=7).any(|n| *t == n.to_string())).collect()
@@ -179,7 +216,10 @@ fn a_row_is_led_by_its_split_and_another_sport_by_its_time() {
 #[test]
 fn a_pause_is_said_on_every_screen() {
     for r in runs().into_iter().filter(|r| r.activity.paused) {
-        assert!(read(&r).iter().any(|t| t == "paused"), "{r:?}");
+        for large in [false, true] {
+            let look = Look { large, ..Look::new(Side::Right, &EN_GB) };
+            assert_eq!(compose_under_way(&r, look).0.lines().filter(|l| l.text() == "paused").count(), 1, "{large} {r:?}");
+        }
     }
 }
 
@@ -194,9 +234,13 @@ fn what_is_wrong_with_the_saving_is_said_on_every_screen() {
             (Some(Loss::Earlier), _) => "part lost".to_owned(),
             (None, _) => "paused".to_owned(),
         };
-        assert!(read(&r).contains(&says), "{r:?}");
-        let marked = compose_under_way(&r, Look::new(Side::Right, &EN_GB)).0.lines().any(|l| l.text().starts_with(Icon::Pause.char()));
-        assert_eq!(marked, r.activity.paused, "{r:?}");
+        for large in [false, true] {
+            let look = Look { large, ..Look::new(Side::Right, &EN_GB) };
+            let glass = compose_under_way(&r, look).0;
+            let count = |text: &str| glass.lines().filter(|l| l.text() == text).count();
+            assert_eq!(count(&says), 1, "{large} {r:?}");
+            assert_eq!(count(Icon::Pause.char().encode_utf8(&mut [0; 4])), usize::from(r.activity.paused), "{large} {r:?}");
+        }
     }
 }
 
@@ -220,8 +264,8 @@ fn a_recording_the_wearer_did_not_stop_says_how_it_ended() {
 #[test]
 fn repainting_a_run_leaves_what_a_whole_render_draws() {
     let mut frames = Vec::new();
-    for (scheme, side) in [(Scheme::ALL[0], SIDES[0]), (&Scheme::ALL[0].white(), SIDES[1])] {
-        let look = Look { scheme, side, locale: &EN_GB, under: false };
+    for (scheme, side) in [(*Scheme::ALL[0], SIDES[0]), (Scheme::ALL[0].white(), SIDES[1])] {
+        let look = Look { scheme, side, locale: &EN_GB, under: false, large: false };
         frames.extend(runs().iter().step_by(7).map(|r| compose_under_way(r, look).0));
         frames.extend(readies().iter().step_by(9).map(|r| compose_ready(r, look).0));
     }
@@ -242,7 +286,7 @@ fn a_route_keeps_clear_of_what_is_around_it() {
     for (side, sketch) in SIDES.into_iter().flat_map(|side| [(9, 9), (90, 9), (9, 90), (-90, 90), (90, -80)].map(|(e, n)| (side, corner(e, n)))) {
         let look = Look::new(side, &EN_GB);
         let (glass, _) = compose_under_way(&UnderWay { visit: on(RUNNING, ROUTE, None), route: sketch, ..run() }, look);
-        let trace = glass.trace().expect("a route");
+        let Some(Art::Trace(trace)) = glass.art() else { panic!("a route") };
         for (x, y) in trace.sketch.points().iter().map(|&(x, y)| (trace.at.0 + i32::from(x), trace.at.1 + i32::from(y))) {
             let strip = if side == Side::Right { 188 - x } else { x - 52 };
             assert!(strip >= 8, "{side:?} {x},{y} is on the strip");

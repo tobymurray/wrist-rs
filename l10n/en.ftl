@@ -74,6 +74,43 @@ sport-rowing = rowing
 # The heading of the settings they all share.
 sport-every = every sport
 
+## How the watch looks
+
+list-display = display
+look-face = face
+look-rail = rail
+look-horizon = horizon
+look-swiss = Swiss
+look-ground = ground
+look-dark = dark
+look-white = white
+look-colours = colours
+look-coral = coral
+# Colours that tell the places apart with red-green or blue-yellow colour blindness.
+look-distinct = distinct
+look-text = text
+look-normal = normal
+look-large = large
+
+## A sport's screens, chosen and put in order
+
+list-screens = screens
+screen-overview = overview
+screen-lap = lap
+screen-laps = laps
+screen-pace = pace
+screen-distance = distance
+screen-route = route
+screen-clock = clock
+# What can be done with one.
+screen-show = show
+screen-hide = hide
+screen-earlier = earlier
+screen-later = later
+# Where it is among those shown.
+screen-place = { $n } of { $of }
+screen-hidden = hidden
+
 ## Settings of a part of the watch
 
 # GPS's settings and their choices: what the wearer is doing, the signals tracked, L1 alone taking
