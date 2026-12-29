@@ -322,10 +322,11 @@ impl<A: Copy + PartialEq> Picker<A> {
         choice.filter(|_| !self.refused)
     }
 
-    /// The last press was a Select refused by [`Self::pick_unless_held`].
+    /// The last press was a Select refused by [`Self::pick_unless_held`], and the sensor is still
+    /// `held`.
     #[must_use]
-    pub const fn refused(&self) -> bool {
-        self.refused
+    pub const fn refused(&self, held: bool) -> bool {
+        self.refused && held
     }
 
     fn cursor_address(&self) -> Option<A> {
@@ -506,32 +507,33 @@ mod tests {
         let mut p = chosen(9, Name::of(b"mine"), true);
         p.heard(1, -40, None, true);
         p.step(1);
-        assert_eq!((p.pick_unless_held(true), p.refused()), (None, true));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (None, true));
         // Neither the scan nor the core's status is a press.
         p.heard(2, -50, None, true);
         p.ended(false);
         p.follow(Some((9, Name::of(b"mine"))), true);
-        assert_eq!((p.refused(), p.selected()), (true, 1));
+        assert_eq!((p.refused(true), p.selected()), (true, 1));
         p.step(-1);
-        assert!(!p.refused());
-        assert_eq!((p.pick_unless_held(true), p.refused()), (Some(Choice::ChosenPage), false));
-        assert_eq!((p.pick_unless_held(true), p.refused()), (Some(Choice::TryAgain), false));
+        assert!(!p.refused(true));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (Some(Choice::ChosenPage), false));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (Some(Choice::TryAgain), false));
         p.step(1);
-        assert_eq!((p.pick_unless_held(true), p.refused()), (None, true));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (None, true));
         assert_eq!(p.chosen_page(), Some(ChosenRow::Forget));
-        assert!(p.back() && !p.refused());
+        assert!(p.back() && !p.refused(true));
         p.step(1);
-        assert_eq!((p.pick_unless_held(true), p.refused()), (None, true));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (None, true));
+        assert!(!p.refused(false));
         // Let go, the same Select is taken.
-        assert_eq!((p.pick_unless_held(false), p.refused()), (Some(Choice::Sensor(1)), false));
+        assert_eq!((p.pick_unless_held(false), p.refused(true)), (Some(Choice::Sensor(1)), false));
     }
 
     #[test]
     fn a_held_sensor_still_lets_the_scan_run_again() {
         let mut p = Picker::<u8>::open();
-        assert_eq!((p.pick_unless_held(true), p.refused()), (None, false));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (None, false));
         p.ended(false);
-        assert_eq!((p.pick_unless_held(true), p.refused()), (Some(Choice::LookAgain), false));
+        assert_eq!((p.pick_unless_held(true), p.refused(true)), (Some(Choice::LookAgain), false));
     }
 
     #[test]

@@ -882,7 +882,7 @@ pub struct Picker {
     pub scan: PickerScan,
     /// Over the list while the chosen sensor's page is open.
     pub page: Option<ChosenPage>,
-    /// In the hint's place: Select was refused, as a row being recorded keeps its rower.
+    /// Select was refused: the hint says why.
     pub held: bool,
 }
 

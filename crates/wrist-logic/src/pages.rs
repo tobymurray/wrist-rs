@@ -123,6 +123,15 @@ impl Target {
         }
     }
 
+    /// Whether the workout `recording` keeps this target's sensor from being changed.
+    #[must_use]
+    pub fn kept_by(self, recording: Option<Kind>) -> bool {
+        match self {
+            Self::HeartRate => false,
+            Self::Rower => recording.is_some_and(Kind::records_rower),
+        }
+    }
+
     /// Whether an advertiser named `name`, advertising these services, is this target's sensor.
     pub fn advertised<'a>(self, name: Option<&[u8]>, mut uuids16: impl Iterator<Item = u16>, uuids128: impl Iterator<Item = &'a [u8; 16]>) -> bool {
         match self {
@@ -1617,6 +1626,14 @@ mod tests {
     #[test]
     fn select_during_passkey_entry_leaves_the_radio_alone() {
         assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY), Kind::Cardio, false), None);
+    }
+
+    #[test]
+    fn only_a_row_keeps_a_sensor_and_only_the_rower() {
+        for recording in Kind::ALL.map(Some).into_iter().chain([None]) {
+            assert_eq!(Target::Rower.kept_by(recording), recording == Some(Kind::Rowing), "{recording:?}");
+            assert!(!Target::HeartRate.kept_by(recording), "{recording:?}");
+        }
     }
 
     #[test]
