@@ -7,8 +7,9 @@ use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
     Channels, Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
+    QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT, START_QUADS,
 };
+use crate::marks::{Mark, Marks, Standing, Tally};
 use crate::name::{Nonce, WorkoutId};
 use crate::read::{
     self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
@@ -45,6 +46,8 @@ pub enum Error<E> {
     Full,
     /// No activity has that name.
     NoSuchActivity,
+    /// No place is left for that mark.
+    MarksSpent,
     /// No activity is being recorded.
     NotRecording,
     /// An activity is being recorded already.
@@ -143,11 +146,19 @@ pub struct Log<F: Flash> {
     rec: Option<Recording>,
     dropped: u32,
     loss: Option<Loss>,
-    /// Activities not archived with their header on each page, as a walk of the page counts
-    /// them: kept as the log writes, so that taking a page and [`Log::headroom`] read none.
-    unarchived: [u16; MAX_PAGES as usize],
-    /// Pages taken, or begun to be: a [`Scan`] that had not passed one is spoiled.
+    /// The marks of the activities with their header on each page, kept as the log writes: so
+    /// [`Log::headroom`] reads no page, and taking one reads it only if [`Tally::alone`] cannot
+    /// tell.
+    tallies: [Tally; MAX_PAGES as usize],
+    /// The pages, a bit each, whose tally may tell of a record that no mark on them does since a
+    /// newer one.
+    uncounted: u64,
+    counting: Option<Counting>,
+    archive: Standing,
+    /// Pages whose activities went: a [`Scan`] that had not passed one is spoiled.
     taken: u32,
+    /// Those of the page after the head have, though it is not taken yet.
+    gone: bool,
     /// The sizes, in quad-words, of the newest activities that ended.
     recent: Recent,
     refused: Option<Refused<F::Error>>,
@@ -174,6 +185,19 @@ pub struct Scan {
     lister: Lister,
     taken: u32,
     recording: Option<WorkoutId>,
+}
+
+/// How far [`Log::count_marks`] is in a page.
+#[derive(Clone, Copy, Debug)]
+struct Counting {
+    page: u16,
+    quad: u16,
+    tally: Tally,
+}
+
+/// `page`'s bit of [`Log::uncounted`].
+fn bit(page: u16) -> u64 {
+    1u64.checked_shl(page.into()).unwrap_or(0)
 }
 
 /// How far a [`Scan`] got.
@@ -219,7 +243,9 @@ impl<F: Flash> Log<F> {
         let mut recovery = read::recover(&mut f);
         let head = recovery.next.zip(recovery.head_seq).map(|(at, seq)| (at.page, seq));
         let pos = recovery.next.map_or(FIRST_ENTRY, |at| at.quad);
-        let unarchived = unarchived_by_page(&mut f);
+        // Read once: a retire mark a reset tore may not read the same twice.
+        let ring = Ring::read(&mut f);
+        let tallies = tallies(&mut f, &ring);
         let mut log = Self {
             f,
             n,
@@ -228,8 +254,12 @@ impl<F: Flash> Log<F> {
             rec: None,
             dropped: 0,
             loss: None,
-            unarchived,
+            tallies,
+            uncounted: 0,
+            counting: None,
+            archive: Standing::Unread,
             taken: 0,
+            gone: ring.retired,
             recent: recovery.recent,
             refused: None,
         };
@@ -250,38 +280,64 @@ impl<F: Flash> Log<F> {
         Ok((log, recovery))
     }
 
-    /// Whether the counts the log keeps of activities not archived on each page are what a
-    /// walk of every page finds.
+    /// Whether what the log keeps of each page's marks is what a walk of every page finds.
     #[cfg(feature = "fake")]
     pub fn counts_hold(&mut self) -> bool {
-        self.unarchived == unarchived_by_page(&mut self.f)
+        let ring = Ring::read(&mut self.f);
+        self.tallies == tallies(&mut self.f, &ring)
     }
 
-    fn unarchived_on(&self, page: u16) -> u16 {
-        self.unarchived.get(usize::from(page)).copied().unwrap_or(0)
+    /// Tells the log what the archive holds now: which of its marks hold follows.
+    pub fn archive_is(&mut self, archive: Standing) {
+        self.archive = archive;
     }
 
-    fn set_unarchived_on(&mut self, page: u16, count: u16) {
-        if let Some(c) = self.unarchived.get_mut(usize::from(page)) {
-            *c = count;
+    /// What it was last told, or that it was not since [`Log::mount`].
+    #[must_use]
+    pub fn archive(&self) -> Standing {
+        self.archive
+    }
+
+    fn tally(&self, page: u16) -> Tally {
+        self.tallies.get(usize::from(page)).copied().unwrap_or_default()
+    }
+
+    fn set_tally(&mut self, page: u16, tally: Tally) {
+        self.counting = self.counting.filter(|c| c.page != page);
+        if let Some(t) = self.tallies.get_mut(usize::from(page)) {
+            *t = tally;
         }
     }
 
-    /// Activities not archived that the ring dropped since [`Log::mount`]: the warning to give.
+    /// Activities on the page after the head that the log alone has.
+    fn alone_on_next(&mut self) -> u32 {
+        let (archive, next) = (self.archive, self.next());
+        if let Some(alone) = self.tally(next).alone(&archive) {
+            return alone.into();
+        }
+        let mut alone = 0u32;
+        read::marks_on(&mut self.f, next, |marks| {
+            alone = alone.saturating_add(marks.alone(&archive).into());
+        });
+        alone
+    }
+
+    /// Activities the log alone had that the ring dropped since [`Log::mount`]: the warning to give.
     #[must_use]
-    pub fn dropped_unarchived(&self) -> u32 {
+    pub fn dropped_alone(&self) -> u32 {
         self.dropped
     }
 
     /// Entries the log can take before the ring reaches the start of the activity being
-    /// recorded or a page holding an activity not archived: before [`Error::Full`], or before one
-    /// is dropped. A start takes two (the header and its mark's place) and two are kept for the
+    /// recorded or a page holding an activity it alone has: before [`Error::Full`], or before one
+    /// is lost. A start takes the header and its marks' places, and two are kept for the
     /// stop: the samples still held in RAM, and the stop itself. Each of the rest is a quad-word
     /// of samples. A recording stopped with no samples held, after a marker, leaves one of the
     /// stop's two unused, so it takes one fewer. It reads no flash.
     pub fn headroom(&mut self) -> u32 {
         self.entries_before(|page| {
-            self.rec.is_some_and(|r| r.first_page == page) || self.unarchived_on(page) > 0
+            self.rec.is_some_and(|r| r.first_page == page)
+                || self.tally(page).alone(&self.archive) != Some(0)
         })
     }
 
@@ -293,7 +349,7 @@ impl<F: Flash> Log<F> {
         };
         let mut room = u32::from(LAST_ENTRY.saturating_add(1).saturating_sub(self.pos));
         let mut pages = self.n.saturating_sub(1);
-        if self.rec.is_none() && room < 2 {
+        if self.rec.is_none() && room < u32::from(START_QUADS) {
             // A start that does not fit goes on the next page, and may take the head's in turn.
             (room, pages) = (0, self.n);
         }
@@ -336,54 +392,89 @@ impl<F: Flash> Log<F> {
         )
     }
 
-    /// Marks activity `id` archived, as [`Log::mark_archived_at`] does, finding it by reading
-    /// every page.
+    /// Marks activity `id`, as [`Log::mark`] does, finding it by reading every page.
     ///
     /// # Errors
     ///
-    /// As [`Log::mark_archived_at`]'s.
+    /// As [`Log::mark`]'s.
     #[cfg(any(test, feature = "std"))]
-    pub fn mark_archived(&mut self, id: WorkoutId) -> Result<(), Error<F::Error>> {
-        if self.recording() == Some(id) {
-            return Err(Error::Recording);
-        }
+    pub fn mark_named(&mut self, id: WorkoutId, mark: Mark) -> Result<(), Error<F::Error>> {
         let s = self.find(id).ok_or(Error::NoSuchActivity)?;
-        self.mark_archived_at(&s)
+        let marked = self.mark(&s, mark);
+        for _ in 0..self.n {
+            self.count_marks(u16::MAX);
+        }
+        marked
     }
 
-    /// Marks archived the activity `s` lists, once it has been copied off the watch or the
-    /// wearer has given it up: the ring may then drop it uncounted. Reads only its header
-    /// and its mark's place, so `s` may come from a [`Scan`], the activity since dropped.
-    /// Programs one quad-word, once; marking a marked activity does nothing. A reset during it
-    /// leaves the activity marked or not, and otherwise as it was.
+    /// Marks the activity `s` lists, in the next of its places, unless it is marked so already. `s`
+    /// may come from a [`Scan`], the activity since dropped. A reset during it leaves the activity
+    /// marked or not, and otherwise as it was. [`Log::headroom`] may count it as one the log alone
+    /// has until [`Log::count_marks`] is done.
     ///
     /// # Errors
     ///
     /// [`Error::Recording`] for the activity being recorded, [`Error::NoSuchActivity`] once its
-    /// header is gone or another's is in its place, [`Error::Unsupported`] for a header with no
-    /// room for the mark (never one this crate wrote), or the flash's: the activity is then
-    /// likely still unmarked, and a second try fails the same way, as does one after a reset
-    /// that cut the mark short before it changed a bit.
-    pub fn mark_archived_at(&mut self, s: &Summary) -> Result<(), Error<F::Error>> {
+    /// header is gone or another's is in its place, [`Error::MarksSpent`] with no place left, or the
+    /// flash's once each place left failed. The activity is then not marked.
+    pub fn mark(&mut self, s: &Summary, mark: Mark) -> Result<(), Error<F::Error>> {
         if self.recording() == Some(s.header.id()) {
             return Err(Error::Recording);
         }
-        if !read::is_there(&mut self.f, s) {
+        if (self.gone && s.at.page == self.next()) || !read::is_there(&mut self.f, s) {
             return Err(Error::NoSuchActivity);
         }
-        let at = read::mark_slot(s.at).ok_or(Error::Unsupported)?;
-        let marked = |f: &mut F| {
-            !matches!(read_quad(f, at.page, at.quad), Quad::Erased | Quad::Entry(Entry::Retire))
-        };
-        if marked(&mut self.f) {
+        let marks = read::marks_at(&mut self.f, s.at);
+        if marks.has(mark) {
             return Ok(());
         }
-        let r =
-            self.f.program(at.page, at.quad, &Entry::Archived { nonce: s.header.nonce }.encode());
-        if marked(&mut self.f) {
-            self.set_unarchived_on(at.page, self.unarchived_on(at.page).saturating_sub(1));
+        let entry = Entry::Mark(mark).encode();
+        let mut failed = Error::MarksSpent;
+        for n in marks.places(mark) {
+            let quad = read::mark_quad(s.at, n);
+            let programmed = self.f.program(s.at.page, quad, &entry);
+            if self.f.read(s.at.page, quad) == Ok(entry) {
+                let mut tally = self.tally(s.at.page);
+                tally.mark(&marks, mark);
+                self.set_tally(s.at.page, tally);
+                self.uncounted |= bit(s.at.page);
+                return Ok(());
+            }
+            if let Err(e) = programmed {
+                failed = Error::Flash(e);
+            }
         }
-        r.map_err(Error::Flash)
+        Err(failed)
+    }
+
+    /// Counts new marks for [`Log::headroom`], reading up to `steps` quad-words more of the pages
+    /// they are on, and an activity's marks with its header: whether all are counted. A mark
+    /// or a start on one meanwhile begins it again.
+    pub fn count_marks(&mut self, steps: u16) -> bool {
+        let page = u16::try_from(self.uncounted.trailing_zeros()).unwrap_or(MAX_PAGES);
+        if page >= MAX_PAGES {
+            return true;
+        }
+        let mut c =
+            self.counting.unwrap_or(Counting { page, quad: FIRST_ENTRY, tally: Tally::default() });
+        for _ in 0..steps {
+            let Some(quad) = (c.quad..=LAST_ENTRY).next() else {
+                self.set_tally(c.page, c.tally);
+                self.uncounted &= !bit(c.page);
+                return self.uncounted == 0;
+            };
+            if let Some(marks) = read::marks_from(&mut self.f, Loc { page: c.page, quad }) {
+                c.tally.add(&marks);
+            }
+            c.quad = quad.saturating_add(1);
+        }
+        self.counting = Some(c);
+        false
+    }
+
+    /// The ring as [`Ring::read`] finds it, without reading flash.
+    fn ring(&self) -> Ring {
+        Ring { n: self.n, head: self.head, retired: self.gone }
     }
 
     /// The flash, given back.
@@ -445,15 +536,18 @@ impl<F: Flash> Log<F> {
         hit
     }
 
-    /// Begins listing the stored activities, oldest first, as they stand now. Reads the page
-    /// headers.
+    /// Begins listing the stored activities, oldest first, as they stand now.
     pub fn scan(&mut self) -> Scan {
-        let ring = Ring::read(&mut self.f);
+        let ring = self.ring();
         let end = self.head.map(|(page, _)| Loc { page, quad: self.pos });
+        let mut walker = Walker::new(ring, None, end);
+        if self.gone {
+            walker.next_page();
+        }
         Scan {
-            walker: Walker::new(ring, None, end),
+            walker,
             lister: Lister::default(),
-            taken: self.taken,
+            taken: self.taken.wrapping_sub(self.gone.into()),
             recording: self.recording(),
         }
     }
@@ -530,12 +624,14 @@ impl<F: Flash> Log<F> {
         };
         // Asked for once, not every second.
         self.refused = None;
-        // Its mark goes in the quad-word after it.
-        let Entry::Activity(header) = self.place(Entry::Activity(header), true, 2)? else {
+        let Entry::Activity(header) = self.place(Entry::Activity(header), true, START_QUADS)?
+        else {
             return Err(Error::Unsupported);
         };
         let first_page = self.head.map_or(0, |(p, _)| p);
-        self.set_unarchived_on(first_page, self.unarchived_on(first_page).saturating_add(1));
+        let mut tally = self.tally(first_page);
+        tally.add(&Marks::default());
+        self.set_tally(first_page, tally);
         self.loss = None;
         let id = header.id();
         self.rec = Some(Recording {
@@ -863,16 +959,15 @@ impl<F: Flash> Log<F> {
             return Err(Error::Flash(r.error));
         }
         let next = self.next();
-        let dropping = u32::from(self.unarchived_on(next));
+        let dropping = self.alone_on_next();
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
-        self.taken = self.taken.wrapping_add(1);
         let mut marks = 0;
         if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
         {
             // Should the head run out first, the erase goes ahead rather than wedge the ring.
             marks = read::retire_marks(&mut self.f, head);
-            for quad in self.pos..=RETIRE_LAST {
+            for quad in self.pos.max(LAST_ENTRY)..=RETIRE_LAST {
                 if marks >= RETIRE_MARKS {
                     break;
                 }
@@ -890,8 +985,13 @@ impl<F: Flash> Log<F> {
         let erased = self.f.erase(next);
         // Gone once a mark reads back, erased or not.
         if marks > 0 || erased.is_ok() {
+            if !self.gone {
+                self.taken = self.taken.wrapping_add(1);
+                self.gone = true;
+            }
             self.dropped = self.dropped.saturating_add(dropping);
-            self.set_unarchived_on(next, 0);
+            self.set_tally(next, Tally::default());
+            self.uncounted &= !bit(next);
             self.recent.forget(next);
         }
         erased.map_err(Error::Flash)?;
@@ -910,6 +1010,7 @@ impl<F: Flash> Log<F> {
             }
         }
         self.refused = None;
+        self.gone = false;
         self.head = Some((next, seq));
         self.pos = FIRST_ENTRY;
         Ok(())
@@ -943,18 +1044,17 @@ impl Log<crate::fake::FakeFlash> {
     }
 }
 
-/// Activities not archived with their header on each page, walking every page.
-fn unarchived_by_page<F: Flash>(f: &mut F) -> [u16; MAX_PAGES as usize] {
-    let ring = Ring::read(f);
-    let mut counts = [0; MAX_PAGES as usize];
+/// The marks on each page, walking every page.
+fn tallies<F: Flash>(f: &mut F, ring: &Ring) -> [Tally; MAX_PAGES as usize] {
+    let mut all = [Tally::default(); MAX_PAGES as usize];
     for k in 1..=ring.n {
         let Some(page) = ring.after_head(k) else { continue };
-        let count = u16::try_from(read::unarchived_on(f, &ring, k)).unwrap_or(u16::MAX);
-        if let Some(c) = counts.get_mut(usize::from(page)) {
-            *c = count;
+        let tally = read::tally_on(f, ring, k);
+        if let Some(t) = all.get_mut(usize::from(page)) {
+            *t = tally;
         }
     }
-    counts
+    all
 }
 
 fn next_page(page: u16, n: u16) -> u16 {

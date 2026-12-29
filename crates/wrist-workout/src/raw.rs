@@ -16,8 +16,7 @@ pub enum CopyError<E> {
 }
 
 /// Hands `each` the quad-words of the activity `s` lists, in order: its header, then each that is
-/// not erased but its archived mark, with zeros for one that does not read. Awaits `pace` after
-/// each.
+/// not erased but its marks, with zeros for one that does not read. Awaits `pace` after each.
 ///
 /// # Errors
 ///
@@ -63,15 +62,16 @@ pub async fn digest<F: Flash>(f: &mut F, s: &Summary, pace: impl AsyncFn()) -> O
 #[cfg(any(test, feature = "std"))]
 #[must_use]
 pub fn log_of(raw: &[u8]) -> Option<Copied> {
-    use crate::format::{Entry, Quad, FIRST_ENTRY, LAST_ENTRY, QUADS_PER_PAGE};
+    use crate::format::{Entry, Quad, FIRST_ENTRY, LAST_ENTRY, MARKS, QUADS_PER_PAGE, START_QUADS};
 
     let (quads, []) = raw.as_chunks::<QUAD>() else { return None };
     let (first, rest) = quads.split_first()?;
     let entries = usize::from(LAST_ENTRY.checked_sub(FIRST_ENTRY)?.checked_add(1)?);
-    let ring = u16::try_from(rest.len().checked_add(2)?.div_ceil(entries).max(2)).ok()?;
+    let ring =
+        u16::try_from(rest.len().checked_add(START_QUADS.into())?.div_ceil(entries).max(2)).ok()?;
     let Quad::Entry(Entry::Activity(header)) = Quad::decode(first, ring) else { return None };
-    // The place of the archived mark is left erased.
-    let mut entry = [*first, [0xFF; QUAD]].into_iter().chain(rest.iter().copied());
+    let marks = core::iter::repeat_n([0xFF; QUAD], MARKS.into());
+    let mut entry = core::iter::once(*first).chain(marks).chain(rest.iter().copied());
     let mut pages = std::vec::Vec::new();
     for seq in 1..=u32::from(ring) {
         let mut page = std::vec![[0xFF; QUAD]; usize::from(QUADS_PER_PAGE)];

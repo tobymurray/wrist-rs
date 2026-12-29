@@ -10,6 +10,7 @@
 
 use fit_encoder::Crc;
 
+use crate::marks::{Area, Kept, Mark};
 use crate::name::{Nonce, WorkoutId};
 
 /// The bytes the flash programs at once.
@@ -24,7 +25,12 @@ pub const SAMPLE_BYTES: usize = PAYLOAD - 2;
 /// Samples are timed from the start in 22 bits: a second this late or later is not stored.
 pub const SAMPLE_TIME_LIMIT: u32 = 1 << 22;
 /// The format this crate writes, in every page header.
-pub const FORMAT_VERSION: u8 = 1;
+pub const FORMAT_VERSION: u8 = 2;
+/// The places for marks after an activity's header, each programmed once: an archive's, one of an
+/// archive claimed since and [`Mark::Saved`], with one to spare for a reset.
+pub const MARKS: u16 = 4;
+/// The quad-words a start takes: the header and its marks' places.
+pub(crate) const START_QUADS: u16 = 1 + MARKS;
 
 /// Quad-word 0 of a page: its header.
 pub(crate) const HEADER_QUAD: u16 = 0;
@@ -48,16 +54,18 @@ const ERASED: u8 = 0xFF;
 
 const KIND_PAGE: u8 = 0xD0;
 const KIND_RETIRE: u8 = 0xDF;
-/// An activity's header in format 1. A later format's header takes another kind.
-const KIND_ACTIVITY: u8 = 0xC0;
+/// An activity's header. Another layout of it takes another kind.
+pub(crate) const KIND_ACTIVITY: u8 = 0xC0;
 const KIND_PAUSE: u8 = 0xA0;
 const KIND_RESUME: u8 = 0xA1;
 const KIND_LAP: u8 = 0xA2;
 const KIND_STOP: u8 = 0xA3;
 const KIND_CLOSED: u8 = 0xA4;
 const KIND_CLOCK: u8 = 0xA5;
-/// In the quad-word after its activity's header: the activity was archived.
-const KIND_ARCHIVED: u8 = 0xB0;
+// In the places after an activity's header.
+const KIND_KEPT: u8 = 0xB0;
+const KIND_SAVED: u8 = 0xB1;
+const KIND_GIVEN_UP: u8 = 0xB2;
 // Samples: a kind below `KIND_SAMPLES_END`, with `KIND_PARTIAL` if they fall short of a
 // quad-word and the top of the first second's time in `TIME_HIGH`.
 const KIND_PARTIAL: u8 = 0x40;
@@ -223,10 +231,8 @@ pub enum Entry {
     /// The wall clock was stepped by `delta` seconds at `elapsed`; the activity's own seconds
     /// are not.
     Clock { elapsed: u32, delta: i32 },
-    /// In the quad-word after the header of activity `nonce`: it was archived (copied off the
-    /// watch, or given up), so the ring may drop it. Programmed once; that quad-word anything
-    /// but erased marks it, torn or not.
-    Archived { nonce: Nonce },
+    /// In one of the [`MARKS`] places after an activity's header, of that activity.
+    Mark(Mark),
 }
 
 /// What a quad-word read as.
@@ -339,10 +345,13 @@ impl Entry {
                 put_u32(&mut p, 4, u32::from_le_bytes(delta.to_le_bytes()));
                 KIND_CLOCK
             }
-            Self::Archived { nonce } => {
-                put_u32(&mut p, 0, nonce.get());
-                KIND_ARCHIVED
+            Self::Mark(Mark::Kept(Kept { area, seq })) => {
+                p[..8].copy_from_slice(&area.0);
+                put_u32(&mut p, 8, seq);
+                KIND_KEPT
             }
+            Self::Mark(Mark::Saved) => KIND_SAVED,
+            Self::Mark(Mark::GivenUp) => KIND_GIVEN_UP,
         };
         seal(kind, p, in_ring)
     }
@@ -408,9 +417,13 @@ impl Quad {
                 elapsed: u32_at(&p, 0),
                 delta: i32::from_le_bytes(u32_at(&p, 4).to_le_bytes()),
             }),
-            KIND_ARCHIVED => {
-                nonce.map_or(Self::Invalid, |nonce| Self::Entry(Entry::Archived { nonce }))
+            KIND_KEPT => {
+                let mut area = [0; 8];
+                area.copy_from_slice(&p[..8]);
+                Self::Entry(Entry::Mark(Mark::Kept(Kept { area: Area(area), seq: u32_at(&p, 8) })))
             }
+            KIND_SAVED => Self::Entry(Entry::Mark(Mark::Saved)),
+            KIND_GIVEN_UP => Self::Entry(Entry::Mark(Mark::GivenUp)),
             _ => Self::Invalid,
         }
     }
@@ -422,7 +435,7 @@ mod tests {
 
     const RING: u16 = 4;
 
-    fn every_kind() -> [Entry; 14] {
+    fn every_kind() -> [Entry; 16] {
         let header = Header {
             nonce: Nonce::new(7).unwrap(),
             start_utc: 1_764_590_400,
@@ -445,7 +458,12 @@ mod tests {
             Entry::Marker { marker: Marker::Closed, elapsed: 3 },
             Entry::Clock { elapsed: 9, delta: -3600 },
             Entry::Clock { elapsed: 9, delta: i32::MIN },
-            Entry::Archived { nonce: Nonce::new(0xFFFF_FFFE).unwrap() },
+            Entry::Mark(Mark::Kept(Kept {
+                area: Area([1, 2, 3, 4, 5, 6, 7, 0xFF]),
+                seq: 0x0102_0304,
+            })),
+            Entry::Mark(Mark::Saved),
+            Entry::Mark(Mark::GivenUp),
         ]
     }
 
@@ -472,9 +490,7 @@ mod tests {
         for n in [0, u32::MAX] {
             let mut p = [0; PAYLOAD];
             put_u32(&mut p, 0, n);
-            for kind in [KIND_ACTIVITY, KIND_ARCHIVED] {
-                assert_eq!(Quad::decode(&seal(kind, p, RING), RING), Quad::Invalid);
-            }
+            assert_eq!(Quad::decode(&seal(KIND_ACTIVITY, p, RING), RING), Quad::Invalid);
         }
     }
 
@@ -516,7 +532,7 @@ mod tests {
 
     #[test]
     fn a_kind_out_of_range_is_invalid() {
-        for kind in [0x80u8, 0x9F, 0xA6, 0xAF, 0xB1, 0xC1, 0xD1, 0xFE] {
+        for kind in [0x80u8, 0x9F, 0xA6, 0xAF, 0xB3, 0xC1, 0xD1, 0xFE] {
             assert_eq!(
                 Quad::decode(&seal(kind, [0; PAYLOAD], RING), RING),
                 Quad::Invalid,
@@ -539,8 +555,8 @@ mod tests {
         p[..4].copy_from_slice(&MAGIC);
         p[4] = 0;
         assert_eq!(Quad::decode(&seal(KIND_PAGE, p, RING), RING), Quad::Foreign { version: 0 });
-        p[4] = 2;
-        assert_eq!(Quad::decode(&seal(KIND_PAGE, p, RING), RING), Quad::Foreign { version: 2 });
+        p[4] = 1;
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p, RING), RING), Quad::Foreign { version: 1 });
     }
 
     #[test]

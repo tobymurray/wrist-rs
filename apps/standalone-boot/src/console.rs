@@ -619,7 +619,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             crate::workout::write_usage(uart);
             uart.write_line("[usb]   workout: one sample a second into flash; start without a kind records cardio, start rowing needs a PM5 (`ble pm5`); bare workout shows the current recording or how much recording time is left");
             uart.write_line("[usb]   ble pm5 [<address> (random)|<address> (public)|off|retry]: connect a Concept2 PM5; bare, its status. Choose Connect on the PM5 first. Its address is not saved across resets");
-            uart.write_line("[usb]   workout list: the stored activities, about how many more fit before the log drops its oldest not archived, and any it dropped; mark <id>: archived, by its first digits, so dropping it loses nothing; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
+            uart.write_line("[usb]   workout list: the stored activities, where else each is, about how many more fit before the log drops one it alone has, and any it dropped; mark saved|given-up <id>, by its first digits: copied off, or wanted no more, so dropping it loses nothing; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
             uart.pace().await;
             uart.write_line("[usb]   ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>]: the radio; off until `ble on`, which persists; `ble yes` confirms a pairing");
             uart.write_line("[usb]   disk: the eMMC, what each run of it starts with, and how fast it reads");

@@ -250,7 +250,7 @@ async fn keep_all(archive: &Watch, mut log: FakeFlash, all: &[Summary]) -> Vec<u
     for s in all {
         loop {
             match keep(archive, &mut log, s, &FIT, &mut unit, yield_now).await {
-                Ok(seq) => break kept.push(seq),
+                Ok(k) => break kept.push(k.seq),
                 Err(NotKept::Archive(Error::Pinned)) => {
                     archive.turns().unpinned(&mut seen).await;
                 }
@@ -426,7 +426,7 @@ fn a_quiet_recorder_closes_its_part_for_a_workout() {
                     }
                     let mut unit = EMPTY;
                     let kept = keep(&archive, log.flash(), &all[0], &FIT, &mut unit, yield_now);
-                    assert_eq!(kept.await, Ok(2), "{len}");
+                    assert_eq!(kept.await.map(|k| k.seq), Ok(2), "{len}");
                 }),
                 Box::pin(async { record(&archive, &buffer, 3).await.map(drop).unwrap() }),
             ],
@@ -456,7 +456,7 @@ fn a_workout_goes_before_the_next_part_however_often_the_recorder_asks() {
                     drop(turn);
                     let seq =
                         keep(&archive, log.flash(), &all[0], &FIT, &mut { EMPTY }, yield_now).await;
-                    kept.set(seq.unwrap());
+                    kept.set(seq.unwrap().seq);
                 }),
                 Box::pin(async { record(&archive, &buffer, 3).await.map(drop).unwrap() }),
                 Box::pin(async {
@@ -705,7 +705,7 @@ fn whoever_is_dropped_at_any_wait_leaves_the_rest_to_go_on() {
                     (1, 1),
                     "{what}"
                 );
-                assert!(now.iter().any(|(r, _)| r.seq == kept), "{what}");
+                assert!(now.iter().any(|(r, _)| r.seq == kept.seq), "{what}");
                 let part = now.iter().find(|(r, _)| r.seq == parts[0]).unwrap();
                 assert!(part.1 == recorded(0, 9 * 4096 + 9), "{what}");
             }
@@ -942,7 +942,7 @@ fn who_waits_for_a_turn_does_not_hold_the_archive() {
     }
     assert!(turn.asked_for());
     drop(turn);
-    assert_eq!(block_on(kept), Ok(1));
+    assert_eq!(block_on(kept).map(|k| k.seq), Ok(1));
 }
 
 #[test]

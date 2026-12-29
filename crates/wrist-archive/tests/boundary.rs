@@ -1,5 +1,5 @@
 //! Finished workouts handed from the log to the archive as the watch's keep task does it: the
-//! oldest not archived is kept, then marked in the log, while the recorder writes to the log and
+//! oldest that waits is kept, then marked in the log, while the recorder writes to the log and
 //! the power goes at any step.
 
 #![allow(clippy::cast_possible_truncation)]
@@ -7,6 +7,7 @@
 mod common;
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use common::{claim, Workout as _};
@@ -14,13 +15,14 @@ use embassy_futures::block_on;
 use fit_encoder::VecSink;
 use wrist_archive::fake::{Alone, FakeCard, Fault, Tear};
 use wrist_archive::{
-    keep, pass, Archive, AreaId, Card, Error, NextToKeep, NotKept, Record, Sector, Shape,
+    keep, pass, Again, Archive, AreaId, Asks, Card, Error, NextToKeep, NotKept, Record, Sector,
+    Shape,
 };
 use wrist_workout::fake::{FakeFlash, Tear as FlashTear};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{Channels, Entry, Quad};
 use wrist_workout::{
-    raw, Flash, Header, Log, Nonce, Scanned, Start, Summary, Unreadable, WorkoutId,
+    raw, Flash, Header, Kept, Log, Mark, Nonce, Standing, Start, Summary, Unreadable, WorkoutId,
 };
 
 const PLACE: u32 = 409_600;
@@ -30,6 +32,11 @@ const ENTRIES: u16 = 502;
 
 fn shape() -> Shape {
     common::shape(64, 1500)
+}
+
+/// The `n`th claim's: no two have one digest.
+fn area(n: u32) -> AreaId {
+    AreaId::new(n, &[], 0, 0)
 }
 
 /// The log's flash, which the log writes and `keep` reads, as on the watch.
@@ -141,7 +148,7 @@ struct Recorder {
     /// How many names it has given.
     names: u32,
     truth: Vec<Truth>,
-    /// Drops of workouts not archived that the log said of, and those of them since its mount.
+    /// Drops of workouts it alone had that the log said of, and those of them since its mount.
     reported: u32,
     seen: u32,
     /// A cut came while the log wrote: it may have dropped what it had no time to say of.
@@ -191,7 +198,7 @@ impl Recorder {
             self.on = None;
             return;
         }
-        let dropped = self.log.dropped_unarchived();
+        let dropped = self.log.dropped_alone();
         self.reported += dropped - self.seen;
         self.seen = dropped;
     }
@@ -255,7 +262,7 @@ impl Recorder {
     /// Marks the newest workout as one the wearer gave up.
     fn give_up(&mut self) {
         let Some(t) = self.truth.last_mut() else { return };
-        t.given_up = self.log.mark_archived(t.header.id()).is_ok();
+        t.given_up = self.log.mark_named(t.header.id(), Mark::GivenUp).is_ok();
     }
 
     /// The last quad-word that is not erased among `page`'s entries.
@@ -283,29 +290,25 @@ struct Watch {
     /// The archive as the firmware holds it: mounted when first held.
     mounted: Option<Archive<Hooked>>,
     card: Hooked,
+    asks: Asks,
     /// What the last pass could not mend.
     unmended: Option<Error<Fault>>,
 }
 
-/// `workout::next_unarchived`: a scan in slices, the other tasks running between them.
-fn next_unarchived(
+/// `workout::next_to_keep`: a scan in slices, the other tasks running between them.
+fn next_to_keep(
     rec: &RefCell<Recorder>,
     tick: &Rc<dyn Fn()>,
-    last: Option<WorkoutId>,
+    next: &mut NextToKeep,
 ) -> Option<Summary> {
-    loop {
-        let mut next = NextToKeep::after(last);
-        let mut scan = rec.borrow_mut().log.scan();
+    for _ in 0..100_000 {
         tick();
-        loop {
-            let scanned = rec.borrow_mut().log.scan_step(&mut scan, 64, |s| next.take(s));
-            match scanned {
-                Scanned::Done => return next.picked(),
-                Scanned::PageTaken => break,
-                Scanned::More => tick(),
-            }
+        let step = next.step(&mut rec.borrow_mut().log, 48);
+        if let ControlFlow::Break(found) = step {
+            return found;
         }
     }
+    panic!("no end")
 }
 
 /// What a pass did with one workout.
@@ -332,12 +335,23 @@ impl Watch {
             })
         };
         let mut card = FakeCard::new(shape().sectors());
-        claim(&mut card, PLACE, shape(), AreaId([7; 16])).unwrap();
+        claim(&mut card, PLACE, shape(), area(7)).unwrap();
         let calls: Rc<RefCell<Vec<u32>>> = Rc::default();
         let (f, t, s, c) = (flash.clone(), tick.clone(), step.clone(), calls.clone());
         let card =
             Hooked { card: Rc::new(RefCell::new(card)), flash: f, tick: t, step: s, calls: c };
-        Self { flash, rec, step, meanwhile, tick, calls, mounted: None, card, unmended: None }
+        Self {
+            flash,
+            rec,
+            step,
+            meanwhile,
+            tick,
+            calls,
+            mounted: None,
+            card,
+            asks: Asks::new(),
+            unmended: None,
+        }
     }
 
     fn rec(&self) -> std::cell::RefMut<'_, Recorder> {
@@ -368,7 +382,15 @@ impl Watch {
             let mounted = (common::mount(self.card.clone(), PLACE, shape().sectors()))?;
             self.mounted = Some(mounted);
         }
+        self.tell();
         Ok(self.mounted.as_mut().unwrap())
+    }
+
+    /// Tells the log what the archive holds, as the firmware does each time it is held.
+    fn tell(&self) {
+        if let Some(archive) = &self.mounted {
+            self.rec().log.archive_is(archive.standing());
+        }
     }
 
     /// The power back after a cut, or a reset: both stores are read afresh.
@@ -379,16 +401,18 @@ impl Watch {
     fn boot_cut(&mut self, cut: Option<(u64, FlashTear)>) {
         self.alone();
         self.mounted = None;
+        self.asks = Asks::new();
         self.card().power_on();
         self.rec().boot(cut);
     }
 
     /// `keep::put`.
-    fn put(&mut self, s: &Summary) -> Result<u32, NotKept<Fault>> {
+    fn put(&mut self, s: &Summary) -> Result<Kept, NotKept<Fault>> {
         let (mut flash, tick) = (self.flash.clone(), self.tick.clone());
         // The archive may be another task's for now.
         tick();
-        let archive = self.hold()?;
+        self.hold()?;
+        let archive = self.mounted.as_mut().unwrap();
         block_on(keep(
             &Alone::new(archive),
             &mut flash,
@@ -404,23 +428,35 @@ impl Watch {
         let mended = block_on(self.hold()?.repair());
         let (rec, tick, flash) = (self.rec.clone(), self.tick.clone(), self.flash.clone());
         let mut puts = Vec::new();
+        let asks = self.asks.take();
+        let mut next = NextToKeep::new(asks);
         let again = block_on(pass(
-            async |last| if flash.dead() { None } else { next_unarchived(&rec, &tick, last) },
+            async || if flash.dead() { None } else { next_to_keep(&rec, &tick, &mut next) },
             async |s| {
                 let kept = self.put(s);
-                if flash.dead() {
+                if flash.dead() || kept.is_ok_and(|kept| s.marks.kept == Some(kept)) {
                     return Ok(());
                 }
-                let told = kept.is_ok() && {
+                self.tell();
+                let told = kept.is_ok_and(|kept| {
                     let mut rec = rec.borrow_mut();
-                    let marked = rec.log.mark_archived_at(s).is_ok();
+                    let marked = rec.log.mark(s, Mark::Kept(kept)).is_ok();
                     rec.note();
                     marked
-                };
-                puts.push(Put { id: s.header.id(), kept, told });
+                });
+                let counted = (0..999).any(|_| {
+                    let done = flash.dead() || rec.borrow_mut().log.count_marks(64);
+                    tick();
+                    done
+                });
+                assert!(counted);
+                puts.push(Put { id: s.header.id(), kept: kept.map(|k| k.seq), told });
                 kept.map(drop)
             },
         ));
+        if asks {
+            self.asks.ended(again);
+        }
         if let Some(Put { kept: Err(NotKept::Archive(e @ Error::Card(_))), .. }) = puts.last() {
             assert!(again.later, "it is tried again");
             return Err(*e);
@@ -460,7 +496,7 @@ impl Watch {
 
     /// Checks what must hold whenever the watch is up; how many workouts the archive holds.
     /// - each record is a finished workout's, whole, and no workout has two;
-    /// - a workout the log calls archived is in the archive;
+    /// - a workout whose mark says the archive has it is there;
     /// - a workout in neither store is older than all the log holds, and the log said of it.
     fn check(&mut self) -> usize {
         self.checked().0
@@ -496,7 +532,9 @@ impl Watch {
             let of = rec.truth.iter().find(|t| t.header == s.header);
             let given_up = of.is_some_and(|t| t.given_up);
             let id = s.header.nonce.get();
-            assert!(!s.archived || given_up || held(&s.header), "{id} is marked and not held");
+            let archived = s.marks.archived(&rec.log.archive());
+            assert!(!archived || held(&s.header), "{id} is marked and not held");
+            assert_eq!(s.marks.given_up, given_up);
             if let Some(of) = of {
                 let now = quads_of(&mut flash, s);
                 assert!(
@@ -539,7 +577,7 @@ fn all_kept_once_and_marked(w: &mut Watch, n: usize, why: &str) {
     assert_eq!(w.check(), n, "{why}");
     assert_eq!(common::list(w.hold().unwrap()).1, [], "{why}");
     let listed = w.rec().listed();
-    assert!(listed.iter().all(|s| s.archived), "{why}");
+    assert!(listed.iter().all(|s| !s.marks.waits(&w.rec().log.archive())), "{why}");
 }
 
 #[test]
@@ -553,7 +591,11 @@ fn a_pass_keeps_each_finished_workout_once_oldest_first_and_marks_it() {
     assert_eq!(w.check(), 3);
     let listed = w.rec().listed();
     for (s, seq) in listed.iter().zip(1..) {
-        assert_eq!(w.put(s), Ok(seq), "marked, it is the workout the archive holds still");
+        assert_eq!(
+            w.put(s).map(|k| k.seq),
+            Ok(seq),
+            "marked, it is the workout the archive holds still"
+        );
     }
     assert_eq!(w.check(), 3);
 }
@@ -587,7 +629,7 @@ fn a_cut_at_any_write_of_a_pass_keeps_each_workout_once_and_marks_it_later() {
             let mut w = three();
             w.card().cut_after(cut, tear);
             assert!(w.pass().is_err(), "{tear:?} {cut}");
-            let marked = w.rec().listed().iter().filter(|s| s.archived).count();
+            let marked = w.rec().listed().iter().filter(|s| s.marks.kept.is_some()).count();
             w.boot();
             let held = w.check();
             assert!(marked <= held, "{tear:?} {cut}: {marked} marked, {held} held");
@@ -620,8 +662,7 @@ fn a_second_cut_in_the_pass_after_a_cut_keeps_each_workout_once() {
 /// The cut comes after the commit is read back: before the mark's program, in it, or as it
 /// begins, leaving a quad-word that reads erased and takes no program.
 #[test]
-fn a_cut_at_the_mark_leaves_one_record_and_a_log_that_says_no_more_than_the_archive() {
-    let (mut marked, mut refused) = (0, 0);
+fn a_cut_at_the_mark_leaves_one_record_and_is_made_good_by_the_next() {
     for nth in 1..=3u32 {
         for tear in [FlashTear::Clean, FlashTear::Partial, FlashTear::Blank] {
             for seed in 0..12 {
@@ -632,7 +673,8 @@ fn a_cut_at_the_mark_leaves_one_record_and_a_log_that_says_no_more_than_the_arch
                 assert!(puts.last().is_some_and(|p| p.kept == Ok(nth) && !p.told));
                 w.boot();
                 assert_eq!(w.check(), nth as usize);
-                let was = w.rec().listed()[nth as usize - 1].archived;
+                let was = w.rec().listed()[nth as usize - 1].marks.kept.is_some();
+                assert!(!was || tear == FlashTear::Partial);
                 let puts = w.pass().unwrap();
                 if !was {
                     assert_eq!(puts.first().map(|p| p.kept), Some(Ok(nth)), "the record it has");
@@ -641,14 +683,10 @@ fn a_cut_at_the_mark_leaves_one_record_and_a_log_that_says_no_more_than_the_arch
                 w.boot();
                 w.settle();
                 assert_eq!(w.check(), 3);
-                let now = w.rec().listed()[nth as usize - 1].archived;
-                marked += u32::from(now);
-                refused += u32::from(!now);
-                assert!(now || tear != FlashTear::Clean, "a mark cut before it began is made");
+                assert_eq!(w.waiting(), 0, "the next place took the mark");
             }
         }
     }
-    assert!(marked > 50 && refused >= 36, "{marked} marked, {refused} not");
 }
 
 /// What the recorder does once the keep task has waited `after` times.
@@ -687,7 +725,7 @@ fn about_to_turn(samples: u32) -> (Watch, Summary) {
         let on_third = rec.used(2);
         rec.run(u32::from(ENTRIES - 3 - on_third));
         assert_eq!(rec.used(2), ENTRIES - 3);
-        assert_eq!((rec.log.dropped_unarchived(), rec.flash.0.borrow().erases(0)), (0, 1));
+        assert_eq!((rec.log.dropped_alone(), rec.flash.0.borrow().erases(0)), (0, 1));
         s
     };
     assert_eq!((s.at.page, s.at.quad), (0, 1));
@@ -842,7 +880,7 @@ fn a_workout_being_recorded_is_left_until_it_ends_and_is_then_kept_once() {
             w.settle();
             let started = w.rec().starts as usize;
             assert_eq!(w.check(), started, "{after}");
-            assert!(w.rec().listed().iter().all(|s| s.archived), "{after}");
+            assert!(w.rec().listed().iter().all(|s| s.marks.kept.is_some()), "{after}");
         }
     }
     assert!(in_the_pass > 0, "one that ends before the scan reaches it is kept in the same pass");
@@ -952,11 +990,11 @@ fn while_the_archive_is_away_the_log_drops_only_its_oldest_and_says_so() {
     // The card does not answer for a while.
     w.card().vanish(100);
     assert_eq!(w.pass().err(), Some(Error::Card(Fault::Failed)));
-    assert!(w.rec().listed().iter().all(|s| !s.archived));
+    assert!(w.rec().listed().iter().all(|s| s.marks.kept.is_none()));
     w.card().vanish(0);
     w.settle();
     let listed = w.rec().listed();
-    assert!(listed.iter().all(|s| s.archived));
+    assert!(listed.iter().all(|s| s.marks.kept.is_some()));
     assert_eq!(w.checked(), (listed.len(), gone));
     assert_eq!(w.rec().reported, said, "none dropped since was not archived");
     for _ in 0..12 {
@@ -966,6 +1004,163 @@ fn while_the_archive_is_away_the_log_drops_only_its_oldest_and_says_so() {
     let said = w.rec().reported;
     assert_eq!(w.checked(), (listed.len(), said), "it says of each one gone");
     assert_eq!(said, gone + 12 - left, "and of none the archive holds");
+}
+
+impl Watch {
+    /// `archive claim`: whatever the archive held is gone.
+    fn claim(&mut self, n: u32, shape: Shape) {
+        self.mounted = None;
+        self.rec().log.archive_is(Standing::Nothing);
+        claim(&mut *self.card(), PLACE, shape, area(n)).unwrap();
+        self.hold().unwrap();
+    }
+
+    fn waiting(&self) -> usize {
+        let mut rec = self.rec();
+        let archive = rec.log.archive();
+        rec.listed().iter().filter(|s| s.marks.waits(&archive)).count()
+    }
+}
+
+/// Whatever the archive before it had, the new one gets all the log has left, once.
+#[test]
+fn a_new_archive_gets_what_the_log_still_holds() {
+    let mut w = Watch::new(4, 1);
+    for _ in 0..3 {
+        w.rec().workout(300);
+    }
+    w.pass().unwrap();
+    assert_eq!(w.waiting(), 0);
+    let room = w.rec().log.headroom();
+    w.claim(8, shape());
+    assert_eq!(w.waiting(), 3);
+    assert!(w.rec().log.headroom() < room, "the log alone has them");
+    all_kept_once_and_marked(&mut w, 3, "claimed anew");
+    assert_eq!(w.rec().log.headroom(), room);
+    w.boot();
+    assert!(w.pass().unwrap().is_empty());
+}
+
+/// The archive that has the workout goes before the log is told: the mark is that one's, and says
+/// nothing of the next.
+#[test]
+fn a_claim_between_a_copy_and_its_mark_loses_no_workout() {
+    let mut w = three();
+    let s = w.rec().listed()[0];
+    let kept = w.put(&s).unwrap();
+    w.claim(8, shape());
+    w.rec().log.mark(&s, Mark::Kept(kept)).unwrap();
+    assert!((0..99).any(|_| w.rec().log.count_marks(64)));
+    assert_eq!(w.waiting(), 3);
+    let puts = w.pass().unwrap();
+    assert_eq!(puts.iter().map(|p| p.kept).collect::<Vec<_>>(), [1, 2, 3].map(Ok));
+    assert_eq!(w.check(), 3);
+}
+
+/// A workout whose record the archive's ring has let go is the log's alone again.
+#[test]
+fn a_workout_the_archive_let_go_goes_there_again() {
+    let mut w = Watch::new(4, 1);
+    // The archive has room for three records, the log for all.
+    w.claim(8, Shape::new(shape().sectors(), 3).unwrap());
+    let mut laps = 0;
+    for n in 1..=5 {
+        w.rec().workout(150);
+        w.pass().unwrap();
+        let listed = w.rec().listed();
+        let held = w.records().len();
+        laps += u32::from(listed.len() > held);
+        assert_eq!(w.waiting(), listed.len() - held, "{n}");
+        let archive = w.rec().log.archive();
+        for s in &listed {
+            let there = w.records().iter().any(|(r, ..)| r.header() == s.header);
+            assert_eq!(s.marks.archived(&archive), there, "{n}");
+        }
+    }
+    assert!(laps > 0);
+    assert!(w.records().last().unwrap().0.seq > 5, "some twice");
+}
+
+impl Watch {
+    /// `archive give up`, once nothing of record `seq` reads.
+    fn give_up(&mut self, seq: u32) {
+        let [first, copy] = common::intents(64, seq);
+        for at in [first, copy, first + 1] {
+            self.card().kill(at);
+        }
+        self.boot();
+        assert_eq!(common::give_up(self.hold().unwrap()), Ok(1));
+        self.asks.all();
+    }
+}
+
+/// The mark of a workout whose record was given up is not believed for ever: neither a reset nor a
+/// pass that could not come to it leaves it so.
+#[test]
+fn a_workout_whose_record_was_given_up_goes_there_again() {
+    for reset in [false, true] {
+        let mut w = three();
+        w.pass().unwrap();
+        w.give_up(2);
+        if reset {
+            w.boot();
+        }
+        let puts = w.pass().unwrap();
+        assert_eq!(puts.iter().map(|p| (p.kept, p.told)).collect::<Vec<_>>(), [(Ok(4), true)]);
+        assert_eq!(w.check(), 3);
+        assert!(w.pass().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_pass_that_was_to_ask_of_all_and_did_not_come_to_them_is_followed_by_one_that_does() {
+    let asks = Asks::default();
+    assert!(asks.take() && !asks.take(), "the first since a reset");
+    for (later, unpinned) in [(true, false), (false, true), (false, false)] {
+        asks.ended(Again { later, unpinned, failed: true });
+        assert_eq!(asks.take(), later || unpinned);
+    }
+    asks.all();
+    assert!(asks.take());
+}
+
+/// With no mark to go by, the archive is asked, and is not given the workout twice.
+#[test]
+fn a_workout_with_its_marks_spent_is_found_by_name() {
+    let mut w = three();
+    w.pass().unwrap();
+    let s = w.rec().listed()[0];
+    for n in 1..=4 {
+        *w.flash.0.borrow_mut().raw(s.at.page, s.at.quad + n).unwrap() = [0; 16];
+    }
+    w.boot();
+    for _ in 0..2 {
+        let puts = w.pass().unwrap();
+        assert_eq!(puts.iter().map(|p| (p.kept, p.told)).collect::<Vec<_>>(), [(Ok(1), false)]);
+        assert_eq!(w.check(), 3);
+    }
+}
+
+/// After a reset with the card away, a mark is all there is to go by, and is believed.
+#[test]
+fn a_mark_is_believed_while_the_card_is_away() {
+    let mut w = Watch::new(3, 1);
+    w.rec().workout(200);
+    w.pass().unwrap();
+    w.boot();
+    w.card().vanish(100_000);
+    assert!(w.pass().is_err());
+    assert_eq!(w.rec().log.archive(), Standing::Unread);
+    assert_eq!(w.waiting(), 0);
+    for _ in 0..8 {
+        w.rec().workout(200);
+    }
+    let left = w.rec().listed().len() as u32;
+    assert_eq!(w.rec().reported, 8 - left, "all that are gone but the first");
+    w.card().vanish(0);
+    w.settle();
+    let listed = w.rec().listed().len();
+    assert_eq!(w.check(), 1 + listed);
 }
 
 /// Workouts, resets, passes with the recorder at work, and cuts of the card and of the flash,

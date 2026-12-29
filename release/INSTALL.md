@@ -229,10 +229,9 @@ The archive, on the watch's eMMC, has room for many more. Claim its place once:
 .venv/bin/python tools/wrist-cmd.py "archive claim" 60
 ```
 
-It ends `claimed`, in under a minute. The log's workouts that were not copied off yet go there, then
-each one you finish. If something else is in its place, `archive claim discard` puts the archive
-there, and what was there is lost: your workouts, if the watch says it is, or may be, an archive.
-Those of them still in the log are not archived again.
+It ends `claimed`, in under a minute. The log's workouts go there, then each one you finish. If something else is in its place, `archive claim discard` puts the archive
+there, and what was there is lost: your workouts, if the watch says it is, or may be, an archive,
+but for those still in the log.
 
 To copy workouts off, with the cable in:
 
@@ -260,7 +259,8 @@ more it ends `checked: … whole, 0 not` if nothing is wrong, and Ctrl-C stops l
 
 The workout page shows `archive failed` while a finished workout could not be archived. The watch
 tries again after the next one, or a restart. `archive` says why the last try failed: if that is
-`Unread`, `archive give up` loses the record that does not read, and the watch goes on.
+`Unread`, `archive give up` loses the record that does not read, unless the log still has it, and the
+watch goes on.
 
 ## Back to stock, and out of any failure
 

@@ -2,6 +2,8 @@
 //! second while one is, and nothing at all while none is.
 
 use core::fmt::Write as _;
+#[cfg(feature = "emmc-write")]
+use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::cell::{Cell, RefCell};
 
@@ -21,7 +23,9 @@ use wrist_ble::profiles::concept2::Sample as RowingSample;
 use wrist_archive::NextToKeep;
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{Ending, Error, Log, NotAPrefix, Nonce, Pick, Prefix, Scanned, Summary, WorkoutId};
+#[cfg(feature = "emmc-write")]
+use wrist_workout::Kept;
+use wrist_workout::{Ending, Error, Log, Mark, NotAPrefix, Nonce, Pick, Prefix, Scanned, Standing, Summary, WorkoutId};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
@@ -123,7 +127,7 @@ fn changed() {
 const LISTED: usize = 16;
 
 /// Quad-words a scan reads between yields.
-const SCAN_STEPS: u16 = 64;
+const SCAN_STEPS: u16 = 48;
 
 fn with<R>(f: impl FnOnce(&mut Workout) -> R) -> Option<R> {
     WORKOUT.lock(|w| w.borrow_mut().as_mut().map(f))
@@ -150,7 +154,12 @@ pub fn mount(uart: Uart, label: &str) {
                 tell_wearer();
             }
             match recovery.last {
-                None => uart.write_str("empty"),
+                None => match recovery.other_format {
+                    Some(version) => {
+                        let _ = write!(uart.lines(), "started afresh: what it holds is of format {version}, which this build does not read, and goes as the log fills");
+                    }
+                    None => uart.write_str("empty"),
+                },
                 Some(s) => {
                     uart.write_str("newest activity ");
                     write_nonce(uart, s.header.nonce);
@@ -253,7 +262,7 @@ pub fn page_left() {
 }
 
 /// Workouts of `plan`, each as long as the mean of the newest few, that fit before the log drops
-/// one not yet archived, while none is being recorded.
+/// one it alone has, while none is being recorded.
 fn room_left(plan: Plan) -> Option<u32> {
     with(|w| w.log.room_left(plan)).flatten()
 }
@@ -388,13 +397,13 @@ pub async fn record() -> ! {
     }
 }
 
-/// Says when the log has dropped more not archived than the `told` said of; how many now.
+/// Says when the log has dropped more that it alone had than the `told` said of; how many now.
 fn tell_dropped(uart: Uart, told: u32) -> u32 {
-    let dropped = with(|w| w.log.dropped_unarchived()).unwrap_or(0);
+    let dropped = with(|w| w.log.dropped_alone()).unwrap_or(0);
     if dropped > told {
         uart.write_str("[workout] log full: dropped the oldest ");
         uart.write_u32(dropped - told);
-        uart.write_line(", not archived");
+        uart.write_line(", neither archived nor saved");
     }
     dropped
 }
@@ -553,12 +562,16 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"dump" => dump(uart).await,
         rest => {
             let kind = rest.strip_prefix(b"start ").and_then(|word| Kind::from_word(word.trim_ascii()));
-            let marked = rest.strip_prefix(b"mark ").map(|word| core::str::from_utf8(word.trim_ascii()).unwrap_or_default().parse());
+            let marks = [(&b"mark saved "[..], Mark::Saved), (b"mark given-up ", Mark::GivenUp)];
+            let marked = marks.into_iter().find_map(|(word, mark)| {
+                let id = core::str::from_utf8(rest.strip_prefix(word)?.trim_ascii()).unwrap_or_default();
+                Some(id.parse().map(|prefix| (prefix, mark)))
+            });
             match (kind, marked) {
                 (Some(kind), _) => {
                     start(uart, kind.into()).await;
                 }
-                (_, Some(Ok(prefix))) => mark(uart, prefix).await,
+                (_, Some(Ok((prefix, what)))) => mark(uart, prefix, what).await,
                 (_, Some(Err(e @ NotAPrefix))) => uart.say(format_args!("[workout] not marked: {e}")),
                 _ => write_usage(uart),
             }
@@ -576,7 +589,7 @@ pub fn write_usage(uart: Uart) {
         }
         out.write_str(kind.word());
     }
-    out.write_line("|gps]|stop|lap|list|dump|mark <id>]");
+    out.write_line("|gps]|stop|lap|list|dump|mark saved|given-up <id>]");
 }
 
 fn write_nonce(uart: Uart, nonce: Nonce) {
@@ -587,7 +600,7 @@ fn not_mounted(uart: Uart) {
     uart.write_line("[workout] the log is not mounted");
 }
 
-/// Seconds a start of `plan` records before the log drops one not archived, or the activity being
+/// Seconds a start of `plan` records before the log drops one it alone has, or the activity being
 /// recorded.
 fn room(plan: Plan) -> Option<Result<u32, Nonce>> {
     with(|w| match &w.session {
@@ -626,7 +639,7 @@ async fn status(uart: Uart) {
             if let Some(Ok(seconds)) = room(Kind::Cardio.into()) {
                 uart.write_str("[workout] not recording; room for ");
                 uart.write_u32(seconds);
-                uart.write_line(" s before one not archived is dropped");
+                uart.write_line(" s before one neither archived nor saved is dropped");
             }
             write_kept(uart);
         }
@@ -840,12 +853,38 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
     }
 }
 
-/// The next finished workout after `last` that the log has not been told is archived.
+/// Tells the log what the archive holds.
+pub fn archive_is(archive: Standing) {
+    with(|w| w.log.archive_is(archive));
+}
+
+/// The next workout `next` finds in the log.
 #[cfg(feature = "emmc-write")]
-pub async fn next_unarchived(last: Option<WorkoutId>) -> Option<Summary> {
-    let mut next = NextToKeep::after(last);
-    each_activity(&mut next, |n| *n = NextToKeep::after(last), NextToKeep::take).await;
-    next.picked()
+pub async fn next_to_keep(next: &mut NextToKeep) -> Option<Summary> {
+    loop {
+        embassy_futures::yield_now().await;
+        if let ControlFlow::Break(found) = with(|w| next.step(&mut w.log, SCAN_STEPS))? {
+            return found;
+        }
+    }
+}
+
+/// How many finished workouts wait for the archive.
+pub async fn waiting() -> u32 {
+    count(|s, archive| s.marks.waits(archive)).await
+}
+
+/// Whether the log alone has a finished workout.
+#[cfg(feature = "emmc-write")]
+pub async fn any_alone() -> bool {
+    count(|s, archive| s.marks.alone(archive)).await > 0
+}
+
+async fn count(which: impl Fn(&Summary, &Standing) -> bool) -> u32 {
+    let archive = with(|w| w.log.archive()).unwrap_or_default();
+    let mut n = 0;
+    each_activity(&mut n, |n| *n = 0, |n, s| *n += u32::from(!s.recording && which(s, &archive))).await;
+    n
 }
 
 /// Whether a finished workout failed to be archived, for the workout page.
@@ -860,13 +899,25 @@ pub fn unarchived() -> bool {
     }
 }
 
-/// Tells the log the workout `s` lists is archived; whether it holds that.
+/// Tells the log where the archive has the workout `s` lists; whether it holds that.
 #[cfg(feature = "emmc-write")]
-pub fn mark_archived(s: &Summary) -> bool {
-    with(|w| w.log.mark_archived_at(s)).is_some_and(|marked| marked.is_ok())
+pub async fn mark_kept(s: &Summary, kept: Kept) -> bool {
+    set_mark(s, Mark::Kept(kept)).await.is_some_and(|marked| marked.is_ok())
 }
 
-async fn mark(uart: Uart, prefix: Prefix) {
+/// Marks the workout `s` lists, and counts that in slices.
+async fn set_mark(s: &Summary, mark: Mark) -> Option<Result<(), Error<Fault>>> {
+    embassy_futures::yield_now().await;
+    let marked = with(|w| w.log.mark(s, mark));
+    loop {
+        embassy_futures::yield_now().await;
+        if with(|w| w.log.count_marks(SCAN_STEPS)) != Some(false) {
+            return marked;
+        }
+    }
+}
+
+async fn mark(uart: Uart, prefix: Prefix, what: Mark) {
     let mut picked = Pick::None;
     if !each_activity(&mut picked, |p| *p = Pick::None, |p, s| p.take(prefix, s)).await {
         return not_mounted(uart);
@@ -876,15 +927,16 @@ async fn mark(uart: Uart, prefix: Prefix) {
         Pick::Several => return uart.say(format_args!("[workout] not marked: several start with {prefix}, give more digits")),
         Pick::One(s) => s,
     };
-    match with(|w| w.log.mark_archived_at(&s)) {
+    match set_mark(&s, what).await {
         None => not_mounted(uart),
         Some(Ok(())) => {
-            uart.say(format_args!("[workout] {} marked archived: the log may drop it", s.header.nonce));
-            // Another try at one that fails may cost the oldest record.
+            let told = match what {
+                Mark::GivenUp => "given up: it is not archived, and the log may drop it",
+                _ => "saved: the log may drop it",
+            };
+            uart.say(format_args!("[workout] {} marked {told}", s.header.nonce));
             #[cfg(feature = "emmc-write")]
-            if next_unarchived(None).await.is_none() {
-                crate::keep::wake();
-            }
+            crate::keep::marked().await;
         }
         Some(Err(e)) => {
             write_error(uart, "[workout] not marked", e);
@@ -921,13 +973,13 @@ async fn list(uart: Uart) {
     if let Some(left) = room_left(Kind::Cardio.into()) {
         uart.write_str("; room for about ");
         uart.write_u32(left);
-        uart.write_str(" more cardio before one not archived is dropped");
+        uart.write_str(" more cardio before one neither archived nor saved is dropped");
     }
-    let dropped = with(|w| w.log.dropped_unarchived()).unwrap_or(0);
+    let dropped = with(|w| w.log.dropped_alone()).unwrap_or(0);
     if dropped > 0 {
         uart.write_str("; ");
         uart.write_u32(dropped);
-        uart.write_str(" not archived dropped since mount");
+        uart.write_str(" neither archived nor saved dropped since mount");
     }
     uart.write_line("");
     for s in newest.iter().flatten() {
@@ -1003,7 +1055,9 @@ fn write_summary(uart: Uart, s: &Summary) {
     }
     uart.write_str(", ");
     uart.write_str(if s.recording { "recording" } else { ending(s.ending) });
-    uart.write_line(if s.archived { ", archived" } else { ", not archived" });
+    let archive = with(|w| w.log.archive()).unwrap_or_default();
+    let _ = write!(uart.lines(), ", {}", s.marks.told(archive));
+    uart.write_line("");
 }
 
 /// `h:mm:ss`.
@@ -1038,6 +1092,7 @@ fn write_error(uart: Uart, what: &str, e: Error<Fault>) {
         Error::TooManyPages => uart.write_str("too many pages"),
         Error::Full => uart.write_str("the activity fills the log"),
         Error::NoSuchActivity => uart.write_str("no such activity"),
+        Error::MarksSpent => uart.write_str("no place is left for a mark"),
         Error::NotRecording => uart.write_str("not recording"),
         Error::Recording => uart.write_str("it is being recorded"),
         Error::Paused => uart.write_str("paused"),

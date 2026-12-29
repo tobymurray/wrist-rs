@@ -1,8 +1,9 @@
 //! What the archive writes in a sector, all of it little-endian: a magic, the kind, the format's
 //! version, the area's id, the record's number, the kind's own fields, and a CRC-32 at the end.
 
-use wrist_flash::plan::crc32;
+use wrist_flash::plan::{crc32, crc32_continue};
 use wrist_workout::format::Channels;
+use wrist_workout::marks::Area;
 use wrist_workout::{Header, Nonce};
 
 use crate::card::{Sector, SECTOR};
@@ -16,6 +17,26 @@ const CRC_AT: usize = SECTOR - 4;
 /// this one's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AreaId(pub [u8; 16]);
+
+impl AreaId {
+    /// For a claim now: `draw` is a random number, without which two claims by one watch, each at
+    /// the same uptime with its clock not set, would be alike, and the log's marks of the first taken
+    /// for the second's.
+    #[must_use]
+    pub fn new(draw: u32, watch: &[u8], clock: i64, uptime: u64) -> Self {
+        let made = crc32_continue(crc32_continue(u32::MAX, watch), &clock.to_le_bytes());
+        let half = |low: u32, high: u32| u64::from(high) << 32 | u64::from(low);
+        Self((u128::from(uptime) << 64 | u128::from(half(!made, draw))).to_le_bytes())
+    }
+
+    /// What the log's marks tell it by.
+    #[must_use]
+    pub fn digest(self) -> Area {
+        let half = u128::from_le_bytes(self.0);
+        #[allow(clippy::cast_possible_truncation, reason = "each half in turn")]
+        Area(((half as u64) ^ ((half >> 64) as u64)).to_le_bytes())
+    }
+}
 
 /// One part of a recording: bytes of the recorder's own, as they came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,6 +421,22 @@ mod tests {
     use super::*;
 
     const AREA: AreaId = AreaId(*b"0123456789abcdef");
+
+    /// The first claim's marks are not the second's, whatever of the two is the same.
+    #[test]
+    fn no_two_claims_have_one_id_or_digest() {
+        let watch = [3; 12];
+        let id = AreaId::new(5, &watch, 0, 900);
+        for other in [
+            AreaId::new(6, &watch, 0, 900),
+            AreaId::new(5, &[4; 12], 0, 900),
+            AreaId::new(5, &watch, 1, 900),
+            AreaId::new(5, &watch, 0, 901),
+            AreaId::new(5, &watch, 0, 900 + (1 << 32)),
+        ] {
+            assert!(other != id && other.digest() != id.digest(), "{other:?}");
+        }
+    }
 
     fn entries() -> [Entry; 10] {
         let header = Header {

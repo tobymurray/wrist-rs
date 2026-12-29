@@ -5,9 +5,10 @@ use core::ops::ControlFlow;
 
 use crate::flash::Flash;
 use crate::format::{
-    Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY, QUAD,
-    QUADS_PER_PAGE, RETIRE_LAST, SAMPLE_BYTES,
+    Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, KIND_ACTIVITY,
+    LAST_ENTRY, MARKS, QUAD, QUADS_PER_PAGE, RETIRE_LAST, SAMPLE_BYTES, START_QUADS,
 };
+use crate::marks::{Mark, Marks, Tally};
 use crate::name::Nonce;
 #[cfg(any(test, feature = "std"))]
 use crate::name::WorkoutId;
@@ -82,8 +83,23 @@ impl Ring {
         u16::try_from(p).ok()
     }
 
+    /// The page `k` places after the head: an [`Item::Page`], or an [`Item::Gap`] if it is not in
+    /// the ring.
+    pub(crate) fn page<F: Flash>(&self, f: &mut F, k: u16) -> Item {
+        let expected =
+            self.head.and_then(|(_, seq)| seq.checked_sub(u32::from(self.n.saturating_sub(k))));
+        match self.after_head(k).map(|page| page_state(f, page)) {
+            Some(PageState::Valid { seq, continuing })
+                if Some(seq) == expected && !(k == 1 && self.retired) =>
+            {
+                Item::Page { continuing }
+            }
+            _ => Item::Gap,
+        }
+    }
+
     /// How many places after the head `page` is, 1 to `n`.
-    fn places_after_head(&self, page: u16) -> Option<u16> {
+    pub(crate) fn places_after_head(&self, page: u16) -> Option<u16> {
         let (head, _) = self.head?;
         let n = u32::from(self.n);
         let k = u32::from(page).checked_add(n)?.checked_sub(u32::from(head))?.checked_rem(n)?;
@@ -150,7 +166,7 @@ impl Walker {
         self.k
     }
 
-    fn next_page(&mut self) {
+    pub(crate) fn next_page(&mut self) {
         self.k = self.k.saturating_add(1);
         self.quad = None;
         self.from = None;
@@ -158,8 +174,7 @@ impl Walker {
 
     /// Reads a page's header copies, or one quad-word.
     pub(crate) fn step<F: Flash>(&mut self, f: &mut F) -> Step {
-        let Some((_, head_seq)) = self.ring.head else { return Step::Done };
-        if self.k > self.ring.n {
+        if self.ring.head.is_none() || self.k > self.ring.n {
             return Step::Done;
         }
         let Some(page) = self.ring.after_head(self.k) else {
@@ -168,15 +183,7 @@ impl Walker {
         };
         let Some(quad) = self.quad else {
             let k = self.k;
-            let expected = head_seq.checked_sub(u32::from(self.ring.n.saturating_sub(k)));
-            let item = match page_state(f, page) {
-                PageState::Valid { seq, continuing }
-                    if Some(seq) == expected && !(k == 1 && self.ring.retired) =>
-                {
-                    Item::Page { continuing }
-                }
-                _ => Item::Gap,
-            };
+            let item = self.ring.page(f, k);
             let gap = matches!(item, Item::Gap);
             return match self.from {
                 // A place from before a reset, on a page no longer in the ring: nothing there.
@@ -238,32 +245,71 @@ pub(crate) fn walk_ring<F: Flash>(
     }
 }
 
-/// Activities not archived with their header on the page `k` places after the head (1 is the
-/// oldest): what taking that page would drop. None on a page that is not in the ring.
-pub(crate) fn unarchived_on<F: Flash>(f: &mut F, ring: &Ring, k: u16) -> u32 {
-    let Some(page) = ring.after_head(k) else { return 0 };
-    let mut count = 0u32;
-    // The mark's place of the last header seen; erased quad-words are not visited, so the
-    // next item being anywhere else means the mark's is erased.
-    let mut slot: Option<Loc> = None;
-    walk_ring(f, ring, Some(Loc { page, quad: FIRST_ENTRY }), |item| {
-        let at = match item {
-            Item::Page { .. } | Item::Gap => return ControlFlow::Break(()),
-            Item::Bad(at) | Item::Entry(at, _) => at,
-        };
-        if slot.take().is_some_and(|s| s != at) {
-            count = count.saturating_add(1);
+/// The marks of the activities with their header on `page`, each handed to `each`: what taking it
+/// would drop, whether or not the page's own header still reads.
+pub(crate) fn marks_on<F: Flash>(f: &mut F, page: u16, mut each: impl FnMut(&Marks)) {
+    for quad in FIRST_ENTRY..=LAST_ENTRY {
+        if let Some(marks) = marks_from(f, Loc { page, quad }) {
+            each(&marks);
         }
-        if let Item::Entry(at, Entry::Activity(_)) = item {
-            // A header in the last entry has no room for a mark; this crate never puts one there.
-            slot = mark_slot(at);
-        }
-        ControlFlow::Continue(())
-    });
-    if slot.is_some() {
-        count = count.saturating_add(1);
     }
-    count
+}
+
+/// The marks of the activity whose header is at `at`, if one is.
+pub(crate) fn marks_from<F: Flash>(f: &mut F, at: Loc) -> Option<Marks> {
+    let ring = f.pages();
+    // Only what may be a header has its CRC taken, which is slow.
+    let header = f.read(at.page, at.quad).is_ok_and(|q| {
+        q[0] == KIND_ACTIVITY && matches!(Quad::decode(&q, ring), Quad::Entry(Entry::Activity(_)))
+    });
+    header.then(|| marks_at(f, at))
+}
+
+/// [`marks_on`] the page `k` places after the head (1 is the oldest), added up: none if it is not
+/// in the ring.
+pub(crate) fn tally_on<F: Flash>(f: &mut F, ring: &Ring, k: u16) -> Tally {
+    let mut tally = Tally::default();
+    if let (Some(page), Item::Page { .. }) = (ring.after_head(k), ring.page(f, k)) {
+        marks_on(f, page, |marks| tally.add(marks));
+    }
+    tally
+}
+
+/// Which of the places for the marks of the activity whose header is at `header` is at `at`.
+fn mark_place(header: Loc, at: Loc) -> Option<u16> {
+    let n = at.quad.checked_sub(header.quad)?.checked_sub(1)?;
+    (at.page == header.page && n < MARKS).then_some(n)
+}
+
+/// The mark in one of those places, or `None` for one that a reset tore or that does not read.
+fn mark_in(item: &Item) -> Option<Mark> {
+    match item {
+        Item::Entry(_, Entry::Mark(mark)) => Some(*mark),
+        _ => None,
+    }
+}
+
+/// The marks of the activity whose header is at `at`, as they are now.
+pub(crate) fn marks_at<F: Flash>(f: &mut F, at: Loc) -> Marks {
+    let mut marks = Marks::default();
+    for n in 0..MARKS {
+        match read_quad(f, at.page, mark_quad(at, n)) {
+            Quad::Erased | Quad::Entry(Entry::Retire) => {}
+            Quad::Entry(Entry::Mark(mark)) => marks.take(n, Some(mark)),
+            // A header that failed and reads whole since: those from here on are the next one's.
+            Quad::Entry(Entry::Activity(_)) => {
+                marks.used = MARKS;
+                break;
+            }
+            _ => marks.take(n, None),
+        }
+    }
+    marks
+}
+
+/// The quad-word of place `n` for a mark of the activity whose header is at `at`.
+pub(crate) fn mark_quad(at: Loc, n: u16) -> u16 {
+    at.quad.saturating_add(1).saturating_add(n)
 }
 
 /// How an activity ended.
@@ -310,10 +356,13 @@ pub struct Summary {
     pub ending: Ending,
     /// Whether it is being recorded now.
     pub recording: bool,
-    /// Whether it was marked archived ([`crate::Log::mark_archived_at`]): the ring drops it
-    /// uncounted.
-    pub archived: bool,
+    /// Where else it is, by its marks ([`crate::Log::mark`]).
+    pub marks: Marks,
 }
+
+/// What the places for an activity's marks take.
+#[allow(clippy::cast_possible_truncation, reason = "a quad-word's 16")]
+const MARK_BYTES: u32 = MARKS as u32 * QUAD as u32;
 
 impl Summary {
     /// Whether its samples can be read: its channels are ones this crate knows. If not, a full
@@ -322,6 +371,12 @@ impl Summary {
     #[must_use]
     pub const fn readable(&self) -> bool {
         self.header.channels.frame_len().is_some()
+    }
+
+    /// The bytes [`crate::raw::copy`] hands over: all but its marks' places.
+    #[must_use]
+    pub const fn raw_bytes(&self) -> u32 {
+        self.bytes.saturating_sub(MARK_BYTES)
     }
 }
 
@@ -352,7 +407,7 @@ pub(crate) const EVENTS_MAX: usize = SAMPLE_BYTES + 1;
 enum Taken {
     /// Its quad-word there: an entry, or damage.
     Own(Loc),
-    /// Its mark, or a page of its.
+    /// One of its marks, or a page of its.
     Nothing,
     /// It ends the activity, with the quad-word there if that is the activity's.
     Ends(Option<Loc>),
@@ -376,14 +431,8 @@ struct Decoder {
     clock: i64,
     quads: u32,
     damaged: u32,
-    archived: bool,
+    marks: Marks,
     ending: Ending,
-}
-
-/// Where the archived mark of the activity whose header is at `at` goes: the next quad-word.
-pub(crate) fn mark_slot(at: Loc) -> Option<Loc> {
-    let quad = at.quad.checked_add(1).filter(|&q| q <= LAST_ENTRY)?;
-    Some(Loc { page: at.page, quad })
 }
 
 impl Decoder {
@@ -402,10 +451,9 @@ impl Decoder {
             hr_max: 0,
             laps: 0,
             clock: 0,
-            // The header and its mark's quad-word.
-            quads: 2,
+            quads: u32::from(START_QUADS),
             damaged: 0,
-            archived: false,
+            marks: Marks::default(),
             ending: Ending::Open,
         }
     }
@@ -419,11 +467,16 @@ impl Decoder {
         Ok(match item {
             Item::Page { continuing } if continuing == Some(self.header.nonce) => Taken::Nothing,
             Item::Page { .. } | Item::Gap | Item::Entry(_, Entry::Activity(_)) => {
+                if matches!(item, Item::Entry(at, _) if mark_place(self.at, at).is_some()) {
+                    self.marks.used = MARKS;
+                }
                 self.ending = Ending::Cut;
                 Taken::Ends(None)
             }
-            Item::Bad(at) | Item::Entry(at, _) if self.is_mark(at) => {
-                self.archived = true;
+            Item::Bad(at) | Item::Entry(at, _) if mark_place(self.at, at).is_some() => {
+                if let Some(n) = mark_place(self.at, at) {
+                    self.marks.take(n, mark_in(&item));
+                }
                 Taken::Nothing
             }
             Item::Bad(at) => {
@@ -439,12 +492,6 @@ impl Decoder {
                 None => Taken::Own(at),
             },
         })
-    }
-
-    /// Whether the quad-word at `loc` is this activity's archived mark: anything there but
-    /// erased flash, torn or not, marks it.
-    fn is_mark(&self, loc: Loc) -> bool {
-        mark_slot(self.at) == Some(loc)
     }
 
     /// A marker's time, never before what came before it.
@@ -508,7 +555,7 @@ impl Decoder {
                 self.clock = self.clock.saturating_add(i64::from(delta));
                 emit(Event::ClockStep { elapsed: t, delta })?;
             }
-            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire | Entry::Archived { .. } => {
+            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire | Entry::Mark(_) => {
                 self.damaged = self.damaged.saturating_add(1);
             }
         }
@@ -588,7 +635,7 @@ impl Decoder {
             damaged: self.damaged,
             ending: self.ending,
             recording: false,
-            archived: self.archived,
+            marks: self.marks,
         }
     }
 }
@@ -670,7 +717,7 @@ pub(crate) struct Follow {
 pub(crate) enum Followed {
     /// The quad-word there is the activity's: its header, or an entry or damage after it.
     Own(Loc),
-    /// Nothing of the activity's: its mark, a page's header or erased flash.
+    /// Nothing of the activity's: a mark, a page's header or erased flash.
     Nothing,
     /// The activity ended, with the quad-word there if one ended it.
     Ended(Option<Loc>),
@@ -759,13 +806,16 @@ pub struct Recovery {
     /// reads as ending at its last sample all the same.
     pub close: Option<(Loc, [u8; QUAD])>,
     /// Where the next entry goes in the head page: one quad-word past the last that is not
-    /// erased (two past a header, whose mark's place follows it), since a program a reset
-    /// interrupted may read as erased and still refuse a second program. Past [`LAST_ENTRY`]
-    /// means the next entry needs a new page.
+    /// erased, or past the last place for a header's marks if that is later, since a program a
+    /// reset interrupted may read as erased and still refuse a second program. Past
+    /// [`LAST_ENTRY`] means the next entry needs a new page.
     pub(crate) next: Option<Loc>,
     pub(crate) head_seq: Option<u32>,
     /// The lengths of the newest activities that ended.
     pub(crate) recent: Recent,
+    /// The format of a log that is there and is not read, if none of this one is: its pages are
+    /// taken in turn.
+    pub other_format: Option<u8>,
 }
 
 /// What recovery would do to `f`, which it only reads.
@@ -786,9 +836,13 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
             .rev()
             .find(|&q| f.read(page, q).map_or(q <= LAST_ENTRY, |w| w != [0xFF; QUAD]))
             .unwrap_or(HEADER_QUAD);
-        // After a header, past its mark's place too.
-        let header = matches!(read_quad(f, page, used), Quad::Entry(Entry::Activity(_)));
-        Loc { page, quad: used.saturating_add(if header { 3 } else { 2 }) }
+        // After a header, or a mark with nothing after it, past the marks' places too.
+        let header = (0..START_QUADS).find_map(|n| {
+            let quad = used.checked_sub(n)?;
+            matches!(read_quad(f, page, quad), Quad::Entry(Entry::Activity(_))).then_some(quad)
+        });
+        let last = header.map_or(used, |quad| quad.saturating_add(MARKS));
+        Loc { page, quad: last.saturating_add(2) }
     });
     let close = match (last, next) {
         (Some(s), Some(at)) if s.ending == Ending::Open && at.quad <= LAST_ENTRY => {
@@ -797,5 +851,18 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         }
         _ => None,
     };
-    Recovery { last, close, next, head_seq: ring.head.map(|(_, s)| s), recent }
+    let other_format = if ring.head.is_none() { other_format(f) } else { None };
+    Recovery { last, close, next, head_seq: ring.head.map(|(_, s)| s), recent, other_format }
+}
+
+/// The format of the first page that has a header of another.
+fn other_format<F: Flash>(f: &mut F) -> Option<u8> {
+    (0..f.pages()).find_map(|page| {
+        [HEADER_QUAD, HEADER_COPY_QUAD].into_iter().find_map(|quad| {
+            match read_quad(f, page, quad) {
+                Quad::Foreign { version } => Some(version),
+                _ => None,
+            }
+        })
+    })
 }

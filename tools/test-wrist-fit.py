@@ -118,7 +118,7 @@ class Marked(unittest.TestCase):
             def read(self, seconds, done):
                 return {'version': '[usb] standalone-boot 0.6.0 build\n',
                         'workout dump': '[dump] end 0 crc 0x00000000 recording none pages 58\n'}.get(
-                    sent[-1], '[workout] 3fa9c01b marked archived: the log may drop it\n')
+                    sent[-1], '[workout] 3fa9c01b marked saved: the log may drop it\n')
 
             def close(self):
                 pass
@@ -133,7 +133,7 @@ class Marked(unittest.TestCase):
                 mock.patch.object(wrist_fit.subprocess, 'run', run), \
                 mock.patch.object(sys, 'argv', ['wrist-fit.py', '--out', d, '3fa9']):
             wrist_fit.main()
-        self.assertEqual(sent[-1], 'workout mark 3fa9c01b')
+        self.assertEqual(sent[-1], 'workout mark saved 3fa9c01b')
 
 
 if __name__ == '__main__':

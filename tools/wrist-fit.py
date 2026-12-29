@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Save a workout from the watch as a FIT file, then mark it archived so the log may drop it.
+"""Save a workout from the watch as a FIT file, then mark it saved so the log may drop it.
 
     tools/wrist-fit.py [--port /dev/ttyACM0 | --ble [--name UNA]] [--out DIR] [--keep] ID
 
 The watch sends its log as it is stored (`workout dump`), with a CRC; `cargo run -p wrist-fit`
 renders the activity from it as the watch's software would, and the file's own CRC is checked
-before the watch is told to mark it archived. --keep leaves it unarchived.
+before the watch is told to mark it saved. --keep leaves it unmarked.
 """
 import argparse
 import re
@@ -70,7 +70,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     wrist_port.add_link_arguments(ap)
     ap.add_argument('--out', default='.', help='the folder to save it in (default: here)')
-    ap.add_argument('--keep', action='store_true', help='leave it unarchived on the watch')
+    ap.add_argument('--keep', action='store_true', help='leave it unmarked on the watch')
     ap.add_argument('--dump-out', help='also save the complete raw workout log to this file')
     ap.add_argument('id', help='the activity: the first digits of its name in `workout list`, four or more')
     args = ap.parse_args()
@@ -98,16 +98,16 @@ def main():
         path = Path(run.stdout.strip())
         why = fit_whole(path.read_bytes())
         if why:
-            sys.exit(f'{path}: {why}; left unarchived')
+            sys.exit(f'{path}: {why}; left unmarked')
         print(f'saved {path}')
         if args.keep:
             return
         # The whole name: a workout begun since may share the digits given.
-        link.send(f"workout mark {path.stem.rsplit('-', 1)[-1]}")
+        link.send(f"workout mark saved {path.stem.rsplit('-', 1)[-1]}")
         reply = link.read(10.0, lambda t: re.search(r'\[workout\] ([0-9a-f]{8} marked|not marked)[^\n]*\n', t))
         line = next((l for l in reply.splitlines() if 'marked' in l), 'no reply')
         print(line)
-        if 'marked archived' not in line:
+        if 'marked saved' not in line:
             sys.exit(1)
     except wrist_port.LinkError as e:
         sys.exit(str(e))

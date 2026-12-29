@@ -558,12 +558,12 @@ pub struct Workout {
 /// A workout being recorded, or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
-    /// None is: the seconds one records before the log drops one not archived, if the log is
+    /// None is: the seconds one records before the log drops one it alone has, if the log is
     /// there, why a start tried from the page is refused, and whether the next records a route,
     /// if the page offers one.
     Ready { room_s: Option<u32>, refused: Option<Refusal>, route: Option<bool> },
     /// None is, and a start warned that the log has room for about `left` more before it drops
-    /// one not yet archived.
+    /// one it alone has.
     Warning { left: u32 },
     /// Since the start, the stop's confirmation asked, and the receiver, if it records a route.
     Running { elapsed_s: u32, laps: u32, confirm: bool, route: Option<Gnss> },

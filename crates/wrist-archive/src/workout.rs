@@ -1,10 +1,13 @@
 //! Moves workouts from the log to the archive.
 
+use core::ops::ControlFlow;
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use wrist_workout::fit::{write_fit_async, AsyncSink, FitOptions, RenderError, WriteError};
 use wrist_workout::raw::{self, CopyError};
-use wrist_workout::{Flash, Summary, WorkoutId};
+use wrist_workout::{Flash, Kept, Log, Scan, Scanned, Standing, Summary};
 
-use crate::archive::{Draft, Error, Holds, New, Record, Search, What};
+use crate::archive::{Archive, Draft, Error, Holds, New, Record, Search, What};
 use crate::card::{Card, Unit};
 use crate::sector::{Facts, Raw};
 use crate::shared::{ErrorOf, Shared};
@@ -93,57 +96,105 @@ impl Again {
     }
 }
 
-/// Picks the workout a pass is to keep next, from a list of the log's in its order.
-#[derive(Clone, Copy, Debug)]
+impl<C: Card> Archive<C> {
+    /// What it holds now, for the log to tell its marks by.
+    #[must_use]
+    pub fn standing(&self) -> Standing {
+        self.numbers().map_or(Standing::Nothing, |all| Standing::Holds {
+            area: self.area().digest(),
+            first: *all.start(),
+            last: *all.end(),
+        })
+    }
+
+    fn kept(&self, seq: u32) -> Kept {
+        Kept { area: self.area().digest(), seq }
+    }
+}
+
+/// Whether the next pass is to ask the archive of every workout, whatever its marks say: a record one
+/// tells of may have been given up. The first after a reset is, as the reset may have cut off one
+/// that was to.
+#[derive(Debug, Default)]
+pub struct Asks {
+    /// It is not to: `false` at first, so that a static of this takes no flash.
+    done: AtomicBool,
+}
+
+impl Asks {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { done: AtomicBool::new(false) }
+    }
+
+    pub fn all(&self) {
+        self.done.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the pass now begun is to.
+    pub fn take(&self) -> bool {
+        !self.done.swap(true, Ordering::Relaxed)
+    }
+
+    /// One that was to ended with `again`: it may not have come to them all.
+    pub fn ended(&self, again: Again) {
+        if again.later || again.unpinned {
+            self.all();
+        }
+    }
+}
+
+/// Finds the workouts a pass is to keep, the oldest first, in one scan of the log however many they
+/// are: the scan waits while one is kept.
+#[derive(Debug)]
 pub struct NextToKeep {
-    last: Option<WorkoutId>,
-    passed: bool,
-    oldest: Option<Summary>,
-    after: Option<Summary>,
+    all: bool,
+    scan: Option<Scan>,
 }
 
 impl NextToKeep {
-    /// The oldest waiting after `last` in the log; or the oldest of all, for none or once the log
-    /// has dropped `last`, with which went all before it.
+    /// Those that wait for the archive, or `all` but those given up.
     #[must_use]
-    pub const fn after(last: Option<WorkoutId>) -> Self {
-        Self { last, passed: false, oldest: None, after: None }
+    pub const fn new(all: bool) -> Self {
+        Self { all, scan: None }
     }
 
-    /// The next the log lists.
-    pub fn take(&mut self, s: &Summary) {
-        if !s.archived && !s.recording {
-            self.oldest = self.oldest.or(Some(*s));
-            if self.passed {
-                self.after = self.after.or(Some(*s));
+    /// Begins the scan, or takes it up to `steps` quad-words further ([`Log::scan_step`]): the next
+    /// workout, or `None` after the last, once it comes to that.
+    pub fn step<F: Flash>(&mut self, log: &mut Log<F>, steps: u16) -> ControlFlow<Option<Summary>> {
+        let Some(mut scan) = self.scan.take() else {
+            self.scan = Some(log.scan());
+            return ControlFlow::Continue(());
+        };
+        let archive = if self.all { Standing::Nothing } else { log.archive() };
+        for _ in 0..steps {
+            let mut found = None;
+            let scanned = log.scan_step(&mut scan, 1, |s| found = Some(*s));
+            if scanned == Scanned::PageTaken {
+                // Those found began no later than on that page, and went with it.
+                return ControlFlow::Continue(());
+            }
+            if let Some(s) = found.filter(|s| s.marks.waits(&archive) && !s.recording) {
+                self.scan = Some(scan);
+                return ControlFlow::Break(Some(s));
+            }
+            if scanned == Scanned::Done {
+                return ControlFlow::Break(None);
             }
         }
-        if self.last == Some(s.header.id()) {
-            (self.passed, self.after) = (true, None);
-        }
-    }
-
-    /// Which it is, once the log has listed all.
-    #[must_use]
-    pub const fn picked(self) -> Option<Summary> {
-        if self.passed {
-            self.after
-        } else {
-            self.oldest
-        }
+        self.scan = Some(scan);
+        ControlFlow::Continue(())
     }
 }
 
-/// Goes once over the workouts `next` gives, each as [`NextToKeep`] picks it after the one it is
-/// told, and has `put` keep each; when to go over them again. One that is not kept does not end it
-/// while another may be.
+/// Goes once over the workouts `next` gives ([`NextToKeep`]) and has `put` keep each; when to go over
+/// them again. One that is not kept does not end it while another may be.
 pub async fn pass<E>(
-    mut next: impl AsyncFnMut(Option<WorkoutId>) -> Option<Summary>,
+    mut next: impl AsyncFnMut() -> Option<Summary>,
     mut put: impl AsyncFnMut(&Summary) -> Result<(), NotKept<E>>,
 ) -> Again {
-    let (mut last, mut again) = (None, Again::default());
-    while let Some(s) = next(last).await {
-        last = Some(s.header.id());
+    let mut again = Again::default();
+    while let Some(s) = next().await {
         let Err(e) = put(&s).await else { continue };
         again.failed |= e.is_failure();
         match e.then() {
@@ -161,9 +212,10 @@ pub async fn pass<E>(
 }
 
 /// Puts the finished workout `s` lists in `archive`, its FIT file and its own quad-words, unless
-/// it is there already; its number there. It has the turn only while it writes, and the archive
-/// only for a piece of work at a time. Awaits `pace` after each: others may use the archive or
-/// write to the log meanwhile, and what they change is an error here, never a wrong record.
+/// it is there already; which record it is, for its mark ([`wrist_workout::Mark`]). It has the turn
+/// only while it writes, and the archive only for a piece of work at a time. Awaits `pace` after
+/// each: others may use the archive or write to the log meanwhile, and what they change is an error
+/// here, never a wrong record.
 ///
 /// # Errors
 ///
@@ -175,7 +227,7 @@ pub async fn keep<S: Shared, F: Flash>(
     options: &FitOptions<'_>,
     unit: &mut Unit,
     pace: impl AsyncFn(),
-) -> Result<u32, NotKeptIn<S>> {
+) -> Result<Kept, NotKeptIn<S>> {
     match put(archive, log, s, options, unit, &pace).await {
         Err(NotKept::Archive(Error::Card(e))) => {
             let answers = match archive.hold().await {
@@ -195,17 +247,22 @@ async fn put<S: Shared, F: Flash>(
     options: &FitOptions<'_>,
     unit: &mut Unit,
     pace: &impl AsyncFn(),
-) -> Result<u32, NotKeptIn<S>> {
+) -> Result<Kept, NotKeptIn<S>> {
+    if let Some(kept) = as_marked(&mut *archive.hold().await?, s).await? {
+        return Ok(kept);
+    }
     let mut search = Search::new(s.header);
     let held = loop {
-        let looked = archive.hold().await?.holds_step(&mut search).await?;
-        if let Some(held) = looked {
-            break held;
+        let mut a = archive.hold().await?;
+        match a.holds_step(&mut search).await? {
+            Some(Holds::Record(held)) if has_all(&held, s) => return Ok(a.kept(held.seq)),
+            Some(held) => break held,
+            None => {}
         }
+        drop(a);
         pace().await;
     };
     let begun = match held {
-        Holds::Record(held) if has_all(&held, s) => return Ok(held.seq),
         Holds::Unread(seq) => Some(seq),
         Holds::Record(_) | Holds::No => None,
     };
@@ -224,9 +281,26 @@ async fn put<S: Shared, F: Flash>(
     write(log, s, options, to).await
 }
 
-/// Whether `held` has as many quad-words as the log now has of the workout, its mark's place aside.
+/// The record the workout's mark names, if it holds that still: a look at one record, where a
+/// [`Search`] is through them all.
+async fn as_marked<C: Card>(
+    archive: &mut Archive<C>,
+    s: &Summary,
+) -> Result<Option<Kept>, Error<C::Error>> {
+    let Some(kept) = s.marks.kept.filter(|kept| *kept == archive.kept(kept.seq)) else {
+        return Ok(None);
+    };
+    archive.settle().await?;
+    match archive.record(kept.seq).await {
+        Ok(held) => Ok(held.filter(|held| has_all(held, s)).map(|_| kept)),
+        Err(Error::Unread) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `held` is the workout, with as many quad-words as the log now has of it.
 fn has_all(held: &Record, s: &Summary) -> bool {
-    matches!(held.what, What::Workout { raw, .. } if raw.len >= s.bytes.saturating_sub(16))
+    matches!(held.what, What::Workout { header, raw, .. } if header == s.header && raw.len >= s.raw_bytes())
 }
 
 async fn write<S: Shared, F: Flash, N: Fn(u32) -> New, P: AsyncFn()>(
@@ -234,7 +308,7 @@ async fn write<S: Shared, F: Flash, N: Fn(u32) -> New, P: AsyncFn()>(
     s: &Summary,
     options: &FitOptions<'_>,
     mut to: Writing<'_, S, N, P>,
-) -> Result<u32, NotKeptIn<S>> {
+) -> Result<Kept, NotKeptIn<S>> {
     let pace = to.pace;
     match write_fit_async(log, s, options, pace, &mut to).await {
         Ok(_) => {}
@@ -250,8 +324,9 @@ async fn write<S: Shared, F: Flash, N: Fn(u32) -> New, P: AsyncFn()>(
     while !archive.hold().await?.verify(&mut draft).await? {
         pace().await;
     }
-    let kept = archive.hold().await?.commit(draft).await?;
-    Ok(kept)
+    let mut archive = archive.hold().await?;
+    let seq = archive.commit(draft).await?;
+    Ok(archive.kept(seq))
 }
 
 struct Writing<'a, S, N, P> {
