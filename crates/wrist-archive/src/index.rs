@@ -27,7 +27,7 @@ const COPIES: [(u32, u32); 2] =
 
 /// Sector `at`, or `None` if it does not read while the card does: it failed twice, and one of
 /// `others` read between. A card that is away is an error.
-async fn read_or_dead<C: Card>(
+pub(crate) async fn read_or_dead<C: Card>(
     card: &mut C,
     at: u32,
     others: &[u32],

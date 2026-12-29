@@ -71,8 +71,8 @@ mod volume;
 mod workout;
 
 pub use archive::{
-    blank, claim, look, Archive, Draft, End, Error, Found, Growing, Holds, New, Record, Room,
-    Search, What,
+    blank, claim, look, Archive, Blank, Draft, End, Error, Found, Growing, Holds, New, Record,
+    Room, Search, What,
 };
 pub use card::{Card, Sector, Unit, SECTOR};
 pub use lock::{Lock, Locked};

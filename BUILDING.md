@@ -152,16 +152,18 @@ a read-only USB drive, to be backed up, and `drive on` the FIT files of wrist-rs
 once there is one; `drive off`, an eject, a pulled cable or no computer using it for a while ends
 either.
 
-A build with `--features emmc-write`, as releases are, has `archive claim`, which makes the archive on the eMMC, in
-the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes ahead only if all of
-that run is blank, or if told `discard`. Each finished workout then goes there from the log, saved or not,
-unless given up, and goes again if the archive has let go of it or is another since. If a record that
-no longer reads stops that, `archive give up` loses the record and goes on.
+A build with `--features emmc-write`, as releases are, makes the archive on the eMMC by itself,
+in the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"), if all of that run
+reads and is blank. If not, the console says what is in the way, each boot looks again,
+and `archive claim discard` makes the archive all the same. Each finished workout then
+goes there from the log, saved or not, unless given up, and goes again if the archive has let go
+of it or is another since. If a record that no longer reads stops that, `archive give up` loses
+the record and goes on.
 
 A workout that still fails to go there after a few tries shows `archive failed` on the workout
-page until it does or is marked saved or given up. `archive` then says how many tries have failed and why
-the last did, which outlasts a restart, and `archive check`, in any build, reads every record and
-lists those that are not as they were written.
+page until it does or is marked saved or given up. `archive` then says how many tries have
+failed and why the last did, which outlasts a restart, and `archive check`, in any build, reads
+every record and lists those that are not as they were written.
 
 Indoor rowing, chosen from the sport list, records from a Concept2 PM5. Choose Connect on the
 PM5 and disconnect other apps from it first. With no PM5 chosen its workout page shows
