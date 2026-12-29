@@ -4,12 +4,14 @@
 
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::BTreeMap;
+use std::future::{poll_fn, Future};
 use std::ops::DerefMut;
+use std::task::Poll;
 
 use embassy_futures::block_on;
 use wrist_archive::fake::{card_mut, FakeCard, Fault};
 use wrist_archive::{
-    keep, page, Archive, AreaId, Cursor, Error, ErrorOf, Logged, Page, Record, Sector, Shape,
+    keep, page_by, Archive, AreaId, Cursor, Error, ErrorOf, Logged, Page, Record, Sector, Shape,
     Shared, Turns,
 };
 use wrist_workout::fake::FakeFlash;
@@ -59,6 +61,18 @@ impl Shared for Kept {
     fn turns(&self) -> &'static Turns {
         common::turns()
     }
+}
+
+/// Over once it was looked at `after` times, which are counted in `polls`.
+pub fn over(after: usize, polls: &Cell<usize>) -> impl Future<Output = ()> + '_ {
+    poll_fn(move |_| {
+        polls.set(polls.get() + 1);
+        if polls.get() > after {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
 }
 
 pub struct Watch {
@@ -276,7 +290,14 @@ impl Watch {
     }
 
     pub fn page(&self, from: Cursor) -> Page {
-        block_on(page(&self.log, &self.archive, from)).unwrap()
+        self.page_by(from, usize::MAX).0
+    }
+
+    /// A page whose card is waited for `late` polls, and how many the page took.
+    pub fn page_by(&self, from: Cursor, late: usize) -> (Page, usize) {
+        let polls = Cell::new(0);
+        let page = page_by(&self.log, &self.archive, from, over(late, &polls));
+        (block_on(page).unwrap(), polls.get())
     }
 
     /// The names the watch can give.

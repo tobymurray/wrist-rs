@@ -132,12 +132,36 @@ pub struct WorkoutId {
     pub nonce: Nonce,
 }
 
+impl WorkoutId {
+    /// Both as one number, never 0; its low half as eight hex digits is the name shown.
+    #[must_use]
+    pub fn to_u64(self) -> u64 {
+        u64::from(self.start_utc) << 32 | u64::from(self.nonce.get())
+    }
+
+    /// `None` for a number no activity has.
+    #[must_use]
+    pub fn from_u64(n: u64) -> Option<Self> {
+        let start_utc = u32::try_from(n >> 32).ok()?;
+        let nonce = Nonce::new(u32::try_from(n & u64::from(u32::MAX)).ok()?)?;
+        Some(Self { start_utc, nonce })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::string::ToString;
 
-    use super::{Nonce, NotAPrefix, Prefix};
+    use super::{Nonce, NotAPrefix, Prefix, WorkoutId};
+
+    #[test]
+    fn a_name_as_one_number_reads_back() {
+        let id = WorkoutId { start_utc: 0x6B2C_1234, nonce: Nonce::new(0x0A1B_2C3D).unwrap() };
+        assert_eq!(id.to_u64(), 0x6B2C_1234_0A1B_2C3D);
+        assert_eq!(WorkoutId::from_u64(id.to_u64()), Some(id));
+        assert_eq!(WorkoutId::from_u64(0x6B2C_1234_0000_0000), None);
+    }
 
     #[test]
     fn neither_number_that_means_none_is_a_nonce() {

@@ -7,9 +7,9 @@ use wrist_sync_proto::link::{
     MAX_MESSAGE, QUEUE,
 };
 use wrist_sync_proto::{
-    decode, encode, AckFile, Error, ErrorCode, Event, Event_, FileAcked, FileChunk, FileInfo,
-    FileKind, FileList, FromWatch, FromWatch_, Hello, HelloReply, ListFiles, Malformed, Ping, Pong,
-    ReadFile, Reply, Reply_, ToWatch, ToWatch_,
+    decode, encode, AckFile, Archive, Error, ErrorCode, Event, Event_, FileAcked, FileChunk,
+    FileEnd, FileInfo, FileKind, FileList, FileState, FromWatch, FromWatch_, Hello, HelloReply,
+    ListFiles, Malformed, Ping, Pong, ReadFile, Reply, Reply_, ToWatch, ToWatch_, PROTOCOL,
 };
 
 const VALUE: usize = 20;
@@ -35,9 +35,42 @@ fn hello() -> Hello {
     Hello {
         client: "Gadgetbridge".try_into().unwrap(),
         client_version: "0.89.0".try_into().unwrap(),
-        protocol_min: 1,
-        protocol_max: 1,
+        protocol_min: PROTOCOL,
+        protocol_max: PROTOCOL,
     }
+}
+
+/// A phone whose `Hello` is numbered 1.
+fn new_phone(hello: Hello) -> Phone {
+    Phone::new(hello, 0, 1)
+}
+
+/// Sends the start frame alone.
+fn start(phone: &mut Phone, watch: &mut Watch) {
+    let sent = phone.transmit(&mut [0; VALUE], |f| {
+        assert_eq!(f.len(), HEADER);
+        watch.receive(0, f, |d| panic!("{d:?}"));
+        SENT
+    });
+    assert_eq!(sent, Ok(true));
+}
+
+#[test]
+fn a_request_says_when_it_came() {
+    let (mut phone, mut watch) = (new_phone(hello()), watch());
+    for now in [5, 900] {
+        if now == 900 {
+            phone.request(ping()).unwrap();
+        }
+        pump(|| {
+            phone.transmit(&mut [0; VALUE], |f| {
+                watch.receive(now, f, |d| panic!("{d:?}"));
+                SENT
+            })
+        });
+    }
+    let Some(Request::Ping(to)) = watch.next_request() else { panic!() };
+    assert_eq!(to.at(), 900);
 }
 
 fn ping() -> ToWatch_::Request {
@@ -51,7 +84,9 @@ fn pong(to: RequestId) -> Incoming {
 fn phone_to_watch(phone: &mut Phone, watch: &mut Watch) -> Vec<Discarded> {
     let mut discarded = Vec::new();
     let mut value = [0; VALUE];
-    pump(|| phone.transmit(&mut value, |f| SENT.map(|()| watch.receive(f, |d| discarded.push(d)))));
+    pump(|| {
+        phone.transmit(&mut value, |f| SENT.map(|()| watch.receive(0, f, |d| discarded.push(d))))
+    });
     discarded
 }
 
@@ -64,11 +99,10 @@ fn watch_to_phone(watch: &mut Watch, phone: &mut Phone) -> Vec<Discarded> {
 
 /// A connected pair, past `Hello`.
 fn connected() -> (Phone, Watch) {
-    let (mut phone, mut watch) = (Phone::new(hello()), watch());
+    let (mut phone, mut watch) = (new_phone(hello()), watch());
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
     assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
-    let Some(Incoming::Reply { to: Phone::HELLO, body: Reply_::Body::Hello(_) }) =
-        phone.next_incoming()
+    let Some(Incoming::Reply { to: _, body: Reply_::Body::Hello(_) }) = phone.next_incoming()
     else {
         panic!()
     };
@@ -93,7 +127,7 @@ fn raw(sender: &mut Sender, message: &[u8], mut take: impl FnMut(&[u8])) {
 
 fn write_raw(watch: &mut Watch, sender: &mut Sender, message: &[u8]) -> Vec<Discarded> {
     let mut discarded = Vec::new();
-    raw(sender, message, |w| watch.receive(w, |d| discarded.push(d)));
+    raw(sender, message, |w| watch.receive(0, w, |d| discarded.push(d)));
     discarded
 }
 
@@ -147,27 +181,26 @@ fn greeted() -> (Watch, Sender) {
 
 #[test]
 fn the_watch_answers_hello_with_its_protocol_and_firmware() {
-    let (mut phone, mut watch) = (Phone::new(hello()), watch());
+    let (mut phone, mut watch) = (new_phone(hello()), watch());
     phone_to_watch(&mut phone, &mut watch);
     watch_to_phone(&mut watch, &mut phone);
-    let Some(Incoming::Reply { to: Phone::HELLO, body: Reply_::Body::Hello(reply) }) =
-        phone.next_incoming()
+    let Some(Incoming::Reply { to: _, body: Reply_::Body::Hello(reply) }) = phone.next_incoming()
     else {
         panic!()
     };
-    assert_eq!((reply.protocol, reply.firmware.as_str()), (1, "0.7.0"));
+    assert_eq!((reply.protocol, reply.firmware.as_str()), (PROTOCOL, "0.7.0"));
     assert_eq!(watch.next_request(), None);
 }
 
 #[test]
 fn a_hello_refused_leaves_the_watch_answering_no_hello() {
     let (mut phone, mut watch) =
-        (Phone::new(Hello { protocol_min: 2, protocol_max: 3, ..hello() }), watch());
+        (new_phone(Hello { protocol_min: 3, protocol_max: 4, ..hello() }), watch());
     let ping = phone.request(ping()).unwrap();
     phone_to_watch(&mut phone, &mut watch);
     watch_to_phone(&mut watch, &mut phone);
     let refused = |code| Reply_::Body::Error(Error { code });
-    let hello_refused = Incoming::Reply { to: Phone::HELLO, body: refused(ErrorCode::Protocol) };
+    let hello_refused = Incoming::Reply { to: phone.hello(), body: refused(ErrorCode::Protocol) };
     assert_eq!(phone.next_incoming(), Some(hello_refused));
     let ping_refused = Incoming::Reply { to: ping, body: refused(ErrorCode::NoHello) };
     assert_eq!(phone.next_incoming(), Some(ping_refused));
@@ -182,7 +215,7 @@ fn a_request_and_its_answer_cross_once_each_whatever_is_repeated() {
     let mut writes = Vec::new();
     pump(|| phone.transmit(&mut value, |f| SENT.map(|()| writes.push(f.to_vec()))));
     for write in writes.iter().chain(&writes) {
-        watch.receive(write, |d| assert!(matches!(d, Discarded::Frame(Dropped::Repeat { .. }))));
+        watch.receive(0, write, |d| assert!(matches!(d, Discarded::Frame(Dropped::Repeat { .. }))));
     }
     let Some(Request::Ping(to)) = watch.next_request() else { panic!() };
     assert_eq!(watch.next_request(), None);
@@ -372,9 +405,9 @@ fn a_phone_holds_a_slot_until_its_answer_is_taken() {
 
 #[test]
 fn a_phone_answered_before_it_sends_refuses_requests_it_cannot_hold() {
-    let mut phone = Phone::new(hello());
+    let mut phone = new_phone(hello());
     let mut sender = Sender::starting_at(1000);
-    let mut to = Phone::HELLO;
+    let mut to = phone.hello();
     let mut refused = 0;
     for _ in 0..20 {
         let sent = phone.transmit(&mut [0; VALUE], |_| Err(()));
@@ -456,17 +489,18 @@ fn giving_up_one_request_sends_the_others() {
 #[test]
 fn a_request_given_up_once_a_frame_is_handed_over_is_still_sent_whole() {
     for keep in [false, true] {
-        let (mut phone, mut watch) = (Phone::new(hello()), watch());
+        let (mut phone, mut watch) = (new_phone(hello()), watch());
         let mut value = [0; VALUE];
+        start(&mut phone, &mut watch);
         let sent = phone.transmit(&mut value, |f| {
             if keep {
                 return Err(());
             }
-            watch.receive(f, |d| panic!("{d:?}"));
+            watch.receive(0, f, |d| panic!("{d:?}"));
             Ok(())
         });
         assert_eq!(sent.is_ok(), !keep);
-        assert!(phone.give_up(Phone::HELLO));
+        assert!(phone.give_up(phone.hello()));
         assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
         assert_eq!(watch_said(&mut watch).len(), 1, "kept: {keep}");
     }
@@ -504,7 +538,8 @@ fn an_answer_cannot_go_to_another_connection() {
 
 #[test]
 fn a_refused_frame_goes_again_the_same() {
-    let (mut phone, mut watch) = (Phone::new(hello()), watch());
+    let (mut phone, mut watch) = (new_phone(hello()), watch());
+    start(&mut phone, &mut watch);
     let mut refused = Vec::new();
     let sent = phone.transmit(&mut [0; VALUE], |f| {
         refused.extend_from_slice(f);
@@ -516,14 +551,14 @@ fn a_refused_frame_goes_again_the_same() {
     let mut again = Vec::new();
     phone.transmit(&mut [0; 64], |f| SENT.map(|()| again.extend_from_slice(f))).unwrap();
     assert_eq!(again, refused);
-    watch.receive(&again, |d| panic!("{d:?}"));
+    watch.receive(0, &again, |d| panic!("{d:?}"));
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
     assert_eq!(watch_said(&mut watch).len(), 1);
 }
 
 #[test]
 fn a_value_must_leave_room_after_the_header() {
-    let mut phone = Phone::new(hello());
+    let mut phone = new_phone(hello());
     assert_eq!(phone.transmit(&mut [0; HEADER], |_| SENT), Err(TransmitError::RoomTooSmall));
     assert_eq!(phone.transmit(&mut [0; HEADER + 1], |_| SENT), Ok(true));
 }
@@ -536,7 +571,7 @@ proptest! {
         rooms in proptest::collection::vec((HEADER + 1)..64usize, 1..64),
         refused in proptest::collection::vec(any::<bool>(), 1..64),
     ) {
-        let (mut phone, mut watch) = (Phone::new(hello()), watch());
+        let (mut phone, mut watch) = (new_phone(hello()), watch());
         let mut value = [0; 64];
         let (mut i, mut was_refused) = (0, false);
         loop {
@@ -547,7 +582,7 @@ proptest! {
                 if refuse {
                     return Err(());
                 }
-                watch.receive(f, |d| panic!("{d:?}"));
+                watch.receive(0, f, |d| panic!("{d:?}"));
                 Ok(())
             });
             match sent {
@@ -591,15 +626,35 @@ fn a_frame_handed_out_comes_again_until_it_is_sent() {
 }
 
 const FILES: Serves = Serves { files: true };
+const READ: ReadFile = ReadFile { id: 7, record: 3, offset: 1 };
+const ACK: AckFile = AckFile { id: 7, record: 3, size: 3, crc32: 0x3524_41C2 };
+
+fn chunk(data: &[u8]) -> FileChunk {
+    FileChunk { data: heapless::Vec::from_slice(data).unwrap(), ..FileChunk::default() }
+}
+
+fn longest() -> FileInfo {
+    FileInfo {
+        id: u64::MAX,
+        kind: FileKind::Activity,
+        state: FileState::OnDemand,
+        start: u32::MAX,
+        size: u32::MAX,
+        crc32: u32::MAX,
+        record: u32::MAX,
+        synced: true,
+        sport: u32::MAX,
+        sub_sport: u32::MAX,
+    }
+}
 
 /// A connected pair whose watch serves what `serves` names, and the watch's `HelloReply`.
 fn connected_serving(serves: Serves) -> (Phone, Watch, HelloReply) {
     let (mut phone, mut watch) =
-        (Phone::new(hello()), Watch::new("0.7.0".try_into().unwrap(), serves));
+        (new_phone(hello()), Watch::new("0.7.0".try_into().unwrap(), serves));
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
     assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
-    let Some(Incoming::Reply { to: Phone::HELLO, body: Reply_::Body::Hello(reply) }) =
-        phone.next_incoming()
+    let Some(Incoming::Reply { to: _, body: Reply_::Body::Hello(reply) }) = phone.next_incoming()
     else {
         panic!()
     };
@@ -611,9 +666,9 @@ fn a_watch_names_and_hands_on_file_requests_only_if_it_serves_them() {
     let (mut phone, mut watch, reply) = connected_serving(Serves::default());
     assert_eq!(reply.requests[..], [2, 3]);
     let ids = [
-        ToWatch_::Request::ListFiles(ListFiles { after: 0 }),
-        ToWatch_::Request::ReadFile(ReadFile { id: 7, offset: 0 }),
-        ToWatch_::Request::AckFile(AckFile { id: 7 }),
+        ToWatch_::Request::ListFiles(ListFiles::default()),
+        ToWatch_::Request::ReadFile(ReadFile { id: 7, record: 3, offset: 0 }),
+        ToWatch_::Request::AckFile(ACK),
     ]
     .map(|r| phone.request(r).unwrap());
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
@@ -638,26 +693,26 @@ fn a_file_is_listed_read_and_acknowledged() {
         size: 3,
         crc32: 0x3524_41C2,
         synced: false,
+        ..longest()
     };
-    let list = phone.request(ToWatch_::Request::ListFiles(ListFiles { after: 0 })).unwrap();
-    let read = phone.request(ToWatch_::Request::ReadFile(ReadFile { id: 7, offset: 1 })).unwrap();
-    let ack = phone.request(ToWatch_::Request::AckFile(AckFile { id: 7 })).unwrap();
+    let list = phone.request(ToWatch_::Request::ListFiles(ListFiles::default())).unwrap();
+    let read = phone.request(ToWatch_::Request::ReadFile(READ)).unwrap();
+    let ack = phone.request(ToWatch_::Request::AckFile(ACK)).unwrap();
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
 
-    let Some(Request::ListFiles(to, ListFiles { after: 0 })) = watch.next_request() else {
-        panic!()
-    };
+    let Some(Request::ListFiles(to, _)) = watch.next_request() else { panic!() };
     watch
         .reply(
             to,
-            Ok(FileList { files: heapless::Vec::from_slice(std::slice::from_ref(&info)).unwrap() }),
+            Ok(FileList {
+                files: heapless::Vec::from_slice(std::slice::from_ref(&info)).unwrap(),
+                ..FileList::default()
+            }),
         )
         .unwrap();
-    let Some(Request::ReadFile(to, ReadFile { id: 7, offset: 1 })) = watch.next_request() else {
-        panic!()
-    };
-    watch.reply(to, Ok(FileChunk { data: heapless::Vec::from_slice(b"bc").unwrap() })).unwrap();
-    let Some(Request::AckFile(to, AckFile { id: 7 })) = watch.next_request() else { panic!() };
+    let Some(Request::ReadFile(to, READ)) = watch.next_request() else { panic!() };
+    watch.reply(to, Ok(chunk(b"bc"))).unwrap();
+    let Some(Request::AckFile(to, ACK)) = watch.next_request() else { panic!() };
     watch.reply(to, Ok(FileAcked {})).unwrap();
     assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
 
@@ -668,12 +723,7 @@ fn a_file_is_listed_read_and_acknowledged() {
     assert_eq!((to, &files.files[..]), (list, &[info][..]));
     assert_eq!(
         phone.next_incoming(),
-        Some(Incoming::Reply {
-            to: read,
-            body: Reply_::Body::Chunk(FileChunk {
-                data: heapless::Vec::from_slice(b"bc").unwrap()
-            })
-        })
+        Some(Incoming::Reply { to: read, body: Reply_::Body::Chunk(chunk(b"bc")) })
     );
     assert_eq!(
         phone.next_incoming(),
@@ -684,40 +734,35 @@ fn a_file_is_listed_read_and_acknowledged() {
 #[test]
 fn a_full_chunk_and_a_full_list_fit_a_message() {
     let (mut phone, mut watch, _) = connected_serving(FILES);
-    let read = phone
-        .request(ToWatch_::Request::ReadFile(ReadFile { id: u32::MAX, offset: u32::MAX }))
-        .unwrap();
-    let list = phone.request(ToWatch_::Request::ListFiles(ListFiles { after: u32::MAX })).unwrap();
+    let read = ReadFile { id: u64::MAX, record: u32::MAX, offset: u32::MAX };
+    let read = phone.request(ToWatch_::Request::ReadFile(read)).unwrap();
+    let list = ListFiles { cursor: heapless::Vec::from_slice(&[0xA5; 40]).unwrap() };
+    let list = phone.request(ToWatch_::Request::ListFiles(list)).unwrap();
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
-    let chunk = FileChunk { data: heapless::Vec::from_slice(&[0xA5; 448]).unwrap() };
+    let mut end = chunk(&[0xA5; 448]);
+    end.set_end(FileEnd { size: u32::MAX, crc32: u32::MAX });
     let Some(Request::ReadFile(to, _)) = watch.next_request() else { panic!() };
-    watch.reply(to, Ok(chunk.clone())).unwrap();
-    let most = FileInfo {
-        id: u32::MAX,
-        kind: FileKind::Activity,
-        start: u32::MAX,
-        size: u32::MAX,
-        crc32: u32::MAX,
-        synced: true,
+    watch.reply(to, Ok(end.clone())).unwrap();
+    let files = FileList {
+        files: core::iter::repeat_n(longest(), 5).collect(),
+        cursor: heapless::Vec::from_slice(&[0xA5; 40]).unwrap(),
+        more: true,
+        archive: Archive::Failing,
+        unread: u32::MAX,
     };
-    let files = FileList { files: core::iter::repeat_n(most, 8).collect() };
     let Some(Request::ListFiles(to, _)) = watch.next_request() else { panic!() };
     watch.reply(to, Ok(files.clone())).unwrap();
     assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
-    assert_eq!(
-        phone.next_incoming(),
-        Some(Incoming::Reply { to: read, body: Reply_::Body::Chunk(chunk) })
-    );
-    assert_eq!(
-        phone.next_incoming(),
-        Some(Incoming::Reply { to: list, body: Reply_::Body::Files(files) })
-    );
+    let end = Reply_::Body::Chunk(end);
+    assert_eq!(phone.next_incoming(), Some(Incoming::Reply { to: read, body: end }));
+    let files = Reply_::Body::Files(files);
+    assert_eq!(phone.next_incoming(), Some(Incoming::Reply { to: list, body: files }));
 }
 
 #[test]
 fn any_request_may_be_refused_with_a_code() {
     let (mut phone, mut watch, _) = connected_serving(FILES);
-    let read = phone.request(ToWatch_::Request::ReadFile(ReadFile { id: 9, offset: 0 })).unwrap();
+    let read = phone.request(ToWatch_::Request::ReadFile(ReadFile { id: 9, ..READ })).unwrap();
     let ping = phone.request(ping()).unwrap();
     assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
     let request = watch.next_request().unwrap();

@@ -1,15 +1,16 @@
-//! The archive's workouts served to phones through the sync service, one request at a time.
-
-use core::pin::pin;
+//! The watch's workouts served to phones through the sync service, one request at a time.
 
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_time::{Duration, Instant, Timer};
-use wrist_archive::phone::{list, Phone};
-use wrist_bluenrg2::wake::ble::sync::{Answered, FileRequest};
+use embassy_time::{with_deadline, Duration, Instant, Timer};
+use wrist_archive::phone::{list, Phones};
+use wrist_ble::policy::phone::MAX_PHONES;
+use wrist_bluenrg2::wake::ble::sync::{Answered, FileRequest, Owed};
+use wrist_sync_proto::ErrorCode;
 
 use crate::archive::WORKOUTS;
+use crate::workout::Stored;
 
 /// How long a workout no phone reads stays kept in the archive.
 const KEEP_FOR: Duration = Duration::from_secs(20);
@@ -20,28 +21,60 @@ pub static ASKED: Channel<CriticalSectionRawMutex, FileRequest, 1> = Channel::ne
 /// Its answer, for the session.
 pub static ANSWERED: Channel<CriticalSectionRawMutex, Answered, 1> = Channel::new();
 
-async fn expire(phone: &mut Phone) {
-    let Some(oldest) = phone.oldest() else { return core::future::pending().await };
+type Sessions = Phones<MAX_PHONES>;
+
+async fn expire(phones: &mut Sessions) {
+    let Some(oldest) = phones.oldest() else { return core::future::pending().await };
     Timer::at(Instant::from_ticks(oldest) + KEEP_FOR).await;
-    phone.let_go_before(oldest + 1);
+    phones.let_go_before(oldest + 1);
+}
+
+/// There is room: the next request comes only after the answer.
+fn tell(answer: Answered) {
+    let _ = ANSWERED.try_send(answer);
+    super::wake();
 }
 
 #[embassy_executor::task]
 pub async fn serve() -> ! {
-    let mut phone = Phone::new();
+    let mut phones = Sessions::new();
     loop {
-        let request = match select(ASKED.receive(), expire(&mut phone)).await {
+        let request = match select(ASKED.receive(), expire(&mut phones)).await {
             Either::First(request) => request,
             Either::Second(()) => continue,
         };
-        let now = Instant::now().as_ticks();
-        let answer = match request {
-            FileRequest::List(to, r) => to.answer(list(&WORKOUTS, r).await),
-            FileRequest::Read(to, r) => to.answer(phone.read(&WORKOUTS, r, now).await),
-            FileRequest::Ack(to, r) => to.answer(phone.ack(&WORKOUTS, r, now).await),
+        let (who, now) = (request.slot().index(), Instant::now());
+        let waited = now.saturating_duration_since(Instant::from_ticks(request.at()));
+        let Some(left) = request.left(waited.as_millis()) else {
+            tell(request.refuse(ErrorCode::Busy));
+            continue;
         };
-        let mut sent = pin!(ANSWERED.send(answer));
-        while let Either::Second(()) = select(&mut sent, expire(&mut phone)).await {}
-        super::wake();
+        let by = |ms| now + Duration::from_millis(ms);
+        let (late, limit) = (Timer::at(by(left.look)), by(left.limit));
+        match request {
+            FileRequest::List(to, r) => {
+                let to = Owed::new(to, tell);
+                to.give(list(&Stored, &WORKOUTS, &r, late).await);
+            }
+            FileRequest::Read(to, r) => {
+                let to = Owed::new(to, tell);
+                let read = phones.read(&WORKOUTS, who, &r, now.as_ticks(), late);
+                to.give(with_deadline(limit, read).await.unwrap_or(Err(ErrorCode::Busy)));
+            }
+            FileRequest::Ack(to, r) => {
+                let to = Owed::new(to, tell);
+                // While the mark is still being written, for this one and those that come.
+                let over = async {
+                    to.give(Err(ErrorCode::Busy));
+                    loop {
+                        tell(ASKED.receive().await.refuse(ErrorCode::Busy));
+                    }
+                };
+                let acked = phones.ack(&WORKOUTS, who, &r, late, Timer::at(limit), over).await;
+                if let Some(acked) = acked {
+                    to.give(acked);
+                }
+            }
+        }
     }
 }

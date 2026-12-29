@@ -11,7 +11,7 @@ use wrist_workout::Header;
 use crate::archive::{Archive, Error, Record, Room, What};
 use crate::card::{Card, Sector, Unit};
 use crate::sector::Raw;
-use crate::shape::UNIT_SECTORS;
+use crate::shape::{UNIT_BYTES, UNIT_SECTORS};
 use crate::turns::Turns;
 
 /// An archive many use, who take it first come, first served, as a [`Lock`](crate::Lock) gives it.
@@ -119,6 +119,49 @@ impl Checked {
     }
 }
 
+/// How far a part of a record was read, and the CRC of that.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Progress {
+    done: u32,
+    crc: u32,
+}
+
+impl Progress {
+    pub const fn new() -> Self {
+        Self { done: 0, crc: u32::MAX }
+    }
+
+    /// Reads the next unit of `record`'s file, or of its quad-words if `raw`, which is as `want`
+    /// says; how the whole of it reads once that is known.
+    pub async fn step<S: Shared>(
+        &mut self,
+        archive: &S,
+        record: &Record,
+        raw: bool,
+        want: Raw,
+        unit: &mut Unit,
+    ) -> Result<Option<State>, ErrorOf<S>> {
+        let left = want.len.saturating_sub(self.done);
+        if left == 0 {
+            return Ok(Some(if !self.crc == want.crc { State::Whole } else { State::Differs }));
+        }
+        let from = self.done.div_ceil(UNIT_BYTES).saturating_mul(UNIT_SECTORS);
+        let mut a = archive.hold().await?;
+        match a.read(record, raw, from, unit).await {
+            Ok(()) => {}
+            Err(Error::Card(_)) if a.answers().await => return Ok(Some(State::Unread)),
+            Err(e) => return Err(e),
+        }
+        drop(a);
+        let n = left.min(UNIT_BYTES);
+        let bytes = usize::try_from(n).ok().and_then(|n| Sector::bytes_of(unit).get(..n));
+        self.crc = crc32_continue(self.crc, bytes.unwrap_or_default());
+        self.done = self.done.saturating_add(n);
+        yield_now().await;
+        Ok(None)
+    }
+}
+
 /// Reads all of `record` through `unit` and compares its CRCs, or `None` for one let go meanwhile.
 ///
 /// # Errors
@@ -138,29 +181,15 @@ pub async fn check<S: Shared>(
     let parts = [(Some(file), Some(&mut checked.file)), (raw, checked.raw.as_mut())];
     for (is_raw, part) in [false, true].into_iter().zip(parts) {
         let (Some(want), Some(state)) = part else { continue };
-        let (mut crc, mut left, mut at) = (u32::MAX, want.len, 0u32);
-        while left > 0 {
-            let mut held = archive.hold().await?;
-            match held.read(record, is_raw, at, unit).await {
-                Ok(()) => {}
+        let mut read = Progress::new();
+        *state = loop {
+            match read.step(archive, record, is_raw, want, unit).await {
+                Ok(None) => {}
+                Ok(Some(state)) => break state,
                 Err(Error::NoSuchRecord) => return Ok(None),
-                Err(Error::Card(_)) if held.answers().await => {
-                    *state = State::Unread;
-                    break;
-                }
                 Err(e) => return Err(e),
             }
-            drop(held);
-            let bytes = Sector::bytes_of(unit);
-            let n = usize::try_from(left).unwrap_or(bytes.len()).min(bytes.len());
-            crc = crc32_continue(crc, bytes.get(..n).unwrap_or_default());
-            left = left.saturating_sub(u32::try_from(n).unwrap_or(u32::MAX));
-            at = at.saturating_add(UNIT_SECTORS);
-            yield_now().await;
-        }
-        if left == 0 && !crc != want.crc {
-            *state = State::Differs;
-        }
+        };
     }
     Ok(Some(checked))
 }

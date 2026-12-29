@@ -140,6 +140,124 @@ fn with_no_archive_that_reads_the_log_gives_all_it_has() {
     assert_eq!((p.standing, newest_of::<16>(&w).standing), (Standing::Nothing, Standing::Nothing));
 }
 
+/// A read that fails takes 20 polls, so that a record that does not read takes longer than the 30
+/// a page has for the card.
+const LATE: usize = 30;
+
+fn slowly(card: &mut wrist_archive::fake::FakeCard) {
+    card.fails_after = 20;
+}
+
+/// The pages to the last, none of them long.
+fn all_in_time(w: &Watch, mut from: Cursor) -> Vec<Page> {
+    let mut pages: Vec<Page> = Vec::new();
+    while pages.last().is_none_or(|p| p.more) {
+        let (p, polls) = w.page_by(from, LATE);
+        assert!(polls <= LATE + 2, "{polls} polls");
+        assert!(pages.len() < 100, "a list without an end");
+        from = p.cursor;
+        pages.push(p);
+    }
+    pages
+}
+
+/// The records given as ones that do not read, each by the name the log has for it.
+fn unread(pages: &[Page], ids_: &[WorkoutId]) -> Vec<u32> {
+    let mut dead = Vec::new();
+    for e in entries(pages) {
+        match e {
+            Entry::Dead(seq, h) => {
+                assert_eq!(h.id(), ids_[seq as usize - 1]);
+                dead.push(seq);
+            }
+            Entry::Unread(seq) => panic!("{seq} has no name"),
+            Entry::Archived(_) | Entry::Stored(_) => {}
+        }
+    }
+    dead
+}
+
+fn records(pages: &[Page]) -> Vec<u32> {
+    let seq = |e| if let Entry::Archived(r) = e { Some(r.seq) } else { None };
+    entries(pages).into_iter().filter_map(seq).collect()
+}
+
+#[test]
+fn records_that_take_too_long_to_look_at_do_not_stop_a_list() {
+    let dead = [1, 2, 5, 6, 12];
+    let (w, ids_) = Watch::with(12, 32);
+    let mut good = w.harm(|card| {
+        slowly(card);
+        for seq in dead {
+            card.kill(commit(32, seq));
+        }
+    });
+    let first = all_in_time(&w, Cursor::default());
+    assert_eq!(
+        (unread(&first, &ids_), records(&first)),
+        (dead.to_vec(), vec![3, 4, 7, 8, 9, 10, 11])
+    );
+    assert_eq!(last(&first).archive, Status::Ready);
+    let mut later = last(&first).cursor;
+    for _ in 0..4 {
+        let pages = all_in_time(&w, later);
+        let told: HashSet<_> = unread(&pages, &ids_).into_iter().collect();
+        assert_eq!(told, dead.into(), "each is given in every list");
+        later = last(&pages).cursor;
+    }
+    slowly(&mut good);
+    w.put_card(good);
+    let mut now = Vec::new();
+    for _ in 0..2 {
+        let pages = all_in_time(&w, later);
+        now.extend(records(&pages));
+        later = last(&pages).cursor;
+    }
+    assert!(dead.iter().all(|seq| now.contains(seq)), "{now:?}");
+}
+
+#[test]
+fn those_looked_at_again_take_turns() {
+    let (w, ids_) = Watch::with(4, 32);
+    let mut good = w.harm(|card| {
+        slowly(card);
+        (1..=3).for_each(|seq| card.kill(commit(32, seq)));
+    });
+    slowly(&mut good);
+    let cursor = last(&all_in_time(&w, Cursor::default())).cursor;
+    for dead in 1..=3 {
+        let mut card = good.clone();
+        card.kill(commit(32, dead));
+        w.put_card(card);
+        let (mut from, mut given) = (cursor, Vec::new());
+        for _ in 0..3 {
+            let pages = all_in_time(&w, from);
+            assert!(unread(&pages, &ids_).contains(&dead));
+            given.extend(records(&pages));
+            from = last(&pages).cursor;
+        }
+        given.sort_unstable();
+        assert_eq!(given, (1..=3).filter(|&seq| seq != dead).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_card_that_is_gone_has_the_whole_log_listed_in_time() {
+    for reads in [0, 1, 2] {
+        let (w, ids_) = Watch::with(12, 32);
+        w.on_card(|card| {
+            slowly(card);
+            card.vanish_after(reads, u32::MAX);
+        });
+        let pages = all_in_time(&w, Cursor::default());
+        assert_eq!(last(&pages).archive, Status::Failing);
+        let stored = |e: &Entry| if let Entry::Stored(s) = e { Some(s.header.id()) } else { None };
+        let given: Vec<_> = entries(&pages).iter().filter_map(stored).collect();
+        assert_eq!(given, ids_);
+        assert!(unread(&pages, &ids_).len() <= 1, "the one looked at when it went: {pages:?}");
+    }
+}
+
 /// When the archive goes away `polls` into a list, or its card answers no more under it.
 fn failing(mut check: impl FnMut(&Watch, &[WorkoutId], usize, &dyn Fn())) {
     for polls in 0..20 {

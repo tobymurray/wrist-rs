@@ -1,5 +1,5 @@
-//! One end of one connection: [`Watch`] or [`Phone`], made when the link comes up and dropped when
-//! it goes. Neither does any I/O: hand each write or notification to `receive`, take what comes of
+//! The two ends of a connection: a [`Watch`] for as long as the link is up, and a [`Phone`] for each
+//! `Hello` a client begins with. Neither does any I/O: hand each write or notification to `receive`, take what comes of
 //! it, and hand `transmit` a way to send.
 
 use core::convert::Infallible;
@@ -9,7 +9,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use heapless::{Deque, String, Vec};
 use micropb::{DecodeError, MessageEncode, PbDecoder, WIRE_TYPE_LEN, WIRE_TYPE_VARINT};
 
-use crate::frame::{payload_room, Cursor, Dropped, Received, Receiver, RoomTooSmall, Sender};
+use crate::frame::{
+    payload_room, Cursor, Dropped, Received, Receiver, RoomTooSmall, Sender, HEADER,
+};
 use crate::{
     decode, encode, AckFile, Error, ErrorCode, Event, Event_, FileAcked, FileChunk, FileList,
     FromWatch, FromWatch_, Hello, HelloReply, ListFiles, Malformed, Pong, ReadFile, Reply, Reply_,
@@ -61,6 +63,8 @@ pub enum Discarded {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Other,
+    /// The answer to a `Hello`.
+    Hello,
     Event,
 }
 
@@ -79,18 +83,22 @@ struct Outbox<const N: usize> {
     sender: Sender,
     queue: Deque<(Vec<u8, N>, Kind), OUTBOX>,
     cursor: Cursor,
-    /// Where the frame handed out of the first message, not yet known sent, ends.
-    handed: Option<usize>,
+    /// What was handed out and is not yet known sent.
+    handed: Option<Handed>,
+    /// A start frame goes before anything else.
+    starts: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Handed {
+    start: bool,
+    /// Where the frame of the first message ends, if there is one.
+    end: Option<usize>,
 }
 
 impl<const N: usize> Outbox<N> {
-    const fn new() -> Self {
-        Self {
-            sender: Sender::starting_at(0),
-            queue: Deque::new(),
-            cursor: Cursor::new(),
-            handed: None,
-        }
+    const fn new(sender: Sender, starts: bool) -> Self {
+        Self { sender, queue: Deque::new(), cursor: Cursor::new(), handed: None, starts }
     }
 
     fn has_room(&self, kind: Kind) -> bool {
@@ -121,22 +129,59 @@ impl<const N: usize> Outbox<N> {
         self.queue.len() < len
     }
 
+    /// The next frame, or a start frame and, if there is room for all of it, the message after it.
     fn frame(&mut self, out: &mut [u8]) -> Result<Option<usize>, RoomTooSmall> {
         let Some((message, _)) = self.queue.front() else { return Ok(None) };
-        let end = if let Some(end) = self.handed {
-            end
+        let handed = if let Some(handed) = self.handed {
+            handed
         } else {
             let room = payload_room(out.len())?;
-            let Some(end) = self.cursor.next_end(message.len(), room) else { unreachable!() };
-            end
+            let end = if self.starts {
+                (message.len() + HEADER <= room).then_some(message.len())
+            } else {
+                self.cursor.next_end(message.len(), room)
+            };
+            Handed { start: self.starts, end }
         };
-        let len = self.cursor.frame(&self.sender, message, end).write(out).ok_or(RoomTooSmall)?;
-        self.handed = Some(end);
+        let (mut len, mut sender) = (0, self.sender.clone());
+        if handed.start {
+            len = sender.start(out).ok_or(RoomTooSmall)?;
+            sender.started();
+        }
+        if let Some(end) = handed.end {
+            let frame = self.cursor.frame(&sender, message, end);
+            len += frame.write(&mut out[len..]).ok_or(RoomTooSmall)?;
+        }
+        self.handed = Some(handed);
         Ok(Some(len))
     }
 
+    /// Drops what waits but a message part sent, which goes on to its end, and the newest answers to
+    /// `Hello`s: by their order a client can tell whether another came before it or after.
+    fn start_over(&mut self) {
+        let part = self.cursor.started() || self.handed.is_some();
+        let hellos = self.queue.iter().skip(part.into()).filter(|(_, k)| *k == Kind::Hello).count();
+        let (mut first, mut old) = (part, hellos.saturating_sub(QUEUE - 1));
+        self.queue.retain(|(_, kind)| {
+            if core::mem::take(&mut first) {
+                return true;
+            }
+            if *kind != Kind::Hello {
+                return false;
+            }
+            let keep = old == 0;
+            old = old.saturating_sub(1);
+            keep
+        });
+    }
+
     fn sent(&mut self) {
-        let Some(end) = self.handed.take() else { return };
+        let Some(Handed { start, end }) = self.handed.take() else { return };
+        if start {
+            self.sender.started();
+            self.starts = false;
+        }
+        let Some(end) = end else { return };
         self.cursor.sent(&mut self.sender, end);
         if self.queue.front().is_some_and(|(m, _)| m.len() == end) {
             self.queue.pop_front();
@@ -216,6 +261,7 @@ static WATCHES: AtomicU32 = AtomicU32::new(0);
 pub struct ReplyTo<T> {
     watch: u32,
     id: u32,
+    at: u64,
     answer: PhantomData<fn() -> T>,
 }
 
@@ -275,7 +321,7 @@ type Answering<T> = (ReplyTo<T>, Result<T, ErrorCode>);
 pub enum Unsent<T> {
     /// The queue to send is full; what was given comes back to send later.
     Full(T),
-    /// The request came on an earlier connection, whose phone is gone.
+    /// The request came on an earlier connection, or before the last `Hello`.
     Stale,
 }
 
@@ -302,13 +348,13 @@ impl Watch {
             serves,
             greeted: false,
             receiver: Receiver::new(),
-            outbox: Outbox::new(),
+            outbox: Outbox::new(Sender::starting_at(0), false),
             requests: Deque::new(),
         }
     }
 
-    /// Takes one write to the control characteristic.
-    pub fn receive(&mut self, write: &[u8], mut discarded: impl FnMut(Discarded)) {
+    /// Takes one write to the control characteristic, which came at `now`, for [`ReplyTo::at`].
+    pub fn receive(&mut self, now: u64, write: &[u8], mut discarded: impl FnMut(Discarded)) {
         let Self { id: watch, firmware, serves, greeted, receiver, outbox, requests } = self;
         receiver.receive(write, |received| {
             let answer = match received {
@@ -324,12 +370,20 @@ impl Watch {
                     }
                     Ok(ToWatch { id, request: Some(ToWatch_::Request::Hello(hello)) }) => {
                         let answer = greet(&hello, firmware, *serves);
-                        *greeted |= !matches!(answer, Reply_::Body::Error(_));
-                        reply(id, answer)
+                        // Perhaps another program: what the last one asked is not its.
+                        *watch = WATCHES.fetch_add(1, Ordering::Relaxed);
+                        requests.clear();
+                        outbox.start_over();
+                        *greeted = !matches!(answer, Reply_::Body::Error(_));
+                        if !outbox.push(&reply(id, answer), Kind::Hello) {
+                            discarded(Discarded::Overflow);
+                        }
+                        return;
                     }
                     Ok(ToWatch { id, .. }) if !*greeted => error(id, ErrorCode::NoHello),
                     Ok(ToWatch { id, request }) => {
-                        let Some(request) = request.and_then(|r| taken(*watch, id, &r, *serves))
+                        let Some(request) =
+                            request.and_then(|r| taken(ReplyTo::new(*watch, id, now), r, *serves))
                         else {
                             return queue(
                                 outbox,
@@ -348,6 +402,12 @@ impl Watch {
         });
     }
 
+    /// Whether an answer to `to` would go to who asked: nobody has said `Hello` since.
+    #[must_use]
+    pub fn awaits<T>(&self, to: &ReplyTo<T>) -> bool {
+        to.watch == self.id
+    }
+
     /// The oldest request not yet taken.
     pub fn next_request(&mut self) -> Option<Request> {
         self.requests.pop_front()
@@ -363,7 +423,7 @@ impl Watch {
         to: ReplyTo<T>,
         answer: Result<T, ErrorCode>,
     ) -> Result<(), Unsent<Answering<T>>> {
-        if to.watch != self.id {
+        if !self.awaits(&to) {
             return Err(Unsent::Stale);
         }
         if !self.outbox.has_room(Kind::Other) {
@@ -458,19 +518,30 @@ impl Watch {
 }
 
 impl<T> ReplyTo<T> {
-    fn new(watch: u32, id: u32) -> Self {
-        Self { watch, id, answer: PhantomData }
+    fn new(watch: u32, id: u32, at: u64) -> Self {
+        Self { watch, id, at, answer: PhantomData }
+    }
+
+    /// When the request came, as [`Watch::receive_at`] was told.
+    #[must_use]
+    pub fn at(&self) -> u64 {
+        self.at
     }
 }
 
-/// A request the firmware answers, ready for it; `None` for `Hello` and for one it does not serve.
-fn taken(watch: u32, id: u32, request: &ToWatch_::Request, serves: Serves) -> Option<Request> {
+/// `request` ready for the firmware to answer through `to`; `None` for `Hello` and for one it does
+/// not serve.
+fn taken(
+    ReplyTo { watch, id, at, .. }: ReplyTo<()>,
+    request: ToWatch_::Request,
+    serves: Serves,
+) -> Option<Request> {
     use ToWatch_::Request as R;
-    Some(match *request {
-        R::Ping(_) => Request::Ping(ReplyTo::new(watch, id)),
-        R::ListFiles(r) if serves.files => Request::ListFiles(ReplyTo::new(watch, id), r),
-        R::ReadFile(r) if serves.files => Request::ReadFile(ReplyTo::new(watch, id), r),
-        R::AckFile(r) if serves.files => Request::AckFile(ReplyTo::new(watch, id), r),
+    Some(match request {
+        R::Ping(_) => Request::Ping(ReplyTo::new(watch, id, at)),
+        R::ListFiles(r) if serves.files => Request::ListFiles(ReplyTo::new(watch, id, at), r),
+        R::ReadFile(r) if serves.files => Request::ReadFile(ReplyTo::new(watch, id, at), r),
+        R::AckFile(r) if serves.files => Request::AckFile(ReplyTo::new(watch, id, at), r),
         R::Hello(_) | R::ListFiles(_) | R::ReadFile(_) | R::AckFile(_) => return None,
     })
 }
@@ -552,6 +623,9 @@ pub enum Incoming {
         to: RequestId,
     },
     Event(Event_::Body),
+    /// Another program has said `Hello` since on this connection, and is the one answered now: this
+    /// one stops.
+    Replaced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,32 +637,44 @@ enum Wait {
     Abandoned,
 }
 
-/// The phone's end. Each request ends in one [`Incoming`] that names it, unless given up.
+/// The phone's end. Each request ends in one [`Incoming`] that names it, unless given up or
+/// [`Incoming::Replaced`]. To begin again on the same connection, make another.
 #[derive(Debug)]
 pub struct Phone {
     receiver: Receiver<MAX_MESSAGE>,
     outbox: Outbox<MAX_TO_WATCH>,
+    hello: RequestId,
+    greeted: bool,
+    replaced: bool,
     next_id: u32,
     requests: Vec<(u32, Wait), QUEUE>,
-    incoming: Deque<Incoming, { 2 * QUEUE }>,
+    incoming: Deque<Incoming, { 2 * QUEUE + 1 }>,
 }
 
 impl Phone {
-    /// The number of the `Hello` that [`Phone::new`] sends.
-    pub const HELLO: RequestId = RequestId(1);
-
-    /// The end of a new connection; its first request is `hello`, numbered [`Phone::HELLO`].
+    /// The end of a connection; its first request is `hello`. `frame` and `id`, the first frame's
+    /// number and `hello`'s, are drawn at random: another program may have used the connection.
     #[must_use]
-    pub fn new(hello: Hello) -> Self {
+    pub fn new(hello: Hello, frame: u16, id: u32) -> Self {
+        let id = id.max(1);
         let mut phone = Self {
             receiver: Receiver::new(),
-            outbox: Outbox::new(),
-            next_id: Self::HELLO.0,
+            outbox: Outbox::new(Sender::starting_at(frame), true),
+            hello: RequestId(id),
+            greeted: false,
+            replaced: false,
+            next_id: id,
             requests: Vec::new(),
             incoming: Deque::new(),
         };
         let Ok(_) = phone.request(ToWatch_::Request::Hello(hello)) else { unreachable!() };
         phone
+    }
+
+    /// The number of the `Hello`.
+    #[must_use]
+    pub fn hello(&self) -> RequestId {
+        self.hello
     }
 
     /// Queues a request, returning the number its answer will carry.
@@ -633,7 +719,7 @@ impl Phone {
 
     /// Takes one notification from the events characteristic.
     pub fn receive(&mut self, notification: &[u8], mut discarded: impl FnMut(Discarded)) {
-        let Self { receiver, requests, incoming, .. } = self;
+        let Self { receiver, requests, incoming, hello, greeted, replaced, .. } = self;
         receiver.receive(notification, |received| {
             let bytes = match received {
                 Received::Dropped(d) => return discarded(Discarded::Frame(d)),
@@ -660,6 +746,15 @@ impl Phone {
                     (to, None)
                 }
             };
+            // Before its own is answered, another's came before it.
+            if *greeted && to != hello.0 && matches!(body, Some(Reply_::Body::Hello(_))) {
+                if !*replaced {
+                    *replaced = true;
+                    let Ok(()) = incoming.push_back(Incoming::Replaced) else { unreachable!() };
+                }
+                return;
+            }
+            *greeted |= to == hello.0;
             let Some(at) = requests.iter().position(|&(w, wait)| w == to && wait != Wait::Answered)
             else {
                 return discarded(Discarded::Unasked { to });
@@ -702,9 +797,9 @@ impl Phone {
     }
 }
 
-/// The number after `id`, never 0 nor [`Phone::HELLO`].
+/// The number after `id`, never 0.
 fn after(id: u32) -> u32 {
-    id.wrapping_add(1).max(Phone::HELLO.0 + 1)
+    id.wrapping_add(1).max(1)
 }
 
 /// Misuse the types rule out.
@@ -735,7 +830,7 @@ fn after(id: u32) -> u32 {
 /// # use wrist_sync_proto::link::{Phone, Watch};
 /// # use wrist_sync_proto::{Ping, Pong, ToWatch_};
 /// # let mut watch = Watch::new(Default::default(), Default::default());
-/// # let mut phone = Phone::new(Default::default());
+/// # let mut phone = Phone::new(Default::default(), 0, 1);
 /// let id = phone.request(ToWatch_::Request::Ping(Ping {})).unwrap();
 /// watch.reply(id, Ok(Pong {}));
 /// ```
@@ -750,13 +845,13 @@ mod tests {
 
     #[test]
     fn a_number_still_in_use_is_skipped_when_numbers_wrap() {
-        let mut phone = Phone::new(Hello::default());
-        assert!(phone.give_up(Phone::HELLO));
+        let mut phone = Phone::new(Hello::default(), 0, 1);
+        assert!(phone.give_up(phone.hello()));
         phone.next_id = u32::MAX;
         let ping = || ToWatch_::Request::Ping(Ping {});
         let ids: [_; 3] = core::array::from_fn(|_| phone.request(ping()).unwrap().get());
-        assert_eq!(ids, [u32::MAX, 2, 3]);
-        phone.next_id = 2;
-        assert_eq!(phone.request(ping()).map(RequestId::get), Ok(4));
+        assert_eq!(ids, [u32::MAX, 1, 2]);
+        phone.next_id = 1;
+        assert_eq!(phone.request(ping()).map(RequestId::get), Ok(3));
     }
 }

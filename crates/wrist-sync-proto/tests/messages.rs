@@ -42,8 +42,8 @@ fn vectors_agree_with_the_schema_and_with_this_crate() {
         assert_eq!(from_bytes, from_json, "{name}: hex and json differ");
 
         let again = match ty {
-            "wrist.sync.v1.ToWatch" => reencoded::<ToWatch>(&bytes),
-            "wrist.sync.v1.FromWatch" => reencoded::<FromWatch>(&bytes),
+            "wrist.sync.v2.ToWatch" => reencoded::<ToWatch>(&bytes),
+            "wrist.sync.v2.FromWatch" => reencoded::<FromWatch>(&bytes),
             _ => panic!("{name}: unknown type {ty}"),
         };
         assert_eq!(again, bytes, "{name}: this crate encodes it differently");
@@ -53,11 +53,11 @@ fn vectors_agree_with_the_schema_and_with_this_crate() {
 #[test]
 fn hello_decodes_to_its_fields() {
     let message: ToWatch =
-        decode(&hex("0801121a0a0c4761646765746272696467651206302e38392e3018012001")).unwrap();
+        decode(&hex("0801121a0a0c4761646765746272696467651206302e38392e3018022002")).unwrap();
     assert_eq!(message.id, 1);
     let Some(ToWatch_::Request::Hello(hello)) = message.request else { panic!("{message:?}") };
     assert_eq!((hello.client.as_str(), hello.client_version.as_str()), ("Gadgetbridge", "0.89.0"));
-    assert_eq!((hello.protocol_min, hello.protocol_max), (1, 1));
+    assert_eq!((hello.protocol_min, hello.protocol_max), (2, 2));
 }
 
 #[test]
@@ -97,10 +97,10 @@ fn encode_refuses_a_short_buffer() {
 }
 
 #[test]
-fn the_watch_names_every_request_and_event_the_schema_has() {
+fn the_watch_names_the_schemas_requests_and_events() {
     use wrist_sync_proto::link::{Incoming, Phone, Serves, Watch};
     let (mut phone, mut watch) = (
-        Phone::new(Hello { protocol_max: 1, ..Hello::default() }),
+        Phone::new(Hello { protocol_max: 2, ..Hello::default() }, 0, 1),
         Watch::new("0.7.0".try_into().unwrap(), Serves { files: true }),
     );
     let mut value = [0; 64];
@@ -108,7 +108,7 @@ fn the_watch_names_every_request_and_event_the_schema_has() {
     let mut sending = true;
     for _ in 0..4096 {
         sending = phone
-            .transmit(&mut value, |f| sent.map(|()| watch.receive(f, |d| panic!("{d:?}"))))
+            .transmit(&mut value, |f| sent.map(|()| watch.receive(0, f, |d| panic!("{d:?}"))))
             .unwrap()
             || watch
                 .transmit(&mut value, |f| sent.map(|()| phone.receive(f, |d| panic!("{d:?}"))))
@@ -128,6 +128,9 @@ fn the_watch_names_every_request_and_event_the_schema_has() {
         let oneof = desc.oneofs().find(|o| o.name() == oneof).unwrap();
         oneof.fields().map(|f| f.number()).collect()
     };
-    assert_eq!(reply.requests[..], numbers("wrist.sync.v1.ToWatch", "request"));
-    assert_eq!(reply.events[..], numbers("wrist.sync.v1.Event", "body"));
+    assert_eq!(reply.requests[..], numbers("wrist.sync.v2.ToWatch", "request"));
+    // It sends no `FilesChanged`.
+    let events: Vec<_> =
+        numbers("wrist.sync.v2.Event", "body").into_iter().filter(|&n| n != 1).collect();
+    assert_eq!(reply.events[..], events);
 }

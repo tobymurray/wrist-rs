@@ -5,13 +5,17 @@
 //! | Bytes | Field | |
 //! |---|---|---|
 //! | 0–1 | `seq` | u16 LE, one more than the sender's previous frame, wrapping |
-//! | 2 | `flags` | bit 0 [`MORE`]: the message goes on in the next frame; bit 1 [`CONTINUES`]: this frame goes on from the previous one; the rest 0 |
+//! | 2 | `flags` | bit 0 [`MORE`]: the message goes on in the next frame; bit 1 [`CONTINUES`]: this frame goes on from the previous one; bit 2 [`START`], alone: the numbering starts here; the rest 0 |
 //! | 3–4 | `len` | u16 LE, the payload's length |
 //!
 //! A write or notification holds one or more whole frames, and a frame never spans two. ATT
 //! delivers in order, so a receiver takes a frame only if its `seq` comes after the last one it
 //! took, within half the number space; anything else is a write delivered twice, as a BLE stack
-//! may. Numbering starts anywhere at each connection and never restarts within one.
+//! may. Numbering starts anywhere at each connection, and anywhere again at a [`START`] numbered
+//! other than the last one: a phone's next program may have the connection the last one used. A
+//! start ends a message part way, and from then on a frame is taken only if it comes at most
+//! [`WINDOW`] after the last: another may be a late one of the program before, whose numbers would
+//! make repeats of the next one's.
 
 /// The header's length.
 pub const HEADER: usize = 5;
@@ -19,8 +23,13 @@ pub const HEADER: usize = 5;
 pub const MORE: u8 = 0x01;
 /// `flags` bit: this frame goes on from the previous one.
 pub const CONTINUES: u8 = 0x02;
-/// `flags` bits that must be 0: all but [`MORE`] and [`CONTINUES`].
-pub const RESERVED: u8 = 0xFC;
+/// `flags` bits that must be 0.
+pub const RESERVED: u8 = 0xF8;
+/// The `flags` of a frame with no payload, from which the numbering goes on. It carries no message.
+pub const START: u8 = 0x04;
+/// How far after the last frame taken the next may be numbered, once there was a [`START`]. All that
+/// a client sends before it waits for an answer is fewer frames, so losing them locks none out.
+pub const WINDOW: u16 = 256;
 
 /// One frame, borrowing its payload; only [`Sender::frames`] and [`parse`] make one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +90,15 @@ impl Sender {
     #[must_use]
     pub const fn starting_at(seq: u16) -> Self {
         Self { next: seq }
+    }
+
+    /// Writes a [`START`] into the start of `out`; once it is sent, [`Self::started`].
+    pub(crate) fn start(&self, out: &mut [u8]) -> Option<usize> {
+        Frame { seq: self.next, flags: START, payload: &[] }.write(out)
+    }
+
+    pub(crate) fn started(&mut self) {
+        self.next = self.next.wrapping_add(1);
     }
 
     /// Splits `message` into frames of at most `room` bytes each, numbering them as they are taken.
@@ -195,11 +213,12 @@ pub enum Received<'a> {
 /// Why a [`Receiver`] threw something away: worth a log line, never an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
-    /// A frame whose `seq` is not after the last taken: a write delivered twice.
+    /// A frame whose `seq` is not after the last taken, or too far after it: a write delivered twice,
+    /// or a late one of the program before.
     Repeat { seq: u16 },
     /// The rest of the write, shorter than a header or than the header's `len`.
     Truncated,
-    /// A frame with a reserved flag set.
+    /// A frame with a reserved flag set, or [`START`] with a payload or another flag.
     Flags { seq: u16 },
     /// A frame that continues a message this receiver is not building.
     Orphan { seq: u16 },
@@ -225,6 +244,8 @@ pub struct Receiver<const N: usize> {
     buf: heapless::Vec<u8, N>,
     state: State,
     last: Option<u16>,
+    /// The number of the last [`START`].
+    began: Option<u16>,
 }
 
 impl<const N: usize> Default for Receiver<N> {
@@ -236,7 +257,7 @@ impl<const N: usize> Default for Receiver<N> {
 impl<const N: usize> Receiver<N> {
     #[must_use]
     pub const fn new() -> Self {
-        Self { buf: heapless::Vec::new(), state: State::Idle, last: None }
+        Self { buf: heapless::Vec::new(), state: State::Idle, last: None, began: None }
     }
 
     /// Takes one write's frames, calling `on` for each message finished and each thing dropped, in
@@ -255,12 +276,24 @@ impl<const N: usize> Receiver<N> {
 
     fn take(&mut self, frame: Frame<'_>, on: &mut impl FnMut(Received<'_>)) {
         let seq = frame.seq;
-        if self.last.is_some_and(|last| !is_after(seq, last)) {
+        if frame.flags == START && frame.payload.is_empty() {
+            if self.began == Some(seq) {
+                on(Received::Dropped(Dropped::Repeat { seq }));
+                return;
+            }
+            if let State::Building(last) = self.state {
+                on(Received::Dropped(Dropped::Unfinished { seq: last }));
+            }
+            (self.began, self.last, self.state) = (Some(seq), Some(seq), State::Idle);
+            return;
+        }
+        let window = if self.began.is_some() { WINDOW } else { HALF };
+        if self.last.is_some_and(|last| !is_after(seq, last, window)) {
             on(Received::Dropped(Dropped::Repeat { seq }));
             return;
         }
         self.last = Some(seq);
-        if frame.flags & RESERVED != 0 {
+        if frame.flags & (RESERVED | START) != 0 {
             on(Received::Dropped(Dropped::Flags { seq }));
             return;
         }
@@ -306,9 +339,12 @@ impl<const N: usize> Receiver<N> {
     }
 }
 
-/// Whether `seq` comes after `last`, in serial-number arithmetic over half the number space.
-fn is_after(seq: u16, last: u16) -> bool {
-    (1..0x8000).contains(&seq.wrapping_sub(last))
+/// The furthest a number is after another and not before it.
+const HALF: u16 = 0x7FFF;
+
+/// Whether `seq` comes after `last`, by at most `window`.
+fn is_after(seq: u16, last: u16, window: u16) -> bool {
+    (1..=window).contains(&seq.wrapping_sub(last))
 }
 
 /// The first frame in `bytes` and what follows it, or `None` if `bytes` is shorter than the frame.

@@ -62,7 +62,7 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, dma, peripherals, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::channel::Channel;
+use embassy_sync::channel::{Channel, TrySendError};
 use embassy_sync::pipe::Pipe;
 use embassy_sync::signal::Signal;
 use embassy_time::{Delay, Duration, Instant, Timer};
@@ -79,6 +79,7 @@ use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_bluenrg2::wake::ble::sync::Sessions;
 use wrist_sync_proto::link::Serves;
+use wrist_sync_proto::ErrorCode;
 use wrist_logic::debrief::Strap;
 use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::{Action, ResetBudget};
@@ -1382,7 +1383,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || { let mut c = self.changed; c.due(self.shadow.state(), |l| bond_of(&self.centrals, l)).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || (self.sync.asking(self.shadow.state()) && !files::ASKED.is_full()),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || { let mut c = self.changed; c.due(self.shadow.state(), |l| bond_of(&self.centrals, l)).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || self.sync.asking(self.shadow.state()),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Paced { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
@@ -1866,14 +1867,15 @@ impl Link<'_> {
         Instant::from_ticks(self.sync.next_at(self.shadow.state(), self.sync_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
     }
 
-    /// File requests handed to [`files::serve`] and its answers handed back, each as there is room.
+    /// File requests handed to [`files::serve`], and its answers handed back.
     fn files_tick(&mut self) {
         while let Ok(answered) = files::ANSWERED.try_receive() {
             self.sync.reply(self.shadow.state(), answered);
         }
-        while !files::ASKED.is_full() {
-            let Some(asked) = self.sync.take(self.shadow.state()) else { break };
-            let _ = files::ASKED.try_send(asked);
+        if let Some(asked) = self.sync.take(self.shadow.state()) {
+            if let Err(TrySendError::Full(asked)) = files::ASKED.try_send(asked) {
+                self.sync.reply(self.shadow.state(), asked.refuse(ErrorCode::Busy));
+            }
         }
     }
 
@@ -2768,7 +2770,7 @@ impl Link<'_> {
         if let Some(e) = event {
             self.subscription.saw(self.shadow.state(), &e);
             let uart = self.uart;
-            self.sync.saw(self.shadow.state(), &e, |_| uart.write_line("[ble] sync: a frame or message thrown away"));
+            self.sync.saw(self.shadow.state(), Instant::now().as_ticks(), &e, |_| uart.write_line("[ble] sync: a frame or message thrown away"));
             // The console is the phone's, and one central's at a time.
             if let Some(link) = server::console_use(&e) {
                 if !self.is_phone(link) {

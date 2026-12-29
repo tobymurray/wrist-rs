@@ -1,9 +1,13 @@
 // The messages a phone and a wrist-rs watch exchange over the sync service.
 //
 // Rules that keep old and new peers talking:
-// - Field and oneof numbers are never reused or renumbered; a removed field is `reserved`.
+// - `ToWatch.id`, `ToWatch.hello`, `Reply.to`, `Reply.error`, and the fields of `Hello` and `Error`
+//   up to number 4, are the same in every protocol version, so that peers with no version in common
+//   can say so. So is the framing. All else belongs to its version, the last number of the package.
+// - Within a version, field, enum and oneof numbers are never reused or renumbered; a removed field
+//   is `reserved`, and a new one may be ignored.
 // - A peer ignores fields it does not know. A watch answers a request it does not know with
-//   `Error { code: UNSUPPORTED }`.
+//   `Error { code: UNSUPPORTED }`. A phone leaves alone a file of a kind or state it does not know.
 // - Features are discovered from `HelloReply`, never from a firmware version.
 // - Every string, bytes and repeated field ends its comment with its bound: "At most N bytes.",
 //   "At most N items." or "At most N items of at most M bytes.". A bound never changes; a longer
@@ -14,10 +18,24 @@
 // - The first request on a connection is `Hello`; until one is answered `HelloReply`, the watch
 //   answers others `NO_HELLO`.
 // - A phone has at most 4 requests unanswered.
+// - A client begins, and begins again, with a start frame, flag 0x04 and no payload, then `Hello`:
+//   another program may have used the connection before it. It draws the frame's number and the
+//   `Hello`'s `id` at random, and counts on from both by one: the watch drops a frame numbered more
+//   than 256 after the last it took, as a late one of the program before. `Hello` ends whatever
+//   session there was: requests not answered yet are dropped, and what was said of the client before
+//   is forgotten. So a connection has one client at a time, the last to say `Hello`. `Hello`s are
+//   answered in the order they came: a client that sees a `HelloReply` to an `id` it never sent has
+//   been replaced, and stops, if the last `Hello` it sent has been answered. Before that it ignores
+//   it: its own came later.
+// - The watch answers within 8 seconds of a request's last byte, if only `BUSY`. A client that has
+//   no answer after 10, or that is answered `NO_HELLO`, gives the request up and begins again, once in
+//   a connection; the next time it ends the connection. A file whose read or acknowledgement had no
+//   answer, if only because the link dropped, waits its turn as `BUSY` says. Every request may be
+//   repeated: none does more the second time.
 
 syntax = "proto3";
 
-package wrist.sync.v1;
+package wrist.sync.v2;
 
 // Phone to watch, one per message on the control characteristic.
 message ToWatch {
@@ -56,9 +74,10 @@ message Reply {
   }
 }
 
-// Something the watch says unasked.
+// Something the watch says unasked. One may be lost with its connection.
 message Event {
   oneof body {
+    FilesChanged files_changed = 1;
     Malformed malformed = 15;
   }
 }
@@ -89,31 +108,71 @@ message Ping {}
 
 message Pong {}
 
-// The files on the watch in order of `id`, a page at a time; a page with none is the last.
+// The files on the watch, a page at a time, in no order to rely on.
 message ListFiles {
-  // Only files whose `id` is greater; 0 for the first page.
-  uint32 after = 1;
+  // Empty for all of them, or a `FileList.cursor`: at once for the next page, or later, on any
+  // connection, for what changed since. One the watch cannot place is as an empty one. At most 40
+  // bytes.
+  bytes cursor = 1;
 }
 
+// A page may be empty and not the last. One not given may still be on the watch, and one the watch no
+// longer has is no reason to delete it.
+//
+// Of a file given more than once, the last `READY` holds, in this list or a later one, until the
+// client holds those bytes or is answered `NOT_FOUND`. Any other state holds only for the list it
+// came in, beside a `READY` one and not in its place: every list gives it again, or counts it in
+// `unread`. The last page's `archive` says which can be read.
 message FileList {
-  // At most 8 items.
+  // At most 5 items.
   repeated FileInfo files = 1;
-  reserved 2;
+  // Where the next page starts, or, after the last, what comes later: opaque, never empty. A `READY`
+  // file it has given is not given again, fetched or not, so a client remembers what it has yet to
+  // fetch. At most 40 bytes.
+  bytes cursor = 2;
+  // There is another page.
+  bool more = 3;
+  Archive archive = 4;
+  // Files on this page's stretch that do not read and whose names are not known. They are looked for
+  // again in later listings.
+  uint32 unread = 5;
 }
 
-// A finished file: its bytes, size and CRC never change.
+// Where the watch keeps what it has finished.
+enum Archive {
+  ARCHIVE_UNSPECIFIED = 0;
+  // All it holds is listed. Only now can a `READY` file be read or acknowledged; an `ON_DEMAND` one
+  // can whatever this says.
+  ARCHIVE_READY = 1;
+  // The watch has none: files stay `NOT_YET`.
+  ARCHIVE_UNCLAIMED = 2;
+  // It does not answer: files in it are not listed, and this list says nothing of them.
+  ARCHIVE_FAILING = 3;
+}
+
 message FileInfo {
-  // Never 0, and greater than that of every file made before it on this watch.
-  uint32 id = 1;
+  // The file's name for good, never 0. Not ordered. Its low 32 bits as eight lower-case hex digits,
+  // such as "0a1b2c3d", are what the watch shows people, on its console, its drive and in the FIT
+  // file's name: a client that shows a name shows these. The rest means nothing to a client, and only
+  // the whole says that two files are one.
+  fixed64 id = 1;
   FileKind kind = 2;
-  // When it began: seconds since 1970-01-01 UTC.
-  uint32 start = 3;
-  // Its length in bytes.
-  uint32 size = 4;
-  // The CRC-32 (ISO-HDLC, as zlib's) of all its bytes.
-  fixed32 crc32 = 5;
-  // A phone has acknowledged it.
-  bool synced = 6;
+  FileState state = 3;
+  // When it began: seconds since 1970-01-01 UTC. With the eight digits it tells files apart as well
+  // as `id` does, as in the name of a client's copy.
+  uint32 start = 4;
+  // Its length in bytes, and the CRC-32 (ISO-HDLC, as zlib's) of them all. Only when `READY`; then
+  // neither they nor its bytes change while `record` is the same.
+  uint32 size = 5;
+  fixed32 crc32 = 6;
+  // Where the watch keeps it, to give back in `ReadFile` and `AckFile`.
+  uint32 record = 7;
+  // Some client has acknowledged these bytes. Not a reason to leave them: a client goes by what it
+  // holds.
+  bool synced = 8;
+  // An `ACTIVITY`'s, as FIT numbers them; 0 is FIT's generic. Known in every state.
+  uint32 sport = 9;
+  uint32 sub_sport = 10;
 }
 
 enum FileKind {
@@ -122,25 +181,58 @@ enum FileKind {
   ACTIVITY = 1;
 }
 
+enum FileState {
+  FILE_STATE_UNSPECIFIED = 0;
+  // It can be read and acknowledged.
+  READY = 1;
+  // It is finished and cannot be read yet. A later list gives it as `READY` once it can, and may go on
+  // giving it as this too.
+  NOT_YET = 2;
+  // The watch has it and cannot give it: it was given up, or does not read. Every later listing gives
+  // it again, as `READY` if it then reads.
+  FAILED = 3;
+  // It can be read, though the watch has not made it yet: its size and CRC come with its last chunk,
+  // and may be others the next time.
+  ON_DEMAND = 4;
+}
+
 // The bytes of a file from `offset` on.
 message ReadFile {
-  uint32 id = 1;
+  fixed64 id = 1;
+  // The file's `FileInfo.record`; with another it is `NOT_FOUND`.
+  uint32 record = 2;
   // Past the file's end is `MALFORMED`.
-  uint32 offset = 2;
+  uint32 offset = 3;
 }
 
 message FileChunk {
   // At least one byte, but none at the file's end; the next offset is this one plus their count.
   // At most 448 bytes.
   bytes data = 1;
+  // With the last bytes of an `ON_DEMAND` file.
+  FileEnd end = 2;
 }
 
-// The phone has all of a file and has checked its CRC; the watch may drop it when it needs room.
+message FileEnd {
+  uint32 size = 1;
+  fixed32 crc32 = 2;
+}
+
+// The client keeps these bytes of the file, whether it read them now or had them. It frees nothing:
+// the watch drops its oldest file when it needs room, acknowledged or not. It says that dropping this
+// one loses nothing, so the watch does not warn of it.
 message AckFile {
-  uint32 id = 1;
+  fixed64 id = 1;
+  uint32 record = 2;
+  // Of the bytes the client keeps. Others than the watch's are `DIFFERS`, and nothing is recorded.
+  uint32 size = 3;
+  fixed32 crc32 = 4;
 }
 
 message FileAcked {}
+
+// Files became `READY` since the client last listed them, or since it connected.
+message FilesChanged {}
 
 message Error {
   ErrorCode code = 1;
@@ -156,10 +248,23 @@ enum ErrorCode {
   PROTOCOL = 3;
   // A request other than `Hello` came before `Hello`.
   NO_HELLO = 4;
-  // The watch cannot take it now; the same request may be sent again later.
+  // The watch cannot answer now: more than 4 requests are waiting, the card is away or in use, or a
+  // file's check is not done. The client sends the same request again after a second, and after 10 in
+  // a row it ends the sync. A file that ended a sync this way, or whose read or acknowledgement had no
+  // answer, if only because the link dropped, is asked for after all others in later syncs, the one
+  // longest ago first, until it has another answer.
   BUSY = 5;
-  // No file has that id: it was never made, or the watch has dropped it.
+  // No file of that id is in that record: the watch has dropped it, or lists it anew from the
+  // client's cursor. Never for a file that only does not read, or a card that does not answer.
   NOT_FOUND = 6;
+  // The file's bytes are not those acknowledged. A `READY` file is listed anew if the watch has other
+  // bytes of it now; an `ON_DEMAND` one can be read again.
+  DIFFERS = 7;
+  // The watch has the file, and it does not read, or its bytes are not those of its CRC. The watch
+  // looks before it gives the first of the bytes. They may read another time.
+  // To an `AckFile`: its record does not read, or the watch could not write that the client has it.
+  // The client still owes it, and sends it again in the next sync.
+  DAMAGED = 8;
 }
 
 message Malformed {}
