@@ -2,7 +2,7 @@ use core::num::NonZeroU8;
 
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
-use wrist_logic::workout::{Refusal, RowerState};
+use wrist_logic::workout::{Ended, Refusal, RowerState};
 use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
@@ -318,4 +318,33 @@ fn a_workout_not_archived_is_said_before_the_next_and_not_during_it() {
     }
     let running = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 5, laps: 0, confirm: false, route: None });
     assert_eq!(texts(&running.with_unarchived(true)), texts(&running));
+}
+
+#[test]
+fn a_recording_about_to_fill_the_log_says_when() {
+    for faces in [&ATKINSON, &POPPINS] {
+        for route in [None, Some(Gnss::Fixed { sats: NonZeroU8::new(8) })] {
+            for m in 0..=30 {
+                let w = Workout::of(&live(72, None), Recording::Running { elapsed_s: 30_600, laps: 2, confirm: false, route });
+                let (plain, _) = compose_workout(&w, &EN_GB, faces);
+                let (glass, short) = compose_workout(&w.with_full_in(Some(m)), &EN_GB, faces);
+                assert_eq!(short, 0, "{} {m}", faces.name);
+                let lines: Vec<&Placed> = glass.lines().collect();
+                let [rest @ .., full, laps] = lines.as_slice() else { panic!("{lines:?}") };
+                assert_eq!((full.text(), laps.text()), (format!("log full in {m} min").as_str(), "2 laps"));
+                assert!(full.glyphs().all(|g| g.tint == Tint::Amber));
+                assert!(plain.lines().take(rest.len()).eq(rest.iter().copied()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_recording_that_ended_by_itself_says_why() {
+    for (why, words, kept) in [(Ended::Full, "Log full", "workout saved"), (Ended::Lost, "Save failed", "incomplete")] {
+        for (kind, rower) in [(Kind::Cardio, None), (Kind::Rowing, Some(RowerState::Unselected))] {
+            let w = Workout::of(&Sensor::NONE, Recording::Ended(why)).titled(kind).with_rower(rower);
+            assert_eq!(texts(&w), ["WORKOUT", words, "recording ended,", kept, "select: ok"]);
+        }
+    }
 }

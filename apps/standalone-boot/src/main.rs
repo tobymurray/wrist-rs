@@ -758,6 +758,15 @@ fn left_page(page: Page) {
     }
 }
 
+/// Brings up the page something holds up, a workout's notice given with it.
+fn show_held() {
+    let Some(page) = wrist_logic::pages::held(pairing().ask(), alarm::ringing(), workout::notice()) else { return };
+    show_page(page);
+    if page == Page::Workout && workout::give_notice() {
+        haptic::start(wrist_logic::haptic::Pattern::Notice);
+    }
+}
+
 /// Bring `page` up, as a press to it would, if this image has it.
 fn show_page(page: Page) {
     if let Some(before) = NAV.lock(|n| {
@@ -1086,9 +1095,10 @@ fn keep_up(page: Page) {
     wake_display();
 }
 
-/// What a debounced press does: a ring stopped and nothing else, or a missed alarm seen, the light,
-/// and the pages' move; `made_ms`: when the press was made ([`Buttons::pressed_ms_ago`]);
-/// `compare_lit`: the light is a comparison's ([`compare_light`]), not the console's to turn off.
+/// What a debounced press does: a ring stopped and nothing else, or a missed alarm or a recording's
+/// end seen, the light, and the pages' move; `made_ms`: when the press was made
+/// ([`Buttons::pressed_ms_ago`]); `compare_lit`: the light is a comparison's ([`compare_light`]),
+/// not the console's to turn off.
 fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until: &mut Option<Instant>, compare_lit: bool) {
     looked();
     if RESTART.swap(0, Ordering::Relaxed) != 0 {
@@ -1107,9 +1117,10 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    if alarm::seen() {
+    if alarm::seen(page_up() == Page::Face) {
         uart.write_line("[alarm] the missed alarm seen");
     }
+    let lit = lcd::light_on();
     uart.write_str(if injected { "[button] injected " } else { "[button] " });
     uart.write_str(if press.long { "long press " } else { "short press " });
     uart.write_str(press.button.label());
@@ -1136,6 +1147,14 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     if up == Page::AlarmEditor {
         return keep_up(if alarm::press(press, uart) { up } else { Page::Alarms });
+    }
+    if let (true, Some(why)) = (up.records(), rtc::ended_noted()) {
+        let left = why.pressed(lit, made_ms, workout::end_shown_ms());
+        rtc::note_ended(left);
+        if left.is_none() {
+            uart.write_line("[workout] the recording's end seen");
+        }
+        return keep_up(up);
     }
     let sport = NAV.lock(|n| n.get().workout_sport(recording));
     let next = match up.records().then(|| workout::press(uart, press, made_ms, sport)) {
@@ -1225,9 +1244,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
                 power.service(bus).await;
             }
         }
-        if let Some(held) = wrist_logic::pages::held(pairing().ask(), alarm::ringing()) {
-            show_page(held);
-        }
+        show_held();
         let page = nav_now().0;
         let workout_view = page.records().then(workout_view);
         let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
@@ -1370,7 +1387,7 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
     match (page, workout) {
         (_, Some((recording, sport, rower, _))) => {
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
-            pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()), locale, pages::FACES)
+            pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()).with_full_in(workout::full_in()), locale, pages::FACES)
         }
         (Page::Battery, _) => {
             pages::compose_battery(charge, power::external_input(), None, Look::new(Side::worn(settings::worn()), locale))

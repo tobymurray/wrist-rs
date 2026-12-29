@@ -483,7 +483,7 @@ pub fn command(args: &[u8], uart: Uart) {
                 lines.write_line(" ms");
                 start(pattern);
             }
-            None => uart.write_line("[haptic] usage: haptic [tap|alarm|stop]"),
+            None => uart.write_line("[haptic] usage: haptic [tap|restart|notice|alarm|stop]"),
         },
     }
 }

@@ -216,7 +216,7 @@ impl Pages {
         use wrist_display::glass::pages::{compose_bluetooth, compose_bluetooth_withheld, Bluetooth, ATKINSON, EN_GB};
         use wrist_logic::pages::{held, Page};
         let pairing = Self::pairing(h);
-        if let Some(page) = held(pairing.ask(), false) {
+        if let Some(page) = held(pairing.ask(), false, false) {
             self.nav.show(page, h.now.0);
         }
         self.nav.tick(h.now.0, pairing, None);

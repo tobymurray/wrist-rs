@@ -300,10 +300,13 @@ pub fn dismiss() -> Option<Duration> {
     Some(rang)
 }
 
-/// The button task's, for any other press: true when it saw a missed alarm.
-pub fn seen() -> bool {
-    let Some(c) = rtc::checked().filter(|c| c.missed) else { return false };
-    rtc::set_checked(Checked { missed: false, ..c });
+/// The button task's, for any other press, the face up or not: true when it saw a missed alarm.
+pub fn seen(on_face: bool) -> bool {
+    let Some((c, after)) = rtc::checked().map(|c| (c, c.pressed(on_face))) else { return false };
+    if after == c {
+        return false;
+    }
+    rtc::set_checked(after);
     crate::wake_display();
     true
 }

@@ -377,7 +377,7 @@ impl sim::Watch for Simulator {
             self.ringing_since = None;
             self.lit_until = None;
         }
-        if let Some(page) = held(self.pairings().ask(), self.ringing_since.is_some()) {
+        if let Some(page) = held(self.pairings().ask(), self.ringing_since.is_some(), false) {
             self.show_page(page);
         }
         if let Some(left) = self.nav.tick(now, self.pairings(), self.recording()) {

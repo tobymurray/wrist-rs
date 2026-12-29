@@ -159,6 +159,15 @@ fn the_register_round_trips_and_reads_as_documented() {
 }
 
 #[test]
+fn a_missed_alarm_is_seen_only_by_a_press_on_the_face() {
+    let to = minute(at("2026-12-22 07:00:00"));
+    for missed in [false, true] {
+        assert_eq!(Checked { to, missed }.pressed(false), Checked { to, missed });
+        assert_eq!(Checked { to, missed }.pressed(true), Checked { to, missed: false });
+    }
+}
+
+#[test]
 fn times_parse_exactly() {
     assert_eq!(parse_hhmm("07:00"), Some((7, 0)));
     assert_eq!(parse_hhmm(" 23:59\r\n"), Some((23, 59)));

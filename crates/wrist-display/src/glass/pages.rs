@@ -21,7 +21,7 @@ use wrist_logic::power::ChargeNow;
 use wrist_logic::record::Record;
 use wrist_logic::time::alarms::{Alarm, Days};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
-use wrist_logic::workout::{Refusal, RowerState};
+use wrist_logic::workout::{Ended, Refusal, RowerState};
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
 use crate::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
@@ -549,6 +549,8 @@ pub struct Workout {
     pub recording: Recording,
     /// A finished workout failed to be archived, said in place of the room for the next.
     pub unarchived: bool,
+    /// The minutes until the recording fills the log, once near: said over the laps, in place of how to stop it.
+    pub full_in: Option<u32>,
 }
 
 /// A workout being recorded, or not.
@@ -563,6 +565,8 @@ pub enum Recording {
     Warning { left: u32 },
     /// Since the start, the stop's confirmation asked, and the receiver, if it records a route.
     Running { elapsed_s: u32, laps: u32, confirm: bool, route: Option<Gnss> },
+    /// None is, and the last ended by itself, not yet seen.
+    Ended(Ended),
 }
 
 /// The receiver's pin: hollow until a fix, solid with one, amber once lost or not answering.
@@ -599,7 +603,7 @@ impl Workout {
     #[must_use]
     pub fn of(sensor: &Sensor, recording: Recording) -> Self {
         let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
-        Self { title: Kind::Cardio, rower: None, symbol: sensor.symbol, bpm, state: sensor.state, recording, unarchived: false }
+        Self { title: Kind::Cardio, rower: None, symbol: sensor.symbol, bpm, state: sensor.state, recording, unarchived: false, full_in: None }
     }
 
     /// The same page under `title`.
@@ -618,6 +622,12 @@ impl Workout {
     #[must_use]
     pub const fn with_unarchived(self, unarchived: bool) -> Self {
         Self { unarchived, ..self }
+    }
+
+    /// The same page with the minutes until the recording fills the log, if near.
+    #[must_use]
+    pub const fn with_full_in(self, full_in: Option<u32>) -> Self {
+        Self { full_in, ..self }
     }
 }
 
@@ -657,7 +667,8 @@ const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 /// The strap's symbol over the title; before a workout the strap, the room for one or that one was
 /// not archived, and what Select does or why it did not, or once Select warned, the room for more;
 /// during one the time since it started, the receiver if it records a route, the heart rate, the
-/// laps and how to stop it; once Select is held, the stop's question.
+/// laps and how to stop it; once Select is held, the stop's question; after one that ended by itself,
+/// why.
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
@@ -673,7 +684,8 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
         (None, Some(symbol)) => b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol)),
         (None, None) => {}
     }
-    let title = sport_title(w.title);
+    // After a reset the sport that ended is no longer known.
+    let title = if matches!(w.recording, Recording::Ended(_)) { Msg::WorkoutTitle } else { sport_title(w.title) };
     let mut line = Line::new();
     let font = if locale.message(&mut line, title).is_ok() && fits(&faces.words, TITLE, &line) { faces.words } else { faces.id };
     b.at(font, TITLE, |l| locale.message(l, title));
@@ -750,11 +762,27 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
                 (Some(_), _) => faces.id,
             };
             b.at(heart_font, heart_at, heart(None));
-            b.at(faces.id, laps_at, |l| locale.message(l, Msg::WorkoutLaps { n: laps }));
-            b.at(faces.id, hold, |l| locale.message(l, Msg::WorkoutHoldToStop));
+            let laps = Msg::WorkoutLaps { n: laps };
+            let (tint, over, under) = match w.full_in {
+                Some(m) => (Tint::Amber, Msg::WorkoutFullIn { m }, laps),
+                None => (Tint::Ink, laps, Msg::WorkoutHoldToStop),
+            };
+            b.at(faces.id, laps_at, |l| l.tinted(tint, |l| locale.message(l, over)));
+            b.at(faces.id, hold, |l| locale.message(l, under));
         }
+        Recording::Ended(why) => say_ended(&mut b, why, locale, faces),
     }
     (b.glass, b.short)
+}
+
+fn say_ended(b: &mut Builder, why: Ended, locale: &Locale, faces: &Faces) {
+    let (why, kept) = match why {
+        Ended::Full => (Msg::WorkoutRoomNone, Msg::WorkoutEnded),
+        Ended::Lost => (Msg::WorkoutSaveFailed, Msg::WorkoutEndedLost),
+    };
+    b.at(faces.words, WORKOUT_STOP, |l| locale.message(l, why));
+    b.wrapped(faces.id, WORKOUT_ANSWER, |l| l.tinted(Tint::Amber, |l| locale.message(l, kept)));
+    b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutSelectCloses));
 }
 
 /// A held button's reset into the bootloader.

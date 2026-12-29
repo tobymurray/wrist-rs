@@ -26,7 +26,7 @@ use wrist_workout::{Ending, Error, Log, NotAPrefix, Nonce, Pick, Prefix, Scanned
 use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
-use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal, RowerState};
+use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Ended, Page, Pressed, Refusal, RowerState};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
@@ -45,6 +45,8 @@ struct Session {
     laps: u32,
     /// The fixes already recorded.
     fixes: Taker,
+    /// The wearer was warned that it nears the end of the log.
+    warned: bool,
 }
 
 struct Workout {
@@ -68,8 +70,19 @@ static ASKED: Channel<CriticalSectionRawMutex, (Act, Plan), 2> = Channel::new();
 /// The recording the page's "Stop?" was confirmed for: never dropped, however busy the recorder.
 static STOPPING: Signal<CriticalSectionRawMutex, u32> = Signal::new();
 
+/// The wearer is to be told of the recording, by a buzz and its page, once neither a ring nor a
+/// pairing has the screen.
+static NOTICE_DUE: AtomicBool = AtomicBool::new(false);
+
 /// The workout page's state.
 static PAGE: Mutex<CriticalSectionRawMutex, Cell<Page>> = Mutex::new(Cell::new(Page::new()));
+
+/// Since when the page has shown why a recording ended, while it does.
+static END_SHOWN: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+
+pub fn end_shown_ms() -> Option<u64> {
+    END_SHOWN.lock(|s| s.get())
+}
 
 /// GPS opt-in for the next start from a workout page whose kind takes a route; off at boot.
 static GPS_SELECTED: AtomicBool = AtomicBool::new(false);
@@ -166,6 +179,21 @@ pub fn unmount() -> bool {
     })
 }
 
+fn tell_wearer() {
+    NOTICE_DUE.store(true, Ordering::Relaxed);
+    crate::wake_display();
+}
+
+/// Whether the workout page has something to tell: due, or not yet seen.
+pub fn notice() -> bool {
+    NOTICE_DUE.load(Ordering::Relaxed) || rtc::ended_noted().is_some()
+}
+
+/// Takes what [`tell_wearer`] left due, if anything: given with a buzz, or out of date.
+pub fn give_notice() -> bool {
+    NOTICE_DUE.swap(false, Ordering::Relaxed)
+}
+
 /// Hands the recorder what the page asked for, a start of `plan`; false while its queue is full,
 /// which a stop never is.
 fn ask(act: Act, plan: Plan) -> bool {
@@ -213,6 +241,7 @@ fn on_page<R>(f: impl FnOnce(&mut Page, Option<u32>) -> R) -> R {
 /// The page left: what it held goes with it.
 pub fn page_left() {
     PAGE.lock(|p| p.set(Page::new()));
+    END_SHOWN.lock(|s| s.set(None));
 }
 
 /// Workouts of `plan`, each as long as the mean of the newest few, that fit before the log drops
@@ -266,6 +295,11 @@ fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
         *p = p.following(id);
         *p
     });
+    let ended = rtc::ended_noted();
+    END_SHOWN.lock(|s| s.set(ended.and(s.get().or(Some(now_ms)))));
+    if let Some(why) = ended {
+        return (Recording::Ended(why), None);
+    }
     if let Some(left) = page.warning(now_ms, None) {
         return (Recording::Warning { left }, page.ends_ms());
     }
@@ -339,6 +373,7 @@ pub async fn record() -> ! {
             Either4::First(()) | Either4::Second(()) | Either4::Third((Act::Route | Act::RetryRower, _)) => {}
         }
         sample(uart);
+        warn_low(uart);
         embassy_futures::yield_now().await;
         follow_clock(uart);
     }
@@ -383,13 +418,29 @@ fn sample(uart: Uart) {
             }
             // A marker placed at the second the tick had not reached yet.
             Err(Error::TimeWentBack) => {}
-            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
+            Err(Error::Full) => end(w, uart, Ended::Full, now),
+            Err(Error::Unsupported) => end(w, uart, Ended::Lost, now),
             Err(e) => {
                 write_error(uart, "[workout] a sample", e);
                 uart.write_line("");
             }
         }
     });
+}
+
+/// The minutes until the recording fills the log, once near.
+pub fn full_in() -> Option<u32> {
+    with(|w| w.log.seconds_left()).flatten().and_then(minutes_left)
+}
+
+/// Warns, once a recording, that it is about to fill the log.
+fn warn_low(uart: Uart) {
+    let Some(minutes) = full_in() else { return };
+    if with(|w| w.session.as_mut().is_none_or(|s| core::mem::replace(&mut s.warned, true))).unwrap_or(true) {
+        return;
+    }
+    uart.say(format_args!("[workout] the recording fills the log in {minutes} min"));
+    tell_wearer();
 }
 
 /// Notes a step of the wall clock, from `time set` or a zone change, in the recording.
@@ -410,7 +461,8 @@ fn follow_clock(uart: Uart) {
                 write_i64(uart, i64::from(delta));
                 uart.write_line(" s");
             }
-            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
+            Err(Error::Full) => end(w, uart, Ended::Full, now),
+            Err(Error::Unsupported) => end(w, uart, Ended::Lost, now),
             Err(e) => {
                 write_error(uart, "[workout] a clock step", e);
                 uart.write_line("");
@@ -419,15 +471,19 @@ fn follow_clock(uart: Uart) {
     });
 }
 
-/// Stops the recording the log refused, and says why.
-fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
+/// Stops the recording the log refused, and says why, on the watch until it is seen.
+fn end(w: &mut Workout, uart: Uart, why: Ended, now: u64) {
     let Some(s) = w.session.take() else { return };
     let stopped = w.log.stop(s.cadence.elapsed(now));
+    rtc::note_ended(Some(if stopped.is_ok() { why } else { Ended::Lost }));
     changed();
-    crate::wake_display();
+    tell_wearer();
     uart.write_str("[workout] ");
     write_nonce(uart, s.id.nonce);
-    write_error(uart, " stopped", why);
+    uart.write_str(match why {
+        Ended::Full => " stopped: the activity fills the log",
+        Ended::Lost => " stopped: more than a FIT file holds",
+    });
     if let Err(e) = stopped {
         write_error(uart, "; its stop failed", e);
     }
@@ -612,6 +668,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
             started_ms: now,
             laps: 0,
             fixes: Taker::default(),
+            warned: false,
         });
         w.debrief = Maybe::Full((id, Debrief::new(crate::power::run_from(now), crate::power::charge())));
         Ok(id.nonce)
@@ -627,6 +684,8 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
             Err(Some(Refusal::Log))
         }
         Some(Ok(nonce)) => {
+            rtc::note_ended(None);
+            give_notice();
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");
@@ -687,6 +746,7 @@ async fn stop(uart: Uart, only: Option<u32>) {
         None => not_mounted(uart),
         Some(None) => uart.write_line("[workout] not recording"),
         Some(Some((id, elapsed, result))) => {
+            give_notice();
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");

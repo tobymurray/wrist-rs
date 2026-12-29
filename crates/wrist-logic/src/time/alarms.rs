@@ -163,6 +163,12 @@ impl Checked {
         Self { to: now, missed: kept.is_some_and(|c| c.missed) }
     }
 
+    /// After a press with the face up or not: only the face says an alarm was missed.
+    #[must_use]
+    pub const fn pressed(self, on_face: bool) -> Self {
+        Self { missed: self.missed && !on_face, ..self }
+    }
+
     /// The calendar at `now` was set back, rather than repeating an hour.
     const fn set_back(self, now: Minute) -> bool {
         self.to.0 > now.0 + REPEAT

@@ -127,6 +127,7 @@ const fn pulse(level: u8, on_ms: u16, off_ms: u16) -> Pulse {
 
 const TAP: Pulse = pulse(RTP_FULL, 40, 0);
 const RESTART: Pulse = pulse(RTP_FULL, 250, 0);
+const NOTICE: Pulse = pulse(RTP_FULL, 250, 250);
 const ALARM: Pulse = pulse(RTP_FULL, 350, 250);
 
 /// The longest an alarm rings.
@@ -141,12 +142,14 @@ pub enum Pattern {
     Tap,
     /// One firm buzz, as a held button resets the watch.
     Restart,
+    /// Two firm buzzes, for what the wearer should look at now.
+    Notice,
     /// A strong buzz repeated until it is stopped, or for [`ALARM_FOR_MS`].
     Alarm,
 }
 
 impl Pattern {
-    pub const ALL: [Self; 3] = [Self::Tap, Self::Restart, Self::Alarm];
+    pub const ALL: [Self; 4] = [Self::Tap, Self::Restart, Self::Notice, Self::Alarm];
 
     /// What each of its pulses plays.
     #[must_use]
@@ -154,17 +157,19 @@ impl Pattern {
         match self {
             Self::Tap => TAP,
             Self::Restart => RESTART,
+            Self::Notice => NOTICE,
             Self::Alarm => ALARM,
         }
     }
 
-    /// The pulse to begin `elapsed_ms` in, after `played` others, or `None` once a tap or a
-    /// restart's buzz has played or an alarm's next pulse and pause would end past [`ALARM_FOR_MS`].
+    /// The pulse to begin `elapsed_ms` in, after `played` others, or `None` once the pattern
+    /// is over: an alarm's when its next pulse and pause would end past [`ALARM_FOR_MS`].
     #[must_use]
     pub const fn next_pulse(self, played: u32, elapsed_ms: u32) -> Option<Pulse> {
         let p = self.pulse();
         let over = match self {
             Self::Tap | Self::Restart => played > 0,
+            Self::Notice => played > 1,
             Self::Alarm => elapsed_ms.saturating_add(cycle_ms(p)) > ALARM_FOR_MS,
         };
         if over { None } else { Some(p) }
@@ -175,6 +180,7 @@ impl Pattern {
         match self {
             Self::Tap => "tap",
             Self::Restart => "restart",
+            Self::Notice => "notice",
             Self::Alarm => "alarm",
         }
     }
