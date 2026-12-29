@@ -237,8 +237,7 @@ pub fn line(sheet: &mut Sheet, r: &Record, top: i32, chosen: bool) {
         sheet.band(sheet.free(), top..top + LINE_ROWS, paint);
     }
     let name = top + (LINE_ROWS - tall(TITLE) - BETWEEN - tall(SMALL)) / 2 + tall(TITLE);
-    let font = if sheet.fits(TITLE, name, edge, |l| push_label(l, locale, r.label)) { TITLE } else { SMALL };
-    sheet.line(font, name, (edge, paint), |l| push_label(l, locale, r.label));
+    sheet.fitted(&[TITLE, SMALL], name, paint, |l| push_label(l, locale, r.label));
     let under = name + BETWEEN + tall(SMALL);
     // Where they do not all fit the unit goes, then how old it is, but never that it is old.
     let aged = |form: u8| {

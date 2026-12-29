@@ -1,0 +1,8 @@
+Left Cardio: 959714f56fec70f8
+Left Rowing: a90205b79abbf4ac
+Left Squash: 3b74dfb3ea571274
+Left Volleyball: c9ce06ce9786d0bc
+Right Cardio: f77032677350c502
+Right Rowing: cd32052eb402d6c2
+Right Squash: caf8451cef595c34
+Right Volleyball: 16ff4459529604f6
