@@ -1236,6 +1236,22 @@ fn a_part_held_up_by_a_pin_goes_on_once_it_is_gone() {
     assert_eq!(check(&mut a).last().unwrap().len as usize, given.len());
 }
 
+/// Only a workout has one file whatever records it has.
+#[test]
+fn captures_of_one_start_are_each_a_file() {
+    let mut a = mount(claimed());
+    stream(&mut a, 1, 100).unwrap();
+    stream(&mut a, 2, 100).unwrap();
+    let all = check(&mut a);
+    let start = |r: &Record| match r.what {
+        What::Capture { capture, .. } => capture.start_utc,
+        What::Workout { .. } => unreachable!(),
+    };
+    assert_eq!(start(&all[0]), start(&all[1]));
+    let mut table = [File::default(); 4];
+    assert_eq!(common::volume(&mut a, &mut table).unwrap().files(), 2);
+}
+
 /// Whatever is read off the drive stays as it was: what would write over it is refused, and what
 /// goes in besides is not shown.
 #[test]
@@ -1254,9 +1270,9 @@ fn the_drive_keeps_what_it_shows_and_lets_it_go_with_it() {
     let mut r = Reader { volume, archive: a };
     let (files, _) = r.files();
     let want = [
-        ("2026-12-23-1530-workout-1.fit", 1, 5000),
+        ("2026-12-23-1530-workout-00000001.fit", 1, 5000),
         ("2026-12-23-1530-capture-2.bin", 2, 17 * UNIT + 77),
-        ("2026-12-23-1530-workout-3.fit", 3, 10),
+        ("2026-12-23-1530-workout-00000003.fit", 3, 10),
     ];
     assert_eq!(files.len(), want.len());
     for (name, id, len) in want {

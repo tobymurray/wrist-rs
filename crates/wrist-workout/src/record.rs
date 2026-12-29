@@ -4,7 +4,7 @@
 
 use fit_encoder::{Sport, SubSport};
 
-use crate::format::{Channels, Header, NO_READING};
+use crate::format::{Channels, NO_READING};
 use crate::Start;
 
 /// A workout the watch can start.
@@ -86,7 +86,8 @@ impl Kind {
         self.profile().word
     }
 
-    /// The word for a stored sport in a file's name, `workout` for one the watch does not record.
+    /// The word for a stored sport, wherever people see it: `workout` for one the watch does not
+    /// record.
     #[must_use]
     pub fn name_of(sport: u8, sub_sport: u8) -> &'static str {
         let is = |kind: &Self| {
@@ -112,18 +113,6 @@ impl Kind {
     #[must_use]
     pub const fn takes_gps(self) -> bool {
         matches!(self, Self::Cardio)
-    }
-
-    /// The watch's workout kind matching a stored header, if known.
-    #[must_use]
-    pub fn of(header: &Header) -> Option<Self> {
-        Plan::of(header).map(Plan::kind)
-    }
-
-    /// The stored activity's label, including activities outside the watch's catalog.
-    #[must_use]
-    pub fn label(header: &Header) -> &'static str {
-        Self::of(header).map_or("activity", Self::word)
     }
 }
 
@@ -197,20 +186,6 @@ impl Plan {
     #[must_use]
     pub fn typical(self) -> u32 {
         self.entries(TYPICAL_SECONDS)
-    }
-}
-
-impl Plan {
-    /// The plan a stored header was started with, if the watch's.
-    #[must_use]
-    pub fn of(header: &Header) -> Option<Self> {
-        Kind::ALL.into_iter().flat_map(|kind| [Self::new(kind, false), Self::new(kind, true)]).find(
-            |plan| {
-                let start = plan.start(header.start_utc, header.zone_quarters);
-                (start.sport, start.sub_sport, start.channels)
-                    == (header.sport, header.sub_sport, header.channels)
-            },
-        )
     }
 }
 
@@ -394,7 +369,6 @@ pub fn local_start(start_utc: u32, zone_quarters: Option<i8>) -> i64 {
 mod tests {
     use super::*;
     use crate::format::ENTRIES_PER_PAGE;
-    use crate::Nonce;
 
     #[test]
     fn each_kind_is_a_sport_and_sub_sport_fit_takes() {
@@ -425,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_round_trips_through_its_word_and_header() {
+    fn each_kind_round_trips_through_its_word_and_sport() {
         for (kind, word, sport, sub_sport, channels) in [
             (Kind::Cardio, "cardio", 10, 26, Channels::HEART_RATE),
             (Kind::Squash, "squash", 64, 94, Channels::HEART_RATE),
@@ -439,37 +413,14 @@ mod tests {
                 start,
                 Start { utc: 7, sport, sub_sport, channels, zone_quarters: Some(-20) }
             );
-            let header = Header {
-                nonce: Nonce::new(1).unwrap(),
-                start_utc: start.utc,
-                sport: start.sport,
-                sub_sport: start.sub_sport,
-                channels: start.channels,
-                zone_quarters: start.zone_quarters,
-            };
-            assert_eq!(Kind::of(&header), Some(kind));
-            assert_eq!(Kind::label(&header), word);
         }
         assert_eq!(Kind::from_word(b"unknown"), None);
     }
 
     #[test]
-    fn a_header_outside_the_catalog_has_a_generic_label() {
-        let header = Header {
-            nonce: Nonce::new(1).unwrap(),
-            start_utc: 7,
-            sport: 10,
-            sub_sport: 26,
-            channels: Channels::HEART_RATE,
-            zone_quarters: None,
-        };
-        for other in [
-            Header { sport: 1, ..header },
-            Header { sub_sport: 0, ..header },
-            Header { channels: Channels::from_bits(3), ..header },
-        ] {
-            assert_eq!(Kind::of(&other), None, "{other:?}");
-            assert_eq!(Kind::label(&other), "activity", "{other:?}");
+    fn a_sport_outside_the_catalog_is_a_workout() {
+        for (sport, sub_sport) in [(1, 26), (10, 0), (0, 0)] {
+            assert_eq!(Kind::name_of(sport, sub_sport), "workout");
         }
     }
 
@@ -488,42 +439,20 @@ mod tests {
         assert_eq!(kind.entries(u32::MAX), u32::MAX.div_ceil(11) + 4);
     }
 
-    /// Only cardio records a route; a route's header still reads back as cardio, and its seconds
-    /// take more room.
+    /// Only cardio records a route, whose seconds take more room.
     #[test]
-    fn a_route_is_cardio_only_and_reads_back_as_cardio() {
+    fn a_route_is_cardio_only() {
         for kind in Kind::ALL {
             let plan = Plan::new(kind, true);
             assert_eq!(plan.gps(), kind == Kind::Cardio, "{kind:?}");
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
-            let start = plan.start(7, None);
-            let header = Header {
-                nonce: Nonce::new(1).unwrap(),
-                start_utc: start.utc,
-                sport: start.sport,
-                sub_sport: start.sub_sport,
-                channels: start.channels,
-                zone_quarters: start.zone_quarters,
-            };
-            assert_eq!(Plan::of(&header), Some(plan), "{kind:?}");
-            assert_eq!(Kind::of(&header), Some(kind), "{kind:?}");
         }
         let route = Plan::new(Kind::Cardio, true);
         assert_eq!(route.channels(), Channels::HEART_RATE.and(Channels::POSITION));
         let plain = Plan::from(Kind::Cardio);
         assert!(route.typical() > plain.typical());
         assert!(route.room(1_000) < plain.room(1_000));
-        let squash = Plan::from(Kind::Squash).start(7, None);
-        let header = Header {
-            nonce: Nonce::new(1).unwrap(),
-            start_utc: 7,
-            sport: squash.sport,
-            sub_sport: squash.sub_sport,
-            channels: Channels::HEART_RATE.and(Channels::POSITION),
-            zone_quarters: None,
-        };
-        assert_eq!(Kind::of(&header), None, "squash never records a route");
     }
 
     #[test]

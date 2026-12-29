@@ -21,7 +21,7 @@ use wrist_ble::profiles::concept2::Sample as RowingSample;
 use wrist_archive::NextToKeep;
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{Ending, Error, Log, Nonce, Scanned, Summary, WorkoutId};
+use wrist_workout::{Ending, Error, Log, NotAPrefix, Nonce, Pick, Prefix, Scanned, Summary, WorkoutId};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
@@ -512,11 +512,13 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"dump" => dump(uart).await,
         rest => {
             let kind = rest.strip_prefix(b"start ").and_then(|word| Kind::from_word(word.trim_ascii()));
-            match (kind, rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok().and_then(Nonce::new))) {
+            let marked = rest.strip_prefix(b"mark ").map(|word| core::str::from_utf8(word.trim_ascii()).unwrap_or_default().parse());
+            match (kind, marked) {
                 (Some(kind), _) => {
                     start(uart, kind.into()).await;
                 }
-                (_, Some(nonce)) => mark(uart, nonce).await,
+                (_, Some(Ok(prefix))) => mark(uart, prefix).await,
+                (_, Some(Err(e @ NotAPrefix))) => uart.say(format_args!("[workout] not marked: {e}")),
                 _ => write_usage(uart),
             }
         }
@@ -815,25 +817,20 @@ pub fn mark_archived(s: &Summary) -> bool {
     with(|w| w.log.mark_archived_at(s)).is_some_and(|marked| marked.is_ok())
 }
 
-async fn mark(uart: Uart, nonce: Nonce) {
-    let mut hit = None;
-    let marked = if each_activity(&mut hit, |h| *h = None, |h, s| {
-        if s.header.nonce == nonce {
-            *h = Some(*s);
-        }
-    })
-    .await
-    {
-        hit.map_or(Some(Err(Error::NoSuchActivity)), |s| with(|w| w.log.mark_archived_at(&s)))
-    } else {
-        None
+async fn mark(uart: Uart, prefix: Prefix) {
+    let mut picked = Pick::None;
+    if !each_activity(&mut picked, |p| *p = Pick::None, |p, s| p.take(prefix, s)).await {
+        return not_mounted(uart);
+    }
+    let s = match picked {
+        Pick::None => return uart.say(format_args!("[workout] not marked: none starts with {prefix}")),
+        Pick::Several => return uart.say(format_args!("[workout] not marked: several start with {prefix}, give more digits")),
+        Pick::One(s) => s,
     };
-    match marked {
+    match with(|w| w.log.mark_archived_at(&s)) {
         None => not_mounted(uart),
         Some(Ok(())) => {
-            uart.write_str("[workout] ");
-            write_nonce(uart, nonce);
-            uart.write_line(" marked archived: the log may drop it");
+            uart.say(format_args!("[workout] {} marked archived: the log may drop it", s.header.nonce));
             // Another try at one that fails may cost the oldest record.
             #[cfg(feature = "emmc-write")]
             if next_unarchived(None).await.is_none() {
@@ -912,13 +909,13 @@ async fn dump(uart: Uart) {
     uart.write_line(tally.end(recording_nonce()).as_str());
 }
 
-/// `[workout] 3: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.
+/// `[workout] 3fa9c01b cardio: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.
 fn write_summary(uart: Uart, s: &Summary) {
     let h = &s.header;
     uart.write_str("[workout] ");
     write_nonce(uart, h.nonce);
     uart.write_str(" ");
-    uart.write_str(Kind::label(h));
+    uart.write_str(Kind::name_of(h.sport, h.sub_sport));
     uart.write_str(": ");
     rtc::write_civil(uart, rtc::civil_of_seconds(local_start(h.start_utc, h.zone_quarters)));
     match h.zone_quarters {

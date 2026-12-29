@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for wrist-fit.py: its checks of a FIT file, the watch's version line, and where it saves; no watch needed."""
+"""Host tests for wrist-fit.py; no watch needed."""
 import importlib.util
 import os
 from pathlib import Path
@@ -102,6 +102,38 @@ class Out(unittest.TestCase):
             finally:
                 os.chdir(here)
             self.assertEqual(ran['out'], str(Path(d).resolve() / 'fits'))
+
+
+class Marked(unittest.TestCase):
+    def test_the_whole_name_is_marked_whatever_digits_were_given(self):
+        sent = []
+
+        class Link:
+            def hasten(self):
+                pass
+
+            def send(self, cmd):
+                sent.append(cmd)
+
+            def read(self, seconds, done):
+                return {'version': '[usb] standalone-boot 0.6.0 build\n',
+                        'workout dump': '[dump] end 0 crc 0x00000000 recording none pages 58\n'}.get(
+                    sent[-1], '[workout] 3fa9c01b marked archived: the log may drop it\n')
+
+            def close(self):
+                pass
+
+        def run(argv, **_):
+            path = Path(argv[-1]) / '2026-12-28-1030-squash-3fa9c01b.fit'
+            path.write_bytes(fit(bytes(range(40))))
+            return subprocess.CompletedProcess(argv, 0, f'{path}\n', '')
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(wrist_fit.wrist_port, 'open_link', lambda args: Link()), \
+                mock.patch.object(wrist_fit.subprocess, 'run', run), \
+                mock.patch.object(sys, 'argv', ['wrist-fit.py', '--out', d, '3fa9']):
+            wrist_fit.main()
+        self.assertEqual(sent[-1], 'workout mark 3fa9c01b')
 
 
 if __name__ == '__main__':

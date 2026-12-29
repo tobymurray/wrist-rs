@@ -10,6 +10,7 @@ pub mod crash;
 pub mod debrief;
 pub mod drive;
 pub mod eeprom;
+pub mod file_name;
 pub mod gnss;
 pub mod haptic;
 pub mod maybe;

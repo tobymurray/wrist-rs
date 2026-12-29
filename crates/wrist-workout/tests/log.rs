@@ -15,7 +15,7 @@ use wrist_workout::format::{
 use wrist_workout::read::{self, Event};
 use wrist_workout::record::{Kind, Plan, Recent, RECENT};
 use wrist_workout::{
-    Channels, Ending, Error, Flash, Header, Log, Nonce, Scanned, Start, Summary, WorkoutId,
+    Channels, Ending, Error, Flash, Header, Log, Nonce, Pick, Scanned, Start, Summary, WorkoutId,
     MAX_PAGES, NO_READING,
 };
 
@@ -1033,6 +1033,28 @@ fn a_list_goes_by_place_whatever_the_names() {
     assert_eq!(list(&mut again), all);
     assert_eq!(again.find(all[1].header.id()), Some(all[1]));
     assert_eq!(again.find(name(5)), None, "its nonce with another start");
+}
+
+#[test]
+fn a_prefix_picks_the_one_that_starts_with_it_or_none() {
+    let mut log = mount(FakeFlash::new(4, 1));
+    for n in [0x3FA9_C01B, 0x3FA9_D000, 4, 0x3FA9_C01C] {
+        log.start(nonce(n), START).unwrap();
+        log.stop(5).unwrap();
+    }
+    let all = list(&mut log);
+    for (digits, picked) in [
+        ("3fa9c01b", Pick::One(all[0])),
+        ("3FA9d", Pick::One(all[1])),
+        ("0000", Pick::One(all[2])),
+        ("3fa9", Pick::Several),
+        ("3fa9c01", Pick::Several),
+        ("c01b", Pick::None),
+    ] {
+        let mut pick = Pick::None;
+        log.activities(|s| pick.take(digits.parse().unwrap(), s));
+        assert_eq!(pick, picked, "{digits}");
+    }
 }
 
 /// The flash reports an error for a program it did: the entry is there, and written once.
