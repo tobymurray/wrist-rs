@@ -2,7 +2,7 @@ use core::num::NonZeroU8;
 
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
-use wrist_logic::workout::{Ended, Refusal, RowerState};
+use wrist_logic::workout::{Ended, Loss, Refusal, RowerState};
 use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
@@ -340,8 +340,31 @@ fn a_recording_about_to_fill_the_log_says_when() {
 }
 
 #[test]
+fn a_recording_that_lost_some_says_so_until_it_ends() {
+    for (loss, full_in, words) in [
+        (Loss::Now, None, "not being saved"),
+        (Loss::Now, Some(12), "not being saved"),
+        (Loss::Earlier, None, "part not saved"),
+        (Loss::Earlier, Some(12), "log full in 12 min"),
+    ] {
+        for route in [None, Some(Gnss::Fixed { sats: NonZeroU8::new(8) })] {
+            let w = Workout::of(&live(72, None), Recording::Running { elapsed_s: 30_600, laps: 2, confirm: false, route });
+            let (glass, _) = compose_workout(&w.with_full_in(full_in).with_loss(Some(loss)), &EN_GB, &ATKINSON);
+            let lines: Vec<&Placed> = glass.lines().collect();
+            let [.., lost, laps] = lines.as_slice() else { panic!("{lines:?}") };
+            assert_eq!((lost.text(), laps.text()), (words, "2 laps"));
+            assert!(lost.glyphs().all(|g| g.tint == Tint::Amber));
+        }
+    }
+}
+
+#[test]
 fn a_recording_that_ended_by_itself_says_why() {
-    for (why, words, kept) in [(Ended::Full, "Log full", "workout saved"), (Ended::Lost, "Save failed", "incomplete")] {
+    for (why, words, kept) in [
+        (Ended::Full, "Log full", "workout saved"),
+        (Ended::Lost, "Save failed", "incomplete"),
+        (Ended::Cut, "Restarted", "saved part kept"),
+    ] {
         for (kind, rower) in [(Kind::Cardio, None), (Kind::Rowing, Some(RowerState::Unselected))] {
             let w = Workout::of(&Sensor::NONE, Recording::Ended(why)).titled(kind).with_rower(rower);
             assert_eq!(texts(&w), ["WORKOUT", words, "recording ended,", kept, "select: ok"]);

@@ -45,7 +45,7 @@ use wrist_logic::gnss::{Band, Gps, State as Gnss};
 use wrist_logic::pages::Kind;
 use wrist_logic::power::ChargeNow;
 use wrist_logic::wear::WearOrientation;
-use wrist_logic::workout::{Ended, Refusal};
+use wrist_logic::workout::{Ended, Loss, Refusal};
 use wrist_display::glass::sheet::{Look, Side};
 
 fn arg(s: &str) -> Option<&str> {
@@ -70,7 +70,7 @@ fn gnss(arg: &str) -> Option<Gnss> {
 fn strap(s: &str, recording: Recording) -> Workout {
     match s {
         "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { title: Kind::Cardio, rower: None, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording, unarchived: false, full_in: None },
+        "off" => Workout { title: Kind::Cardio, rower: None, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording, unarchived: false, full_in: None, loss: None },
         bpm => Workout {
             title: Kind::Cardio,
             rower: None,
@@ -80,6 +80,7 @@ fn strap(s: &str, recording: Recording) -> Workout {
             recording,
             unarchived: false,
             full_in: None,
+            loss: None,
         },
     }
 }
@@ -106,6 +107,10 @@ fn workout(form: &[String]) -> Workout {
             let full_in = full[5..].parse().expect("minutes");
             workout(&[&[running.clone(), s.clone(), elapsed.clone(), laps.clone()], route].concat()).with_full_in(Some(full_in))
         }
+        [running, s, elapsed, laps, route @ .., saving] if running == "running" && route.len() <= 1 && ["not-saving", "part-saved"].contains(&saving.as_str()) => {
+            let loss = if saving == "not-saving" { Loss::Now } else { Loss::Earlier };
+            workout(&[&[running.clone(), s.clone(), elapsed.clone(), laps.clone()], route].concat()).with_loss(Some(loss))
+        }
         [running, s, elapsed, laps, route @ ..] if running == "running" && route.len() <= 1 => {
             let route = route.first().map(|r| gnss(r).expect("gps:STATE"));
             let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false, route };
@@ -117,7 +122,8 @@ fn workout(form: &[String]) -> Workout {
             let why = match why.as_str() {
                 "full" => Ended::Full,
                 "lost" => Ended::Lost,
-                _ => panic!("full or lost"),
+                "cut" => Ended::Cut,
+                _ => panic!("full, lost or cut"),
             };
             strap(s, Recording::Ended(why))
         }
@@ -131,9 +137,9 @@ fn usage() -> ! {
     eprintln!("       face system left|mirrored|inverted OUT.raw");
     eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
     eprintln!("       face workout ready none|off|BPM ROOM-S|unarchived|- clock|log|- [gps:on|gps:off] OUT.raw");
-    eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS [gps:STATE] [full:MIN] OUT.raw");
+    eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS [gps:STATE] [full:MIN|not-saving|part-saved] OUT.raw");
     eprintln!("       face workout stop none|off|BPM OUT.raw");
-    eprintln!("       face workout ended none|off|BPM full|lost OUT.raw");
+    eprintln!("       face workout ended none|off|BPM full|lost|cut OUT.raw");
     eprintln!("       face restart now|turned|SECONDS OUT.raw");
     eprintln!("       face stress KIND STEP OUT.raw");
     std::process::exit(2);

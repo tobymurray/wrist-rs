@@ -220,7 +220,8 @@ that a phone app holds stops advertising, so the watch can't find it until the a
 A finished workout goes into the watch's own log, which drops the oldest as it fills. One recording
 that fills it all, in about 9 hours with GPS or rowing and 98 with heart rate alone, ends there and
 is kept: the watch warns half an hour before, and says why it ended until you press a button
-with the screen lit.
+with the screen lit. It also says when it can't save a recording, which it keeps trying to do, and
+when a restart or a flat battery cut one short; what was saved by then is kept.
 
 The archive, on the watch's eMMC, has room for many more. Claim its place once:
 

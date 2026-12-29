@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 180;
+pub const MESSAGES: usize = 184;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +351,12 @@ pub enum Msg {
     // In place of that, above the laps, once the recording nears the end of the log.
     /// `log full in {$m} min`
     WorkoutFullIn { m: u32 },
+    // In place of either while the watch cannot save what it records, and keeps trying.
+    /// `not being saved`
+    WorkoutNotSaving,
+    // Once it saves again, until the recording ends.
+    /// `part not saved`
+    WorkoutPartNotSaved,
     // During a workout that records a route, under its time: the receiver powered and not yet heard.
     /// `GPS starting`
     WorkoutGpsStarting,
@@ -390,13 +396,17 @@ pub enum Msg {
     WorkoutOldestNotUploadedLost,
     /// `select: start`
     WorkoutSelectStartsAnyway,
-    // After a recording ended by itself, until that is seen: why, "Log full" above or that the watch could not save it all; whether it is all kept; and how to close this.
+    // After a recording that ended by itself or was not all saved, until that is seen: "Log full" above, that the watch could not save it all, or that it restarted during it; what is kept; and how to close this.
     /// `Save failed`
     WorkoutSaveFailed,
+    /// `Restarted`
+    WorkoutCut,
     /// `recording ended, workout saved`
     WorkoutEnded,
     /// `recording ended, incomplete`
     WorkoutEndedLost,
+    /// `recording ended, saved part kept`
+    WorkoutEndedCut,
     /// `select: ok`
     WorkoutSelectCloses,
     // The whole screen while a held button counts down to resetting the watch into its bootloader, the seconds left drawn large below it; letting go stops it.
@@ -603,52 +613,56 @@ impl Msg {
             Self::WorkoutLaps { n: a0 } => (131, [a0, 0, 0]),
             Self::WorkoutHoldToStop => (132, [0, 0, 0]),
             Self::WorkoutFullIn { m: a0 } => (133, [a0, 0, 0]),
-            Self::WorkoutGpsStarting => (134, [0, 0, 0]),
-            Self::WorkoutGpsSearching { m: a0, s: a1 } => (135, [a0, a1, 0]),
-            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (136, [a0, a1, a2]),
-            Self::WorkoutGpsFix { sats: a0 } => (137, [a0, 0, 0]),
-            Self::WorkoutGpsFixUncounted => (138, [0, 0, 0]),
-            Self::WorkoutGpsLost { m: a0, s: a1 } => (139, [a0, a1, 0]),
-            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (140, [a0, a1, a2]),
-            Self::WorkoutGpsNotAnswering => (141, [0, 0, 0]),
-            Self::WorkoutStop => (142, [0, 0, 0]),
-            Self::WorkoutSelectStops => (143, [0, 0, 0]),
-            Self::WorkoutBackKeepsGoing => (144, [0, 0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (145, [a0, 0, 0]),
-            Self::WorkoutRoomNone => (146, [0, 0, 0]),
-            Self::WorkoutOldestLost => (147, [0, 0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (148, [0, 0, 0]),
-            Self::WorkoutSelectStartsAnyway => (149, [0, 0, 0]),
-            Self::WorkoutSaveFailed => (150, [0, 0, 0]),
-            Self::WorkoutEnded => (151, [0, 0, 0]),
-            Self::WorkoutEndedLost => (152, [0, 0, 0]),
-            Self::WorkoutSelectCloses => (153, [0, 0, 0]),
-            Self::RestartingIn => (154, [0, 0, 0]),
-            Self::RestartingLetGo => (155, [0, 0, 0]),
-            Self::Restarting => (156, [0, 0, 0]),
-            Self::RestartingKeepHolding => (157, [0, 0, 0]),
-            Self::RestartingKeepHoldingTurned => (158, [0, 0, 0]),
-            Self::RecordBattery => (159, [0, 0, 0]),
-            Self::RecordHeartRate => (160, [0, 0, 0]),
-            Self::RecordNextAlarm => (161, [0, 0, 0]),
-            Self::RecordBluetooth => (162, [0, 0, 0]),
-            Self::RecordSatellites => (163, [0, 0, 0]),
-            Self::RecordPercent => (164, [0, 0, 0]),
-            Self::RecordBpm => (165, [0, 0, 0]),
-            Self::RecordInPercent { n: a0 } => (166, [a0, 0, 0]),
-            Self::RecordInBpm { n: a0 } => (167, [a0, 0, 0]),
-            Self::RecordOn => (168, [0, 0, 0]),
-            Self::RecordOff => (169, [0, 0, 0]),
-            Self::RecordSecondsOld { n: a0 } => (170, [a0, 0, 0]),
-            Self::RecordMinutesOld { n: a0 } => (171, [a0, 0, 0]),
-            Self::RecordHoursOld { n: a0 } => (172, [a0, 0, 0]),
-            Self::RecordNone => (173, [0, 0, 0]),
-            Self::RecordNoAlarm => (174, [0, 0, 0]),
-            Self::RecordWaiting => (175, [0, 0, 0]),
-            Self::RecordLow => (176, [0, 0, 0]),
-            Self::BatteryOnUsb => (177, [0, 0, 0]),
-            Self::BatteryOnCell => (178, [0, 0, 0]),
-            Self::BatteryCellMv { mv: a0 } => (179, [a0, 0, 0]),
+            Self::WorkoutNotSaving => (134, [0, 0, 0]),
+            Self::WorkoutPartNotSaved => (135, [0, 0, 0]),
+            Self::WorkoutGpsStarting => (136, [0, 0, 0]),
+            Self::WorkoutGpsSearching { m: a0, s: a1 } => (137, [a0, a1, 0]),
+            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (138, [a0, a1, a2]),
+            Self::WorkoutGpsFix { sats: a0 } => (139, [a0, 0, 0]),
+            Self::WorkoutGpsFixUncounted => (140, [0, 0, 0]),
+            Self::WorkoutGpsLost { m: a0, s: a1 } => (141, [a0, a1, 0]),
+            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (142, [a0, a1, a2]),
+            Self::WorkoutGpsNotAnswering => (143, [0, 0, 0]),
+            Self::WorkoutStop => (144, [0, 0, 0]),
+            Self::WorkoutSelectStops => (145, [0, 0, 0]),
+            Self::WorkoutBackKeepsGoing => (146, [0, 0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (147, [a0, 0, 0]),
+            Self::WorkoutRoomNone => (148, [0, 0, 0]),
+            Self::WorkoutOldestLost => (149, [0, 0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (150, [0, 0, 0]),
+            Self::WorkoutSelectStartsAnyway => (151, [0, 0, 0]),
+            Self::WorkoutSaveFailed => (152, [0, 0, 0]),
+            Self::WorkoutCut => (153, [0, 0, 0]),
+            Self::WorkoutEnded => (154, [0, 0, 0]),
+            Self::WorkoutEndedLost => (155, [0, 0, 0]),
+            Self::WorkoutEndedCut => (156, [0, 0, 0]),
+            Self::WorkoutSelectCloses => (157, [0, 0, 0]),
+            Self::RestartingIn => (158, [0, 0, 0]),
+            Self::RestartingLetGo => (159, [0, 0, 0]),
+            Self::Restarting => (160, [0, 0, 0]),
+            Self::RestartingKeepHolding => (161, [0, 0, 0]),
+            Self::RestartingKeepHoldingTurned => (162, [0, 0, 0]),
+            Self::RecordBattery => (163, [0, 0, 0]),
+            Self::RecordHeartRate => (164, [0, 0, 0]),
+            Self::RecordNextAlarm => (165, [0, 0, 0]),
+            Self::RecordBluetooth => (166, [0, 0, 0]),
+            Self::RecordSatellites => (167, [0, 0, 0]),
+            Self::RecordPercent => (168, [0, 0, 0]),
+            Self::RecordBpm => (169, [0, 0, 0]),
+            Self::RecordInPercent { n: a0 } => (170, [a0, 0, 0]),
+            Self::RecordInBpm { n: a0 } => (171, [a0, 0, 0]),
+            Self::RecordOn => (172, [0, 0, 0]),
+            Self::RecordOff => (173, [0, 0, 0]),
+            Self::RecordSecondsOld { n: a0 } => (174, [a0, 0, 0]),
+            Self::RecordMinutesOld { n: a0 } => (175, [a0, 0, 0]),
+            Self::RecordHoursOld { n: a0 } => (176, [a0, 0, 0]),
+            Self::RecordNone => (177, [0, 0, 0]),
+            Self::RecordNoAlarm => (178, [0, 0, 0]),
+            Self::RecordWaiting => (179, [0, 0, 0]),
+            Self::RecordLow => (180, [0, 0, 0]),
+            Self::BatteryOnUsb => (181, [0, 0, 0]),
+            Self::BatteryOnCell => (182, [0, 0, 0]),
+            Self::BatteryCellMv { mv: a0 } => (183, [a0, 0, 0]),
         }
     }
 }
@@ -933,6 +947,10 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("hold to stop")],
         // workout-full-in
         &[Piece::Text("log full in "), Piece::Arg(0), Piece::Text(" min")],
+        // workout-not-saving
+        &[Piece::Text("not being saved")],
+        // workout-part-not-saved
+        &[Piece::Text("part not saved")],
         // workout-gps-starting
         &[Piece::Text("GPS starting")],
         // workout-gps-searching
@@ -967,10 +985,14 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("select: start")],
         // workout-save-failed
         &[Piece::Text("Save failed")],
+        // workout-cut
+        &[Piece::Text("Restarted")],
         // workout-ended
         &[Piece::Text("recording ended, workout saved")],
         // workout-ended-lost
         &[Piece::Text("recording ended, incomplete")],
+        // workout-ended-cut
+        &[Piece::Text("recording ended, saved part kept")],
         // workout-select-closes
         &[Piece::Text("select: ok")],
         // restarting-in

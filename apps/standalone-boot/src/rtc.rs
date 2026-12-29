@@ -55,7 +55,7 @@ use wrist_logic::time::alarms::{Checked, Minute};
 use wrist_logic::time::backup::{self, Flags, Reference};
 pub use wrist_logic::time::zone::{Change, Zone};
 pub use wrist_logic::time::{civil_of_seconds, parse_civil, seconds_of, Civil};
-use wrist_logic::workout::Ended;
+use wrist_logic::workout::Notice;
 
 const CYCLES_PER_MS: u32 = crate::busy::CORE_MHZ * 1_000;
 // Over four times the SiT1532's t_start, 450 ms at most (its datasheet).
@@ -503,13 +503,13 @@ pub fn radio_noted() -> bool {
     flags().radio
 }
 
-pub fn note_ended(ended: Option<Ended>) {
-    set_bkp(backup::FLAGS, Flags { ended, ..flags() }.encode());
+pub fn note_end(notice: Notice) {
+    set_bkp(backup::FLAGS, Flags { notice, ..flags() }.encode());
 }
 
 #[must_use]
-pub fn ended_noted() -> Option<Ended> {
-    flags().ended
+pub fn end_noted() -> Notice {
+    flags().notice
 }
 
 /// Who last set the calendar, and to what.
