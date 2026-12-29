@@ -1,4 +1,4 @@
-use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, DAY, GRACE, LATE, REPEAT};
+use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, DAY, GRACE, LATE, REPEAT, Summary};
 use wrist_logic::time::zone::Zone;
 use wrist_logic::time::{civil_of_seconds, parse_civil, seconds_of, Civil};
 
@@ -665,4 +665,20 @@ fn a_jump_forward_of_more_than_late_misses_the_alarm() {
 
     let w = Watch::set(&[daily(5, 0)], Some(zone), "2026-11-02 04:59:00").run(3600, 60);
     assert_eq!(w.times(), ["02 08:00"], "in the minute it came to as it jumped");
+}
+
+/// The row's word: some alarms are not none, and one days away is still the next.
+#[test]
+fn a_summary_tells_no_alarms_from_none_that_will_ring() {
+    let mut alarms = Alarms::new();
+    let friday = Civil { year: 2026, month: 12, day: 25, hour: 8, minute: 0, second: 0 };
+    let now = Minute::of(friday).unwrap();
+    let at = Some((Checked::settled(None, now), now));
+    assert_eq!(alarms.summary(at), Summary::NoneSet);
+    let weekdays = Alarm::new(7, 0, Days::WEEKDAYS).unwrap();
+    alarms.set(weekdays);
+    assert_eq!(alarms.summary(at), Summary::Next(weekdays), "on Monday");
+    assert_eq!(alarms.summary(None), Summary::NoneDue, "with no clock");
+    alarms.set(Alarm { on: false, ..weekdays });
+    assert_eq!(alarms.summary(at), Summary::NoneDue);
 }

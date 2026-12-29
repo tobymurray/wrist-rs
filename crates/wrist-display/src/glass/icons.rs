@@ -28,10 +28,12 @@ pub enum Icon {
     Heart,
     Bell,
     Battery,
+    /// Before a heading: a page is under this one.
+    Under,
 }
 
 impl Icon {
-    pub const ALL: [Self; 8] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery];
+    pub const ALL: [Self; 9] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under];
 
     /// The character that draws it in [`FONT`].
     #[must_use]
@@ -52,6 +54,7 @@ impl Icon {
             Self::Heart => &HEART,
             Self::Bell => &BELL,
             Self::Battery => &BATTERY,
+            Self::Under => &UNDER,
         }
     }
 }
@@ -114,6 +117,32 @@ static DATA: [u8; BYTES] = BUILT.1;
 pub static ICONS: Face = Face { px: SIZE as u8, ascent: SIZE as u8, descent: 0, flags: 0, nodes: &NODES, data: &DATA };
 
 pub const FONT: Font = Font::new(&ICONS);
+
+#[rustfmt::skip]
+const UNDER: Art = [
+    "                      ",
+    "                      ",
+    "                      ",
+    "                      ",
+    "                      ",
+    "            +###+     ",
+    "           +###+      ",
+    "          +###+       ",
+    "         +###+        ",
+    "        +###+         ",
+    "       +###+          ",
+    "       +###+          ",
+    "        +###+         ",
+    "         +###+        ",
+    "          +###+       ",
+    "           +###+      ",
+    "            +###+     ",
+    "                      ",
+    "                      ",
+    "                      ",
+    "                      ",
+    "                      ",
+];
 
 #[rustfmt::skip]
 const OPEN: Art = [
@@ -331,7 +360,8 @@ mod tests {
     fn every_icon_is_found_and_fills_most_of_its_square() {
         for icon in Icon::ALL {
             let n = ICONS.glyph(icon.char()).unwrap();
-            assert!(usize::from(n.w.max(n.h)) >= SIZE - 4, "{icon:?}: {} x {}", n.w, n.h);
+            // The arrow goes with small words.
+            assert!(usize::from(n.w.max(n.h)) >= if icon == Icon::Under { 12 } else { SIZE - 4 }, "{icon:?}: {} x {}", n.w, n.h);
             assert!(icon.art().iter().all(|row| row.len() == SIZE), "{icon:?}");
         }
         assert!(NODES.windows(2).all(|p| p[0].cp < p[1].cp));

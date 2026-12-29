@@ -41,11 +41,11 @@ import wrist_port  # noqa: E402
 import wrist_pwr  # noqa: E402
 
 
-def page_cycle(root=ROOT):
-    """The pages Down steps through from the face, by console name: wrist-logic's `Page::ALL`."""
-    pages = (root / 'crates/wrist-logic/src/pages.rs').read_text().split('impl Page {', 1)[1]
-    listed = re.search(r'pub const ALL: \[Self; \d+\] = \[([^\]]*)\];', pages)[1]
-    return [name.lower() for name in re.findall(r'Self::(\w+)', listed)]
+def glances(root=ROOT):
+    """The pages Down steps through from the face, by console name: wrist-logic's `GLANCES`."""
+    pages = (root / 'crates/wrist-logic/src/pages.rs').read_text()
+    listed = re.search(r'pub const GLANCES: &\[Page\] = &\[([^\]]*)\]', pages)[1]
+    return [name.lower() for name in re.findall(r'Page::(\w+)', listed)]
 
 
 def register_bits(root=ROOT):
@@ -204,10 +204,10 @@ def alarm_rang(before, after, at):
             ('[crash] no retained failure' in after, 'no panic or fault retained after the ring')]
 
 
-def press(button, then):
-    """A real short press of `button` in the console's log, then `then`: an injected one
+def press(button, then, kind='short'):
+    """A real `kind` press of `button` in the console's log, then `then`: an injected one
     says so, and does not count."""
-    return rf'\[button\] short press {button}:[\s\S]*?{re.escape(then)}'
+    return rf'\[button\] {kind} press {button}:[\s\S]*?{re.escape(then)}'
 
 
 def retry(action, timeout, interval=0.5, now=time.monotonic, sleep=time.sleep):
@@ -869,25 +869,27 @@ class Gate:
             short('Back', "the console's light off")
             short('Back', 'face lit for 3 s')
 
-        cycle = page_cycle()
+        cycle = glances()
 
         def pages():
-            # Each press restarts the pages' 10 s, so the moves go first, with no question between.
-            # Down round to the face again, Up back two pages, then Back to the face.
-            moves = ([('Down', page) for page in cycle[1:] + cycle[:1]]
-                     + [('Up', page) for page in cycle[:0:-1][:2]] + [('Back', 'face')])
-            if 'sensor' in cycle:
-                # The sport picker is off the cycle: Select opens it from the face, Back leaves it.
-                moves += [('Select', 'sports'), ('Back', 'face')]
+            # Each press restarts the pages' wait, so the moves go first, with no question between.
+            # Down round the glances to the first again, Up to the last, then the utilities and back.
+            moves = ([('Down', page) for page in cycle + cycle[:1]]
+                     + [('Up', cycle[-1]), ('Back', 'face'), ('Up', 'utilities'), ('Back', 'face'),
+                        ('Select', 'sports'), ('Back', 'face'),
+                        # Back to the row opened, then held to the face.
+                        ('Up', 'utilities'), ('Up', 'utilities, on settings'), ('Select', 'settings'),
+                        ('Back', 'utilities, on settings'), ('Select', 'settings')])
             for button, page in moves:
                 short(button, f'[page] {page}')
+            expect(press('Back', '[page] face', 'long'), 'Back held a second, then let go: [page] face')
 
-        def left_alone(moves, page, seen):
+        def left_alone(moves, page, wait, seen):
             mark = len(console.text())
             for button, to in moves:
                 short(button, f'[page] {to}')
             self.ask(8, f'the {page} page: {seen}?', console.unbroken)
-            expect(r'\[page\] face, timed out', f'leave the {page} page alone: the face comes back within 10 s', mark=mark)
+            expect(r'\[page\] face, timed out', f'leave the {page} page alone: the face comes back within {wait} s', timeout=wait + 10, mark=mark)
 
         def alarm():
             self.prompt('\n>>> step 8: wear the watch; Enter rings the alarm (`alarm test`). ')
@@ -906,11 +908,13 @@ class Gate:
 
         cargo = (ROOT / 'apps/standalone-boot/Cargo.toml').read_text()
         version = re.search(r'(?m)^version\s*=\s*"([^"]*)"', cargo)[1]
+        # The last row of the utilities is the settings, and of those the about page.
+        about = [('Up', 'utilities'), ('Up', 'utilities, on settings'), ('Select', 'settings'), ('Up', 'settings, on about'), ('Select', 'about')]
         try:
             whole(lights)
             whole(pages)
-            whole(lambda: left_alone([('Down', 'alarms'), ('Down', 'battery')], 'battery', 'the charge, its level and on USB'))
-            whole(lambda: left_alone([('Up', 'about')], 'about',
+            whole(lambda: left_alone([('Down', page) for page in cycle], 'battery', 30, 'the charge, its level and on USB'))
+            whole(lambda: left_alone(about, 'about', 60,
                                      f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}'))
             whole(alarm)
             start = whole(started)
@@ -977,7 +981,7 @@ class Gate:
         ok = self.check(12, self.update(12, self.gate_test, '--no-reset'), 'gate-test written, not swapped in')
         self.installed(12, 'gate-test, then the revert', ok)
         self.do(12, 'unplug, then hold Back until the watch restarts into gate-test')
-        self.ask(12, 'the face is back, and Up shows the about page with GATE-TEST?')
+        self.ask(12, 'the face is back, and the about page, last in the settings, shows GATE-TEST?')
         for left in range(30, 0, -5):
             print(f'    {left} s', flush=True)
             time.sleep(5)
@@ -1066,13 +1070,13 @@ class Gate:
         """Check the radio is on, asking for it first if it is off, as running this step alone leaves it."""
         text = self.cmd('ble', 2)
         if '[ble] off' in text:
-            self.do(step, 'the radio is off: from the face, press Down to the Bluetooth page, then Select')
+            self.do(step, 'the radio is off: from the face, Up, Down and Select open the Bluetooth page, then press Select')
             text = self.ble_state('[ble] advertising')
         return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
 
     def step19(self):
         self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')
-        self.do(19, 'from the face, press Down to the Bluetooth page, then Select')
+        self.do(19, 'from the face, Up, Down and Select open the Bluetooth page, then press Select')
         # A bonded computer nearby, such as this one, may connect at once.
         self.ask(19, 'the page reads discoverable, or connecting or secure link if a bonded computer connected?')
         self.check(19, '[ble] advertising' in self.ble_state('[ble] advertising'), 'advertising')

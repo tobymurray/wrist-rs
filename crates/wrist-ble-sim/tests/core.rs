@@ -168,7 +168,7 @@ fn a_passkey_wanted_is_given_by_the_core() {
 #[test]
 fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     use wrist_display::glass::pages::{compose_bluetooth, Bluetooth, ATKINSON, EN_GB};
-    use wrist_logic::pages::{action, Action, Kind, LogicalButton, Page, Press};
+    use wrist_logic::pages::{action, Action, LogicalButton, Page, Press};
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     phone_up(&mut h, 0, link);
@@ -178,7 +178,7 @@ fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     let page = |h: &Harness| {
         let phone = status(&h.core.state, h.now).phone;
         let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open }, &EN_GB, &ATKINSON);
-        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask(), Kind::default(), false))
+        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask()))
     };
     let (asked, press) = page(&h);
     assert!(asked.iter().any(|t| t == "042517") && asked.iter().any(|t| t == "select: it matches"), "{asked:?}");
@@ -202,7 +202,7 @@ struct Pages {
 
 impl Pages {
     fn new() -> Self {
-        Self { nav: wrist_logic::pages::Nav::with(&wrist_logic::pages::Page::ALL) }
+        Self { nav: wrist_logic::pages::Nav::new() }
     }
 
     /// Each link's pairing, as the firmware gives the pages it.
@@ -233,7 +233,7 @@ impl Pages {
     fn select(&mut self, h: &mut Harness, ms: u64) -> Option<wrist_logic::pages::Action> {
         use wrist_logic::pages::{LogicalButton, Press};
         h.now = Instant(ms);
-        self.nav.pressed(Press { button: LogicalButton::Select, long: false }, ms, ms, Self::pairing(h), None, false).action
+        self.nav.pressed(Press { button: LogicalButton::Select, long: false }, ms, ms, Self::pairing(h), None).action
     }
 
     /// The wearer's yes at `ms` to digits already drawn: the page takes it and the core is given

@@ -80,15 +80,15 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    stops and the console says `alarm stopped after … ms`, ending `PF2 low`.
 8. Buttons. A short press of each of Up, Down, Back and Select lights the face. `cmd "page
    light on"`, then a short press: the light goes off, and the next press lights the face
-   for 3 s. Pages: from the face, Down shows the alarms, Down again the battery (the charge and its level, `on
-   USB`), Down again Bluetooth (`off`; in an image with `ble`), on past the other pages to
-   system (`left wrist`), Down again about (the version and `build_id` in upper case), and
-   Down again the face; Up goes the other way, and Back returns to the face from any page. In an
-   image with `ble`, Select on the face opens the sport list (`[page] sports`), and Back leaves
-   it for the face. Left on the battery page, the face comes back within 10 s. The alarm, worn:
+   for 3 s. Pages: from the face, Down shows the glances: the heart rate, the alarms, then the battery (the charge and its level,
+   `on USB`), and Down again the first; Up goes the other way. Up from the face lists the utilities: alarms, Bluetooth and settings; in the settings, `worn on` opens the system page (`left wrist`) and `about`
+   the version and `build_id` in upper case. Back goes back one step, with the row opened still
+   marked, and holding Back a second returns to the face. Select on the face
+   opens the sport list (`[page] sports`). Left on the battery, the face comes back within 30 s.
+   The alarm, worn:
    `cmd "alarm test"` rings it, `[alarm] ringing`, the face lit and showing `ALARM`, the motor
    buzzing; a short press of Down stops both, `[alarm] dismissed by short press Down after … s;
-   face lit for 3 s, page unchanged` and `[haptic] alarm stopped after … ms`. Hold Back until
+   face lit for 3 s, page unchanged` and `[haptic] alarm stopped after … ms`, and the page up before is back. Hold Back until
    the watch restarts, then let go: it comes back to the face with the time still right, and
    `report`'s `RCC_CSR` at handoff names `PIN`, with no `IWDG` or `WWDG` (`SFT` reads set too,
    as at 0.3.0's and 0.3.1's gates). Select held on through a restart would stop in the
@@ -98,7 +98,7 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
 
 12. `.venv/bin/python tools/wrist-update.py gate-test.bin --no-reset`, then unplug. Hold
     Back until the watch restarts: the loader swaps `gate-test` in, and it starts on battery
-    with no computer to keep it. Once the face is back, Up shows about with `GATE-TEST`;
+    with no computer to keep it. Once the face is back, about, last in the settings, shows `GATE-TEST`;
     wait 30 s, then hold Back until it restarts again: the loader puts the previous image
     back. Plug in. `cmd version` shows `build_id`, not `gate-test`, and `boot` shows `state
     boot`.
@@ -135,8 +135,8 @@ when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 `ble` below is `.venv/bin/python tools/wrist-ble.py`, with `tools/requirements-ble.txt`
 installed, on a computer with Bluetooth on.
 
-19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Down to the
-    Bluetooth page, then Select: the page reads `discoverable` (`bonded only` on a watch that
+19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Up, Down
+    and Select open the Bluetooth page, then Select: the page reads `discoverable` (`bonded only` on a watch that
     keeps a bond), or `connecting` or `secure link` when a bonded computer nearby reconnects at
     once (BlueZ does), and `cmd ble` `advertising as UNA` (`advertising as UNA to bonded
     centrals` on a watch that keeps a bond). `cmd reset`: once it is back, `cmd ble` reads the

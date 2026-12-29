@@ -1,8 +1,22 @@
-Left Cardio: 959714f56fec70f8
-Left Rowing: a90205b79abbf4ac
-Left Squash: 3b74dfb3ea571274
-Left Volleyball: c9ce06ce9786d0bc
-Right Cardio: f77032677350c502
-Right Rowing: cd32052eb402d6c2
-Right Squash: caf8451cef595c34
-Right Volleyball: 16ff4459529604f6
+Left Settings Open(About): 8b5e7e38db161fd3
+Left Settings Open(Picker(HeartRate)): 6645fc15d46dce95
+Left Settings Open(Picker(Rower)): eb08686ef2764f9b
+Left Settings Open(System): e5bc9954263e5bb3
+Left SportPicker Sport(Cardio): fdcd5615e26d7648
+Left SportPicker Sport(Rowing): db8a75a14bb0503c
+Left SportPicker Sport(Squash): fd75b07abadb21c4
+Left SportPicker Sport(Volleyball): c6117b1aee21e68c
+Left Utilities Open(AlarmEditor): b07e7bd36f9374ea
+Left Utilities Open(Bluetooth): 9e45347b5ddf48ad
+Left Utilities Open(Settings): df0261d0b0a6c81a
+Right Settings Open(About): 06b2a39b4387c72b
+Right Settings Open(Picker(HeartRate)): 2d820d771bb38eb9
+Right Settings Open(Picker(Rower)): cbbc1c9e365a3c7b
+Right Settings Open(System): fce4463fce92e5eb
+Right SportPicker Sport(Cardio): f77032677350c502
+Right SportPicker Sport(Rowing): cd32052eb402d6c2
+Right SportPicker Sport(Squash): caf8451cef595c34
+Right SportPicker Sport(Volleyball): 16ff4459529604f6
+Right Utilities Open(AlarmEditor): 53bac7aa2304e498
+Right Utilities Open(Bluetooth): 276c38f54300625b
+Right Utilities Open(Settings): e7497b0cdb8cc28a

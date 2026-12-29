@@ -15,7 +15,7 @@ use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
 use wrist_logic::alarm_editor::{Change, Editor, ListRow, Rows, View};
 use wrist_logic::haptic::{Pattern, ALARM_FOR_MS};
 use wrist_logic::pages::Press;
-use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, DAY};
+use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, Summary, DAY};
 use wrist_settings::alarms::Store;
 
 use crate::bank2::ALARMS as PAGES;
@@ -107,6 +107,11 @@ pub fn change(f: impl FnOnce(&mut Alarms)) {
     crate::wake_display();
 }
 
+/// The alarms in a word, for their row.
+pub fn summary() -> Summary {
+    ALARMS.lock(|a| a.borrow().summary(rtc::checked().zip(rtc::now_minute())))
+}
+
 /// The alarms page's rows.
 pub fn overview() -> Rows {
     let next = rtc::checked().zip(rtc::now_minute());
@@ -116,12 +121,12 @@ pub fn overview() -> Rows {
     })
 }
 
-/// The alarms page's Select: the editor from its start.
+/// The editor from its start.
 pub fn open_editor() {
     ALARMS.lock(|a| EDITOR.lock(|e| e.set(Editor::open(&a.borrow()))));
 }
 
-/// A press on the editor's page: false when it leaves for the alarms page.
+/// A press on the editor's page: false when it leaves the editor.
 pub fn press(press: Press, uart: Uart) -> bool {
     let (editor, change_by) = ALARMS.lock(|a| EDITOR.lock(|e| e.get()).press(press, &a.borrow()));
     if let Some(change_by) = change_by {
@@ -268,7 +273,7 @@ fn arm(minute: Option<Minute>) {
 fn alert(uart: Uart) {
     RINGING_SINCE.lock(|r| r.set(Some(Instant::now())));
     crate::haptic::start(Pattern::Alarm);
-    crate::to_face();
+    crate::ring_face();
     crate::backlight(true);
     crate::wake_display();
     uart.write_line("[alarm] ringing");

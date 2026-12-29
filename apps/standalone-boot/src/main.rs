@@ -58,7 +58,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use wrist_display::glass::lists::compose_sports;
+use wrist_display::glass::lists::{compose_list, Values};
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::sheet::{Look, Side};
@@ -70,7 +70,7 @@ use wrist_logic::cadence::Cadence;
 use wrist_logic::console::Heartbeat;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::power::ChargeNow;
-use wrist_logic::pages::{Action, Nav, Page, Press};
+use wrist_logic::pages::{Action, Arrival, Nav, Page, Press, Taker};
 use wrist_logic::wear::PhysicalButton;
 
 use crate::mmio::{
@@ -742,13 +742,42 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// Back on the face at once, for the alarm's ring.
-pub fn to_face() {
-    left_page(NAV.lock(|n| n.replace(n.get().to_face())).page());
+/// Change where the wearer is.
+fn nav<T>(f: impl FnOnce(&mut Nav) -> T) -> T {
+    NAV.lock(|n| {
+        let mut nav = n.get();
+        let out = f(&mut nav);
+        n.set(nav);
+        out
+    })
 }
 
-/// Leaving `page`: the workout page's state cleared; other than by its own buttons (an alarm, a
-/// pairing, its wait ending), the picker closed, its scan stopped.
+/// The face over whatever is up, for the alarm's ring.
+pub fn ring_face() {
+    leave_by(Nav::ring);
+}
+
+/// The face in place of whatever is up, for the power profile.
+pub fn to_face() {
+    leave_by(Nav::to_face);
+}
+
+fn leave_by(f: fn(&mut Nav, u64)) {
+    left_page(nav(|n| {
+        let up = n.page();
+        f(n, now_ms());
+        up
+    }));
+}
+
+/// The ring over: back to what it covered.
+fn ring_over() {
+    if !alarm::ringing() {
+        nav(|n| n.ring_over(now_ms()));
+    }
+}
+
+/// Leaving `page`: the workout page's state cleared, or the picker closed and its scan stopped.
 fn left_page(page: Page) {
     if page.records() {
         workout::page_left();
@@ -767,14 +796,11 @@ fn show_held() {
     }
 }
 
-/// Bring `page` up, as a press to it would, if this image has it.
+/// The watch brings `page` up over what is.
 fn show_page(page: Page) {
-    if let Some(before) = NAV.lock(|n| {
-        let mut nav = n.get();
-        let before = nav.page();
-        let moved = nav.show(page, now_ms());
-        n.set(nav);
-        moved.then_some(before)
+    if let Some(before) = nav(|n| {
+        let before = n.page();
+        n.show(page, now_ms()).then_some(before)
     }) {
         left_page(before);
         let uart = Uart::best_effort();
@@ -817,9 +843,10 @@ pub fn redraw(page: Page) {
     }
 }
 
-/// The page to draw now, back on the face once the page's wait has passed; and when that wait
-/// ends, if the page has one ([`Page::wait_ms`]).
-pub fn nav_now() -> (Page, Option<Instant>) {
+/// Where the wearer is now, off a page whose wait has passed or whose ring is over; and when that
+/// next changes by itself, if it does ([`Nav::deadline_ms`]).
+pub fn nav_now() -> (Nav, Option<Instant>) {
+    ring_over();
     let pairing = pairing();
     let recording = workout::recording();
     let (left, now, light) = NAV.lock(|n| {
@@ -827,7 +854,7 @@ pub fn nav_now() -> (Page, Option<Instant>) {
         let comparing = nav.comparing();
         let left = nav.tick(now_ms(), pairing, recording);
         n.set(nav);
-        (left, (nav.page(), nav.deadline_ms(pairing.ask(), recording).map(Instant::from_millis)), nav.comparing() != comparing)
+        (left, (nav, nav.deadline_ms(pairing.ask(), recording).map(Instant::from_millis)), nav.comparing() != comparing)
     });
     if light {
         LIGHT_WAKE.signal(());
@@ -836,8 +863,8 @@ pub fn nav_now() -> (Page, Option<Instant>) {
         left_page(left);
         let uart = Uart::best_effort();
         uart.write_str("[page] ");
-        uart.write_str(now.0.name());
-        uart.write_line(if now.0 == Page::Face { ", timed out" } else { ", the recording's" });
+        uart.write_str(now.0.page().name());
+        uart.write_line(if left == Page::SportPicker && now.0.page() == Page::Workout { ", the recording's" } else { ", timed out" });
     }
     now
 }
@@ -947,17 +974,22 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
     // The light's end while "Stop?" holds it.
     let mut stop_lit: Option<Instant> = None;
     let mut compare_lit = false;
+    // When the hold began.
+    let mut held_from = 0;
     loop {
         watchdog::refresh();
         let down = buttons_down();
         let was_held = buttons.held();
+        if !was_held {
+            held_from = now_ms();
+        }
         match buttons.sample(down, settings::worn()) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
                 if !press.long {
                     PRESSES.fetch_add(1, Ordering::Relaxed);
                 }
-                on_press(uart, press, now_ms().saturating_sub(buttons.pressed_ms_ago()), false, &mut light_until, compare_lit);
+                on_press(uart, press, Pushed { down_ms: held_from, made_ms: now_ms().saturating_sub(buttons.pressed_ms_ago()) }, false, &mut light_until, compare_lit);
             }
             Sampled::Countdown(left) => {
                 backlight(true);
@@ -995,7 +1027,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         // Injected presses never touch the hold count, so they cannot reach the reset.
         while let Ok(press) = PRESS_IN.try_receive() {
             INJECTED.fetch_add(1, Ordering::Relaxed);
-            on_press(uart, press, now_ms(), true, &mut light_until, compare_lit);
+            on_press(uart, press, Pushed::at(now_ms()), true, &mut light_until, compare_lit);
             stop_released();
         }
         if was_held && !buttons.held() {
@@ -1085,21 +1117,15 @@ fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Opti
     }
 }
 
-/// `page` up for a press it took itself, its wait starting again.
+/// `page` up for a press the page up took itself, its wait starting again.
 fn keep_up(page: Page) {
-    NAV.lock(|n| {
-        let mut nav = n.get();
-        nav.show(page, now_ms());
-        n.set(nav);
-    });
+    nav(|n| n.take(page, now_ms()));
     wake_display();
 }
 
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm or a recording's
-/// end seen, the light, and the pages' move; `made_ms`: when the press was made
-/// ([`Buttons::pressed_ms_ago`]); `compare_lit`: the light is a comparison's ([`compare_light`]),
-/// not the console's to turn off.
-fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until: &mut Option<Instant>, compare_lit: bool) {
+/// end seen, the light, and the pages' move. `compare_lit`: the light is a comparison's ([`compare_light`]), not the console's to turn off.
+fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_until: &mut Option<Instant>, compare_lit: bool) {
     looked();
     if RESTART.swap(0, Ordering::Relaxed) != 0 {
         *light_until = Some(Instant::now() + LIT_FOR);
@@ -1114,6 +1140,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         uart.write_str(" after ");
         uart.write_u32(u32::try_from(rang.as_secs()).unwrap_or(u32::MAX));
         uart.write_line(" s; face lit for 3 s, page unchanged");
+        ring_over();
         wake_display();
         return;
     }
@@ -1136,20 +1163,32 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_line(": face lit for 3 s");
     }
-    let (now, pairing, recording) = (now_ms(), pairing(), workout::recording());
-    let up = NAV.lock(|n| n.get().at(now, pairing.ask(), recording));
-    // Back on the chosen sensor's page returns to the picker's list.
-    if let (false, wrist_logic::pages::LogicalButton::Back, picker @ Page::Picker(_)) = (press.long, press.button, up) {
-        if ble::picker::back() {
-            // Its wait starts again, as any other press on the picker's would.
-            return keep_up(picker);
-        }
+    move_by(uart, press, pushed, lit);
+}
+
+/// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),
+/// which for a long one is after its wait.
+#[derive(Clone, Copy)]
+struct Pushed {
+    down_ms: u64,
+    made_ms: u64,
+}
+
+impl Pushed {
+    const fn at(ms: u64) -> Self {
+        Self { down_ms: ms, made_ms: ms }
     }
-    if up == Page::AlarmEditor {
-        return keep_up(if alarm::press(press, uart) { up } else { Page::Alarms });
+}
+
+/// The pages' move for a press made with the face `lit` or not.
+fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms }: Pushed, lit: bool) {
+    let (now, pairing, recording) = (now_ms(), pairing(), workout::recording());
+    let Arrival { left, up, taker } = nav(|n| n.arrive(press, down_ms, now, pairing, recording));
+    if let Some(left) = left {
+        left_page(left);
     }
     let end = rtc::end_noted();
-    if up.records() && end.unseen().is_some() {
+    if taker != Taker::Nobody && up.records() && end.unseen().is_some() {
         let left = end.pressed(lit, made_ms, workout::end_shown_ms());
         rtc::note_end(left);
         if left.unseen().is_none() {
@@ -1157,31 +1196,39 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         }
         return keep_up(up);
     }
-    let sport = NAV.lock(|n| n.get().workout_sport(recording));
-    let next = match up.records().then(|| workout::press(uart, press, made_ms, sport)) {
-        None | Some(wrist_logic::workout::Pressed::Pages) => None,
-        Some(wrist_logic::workout::Pressed::Kept(_)) => Some(up),
-        Some(wrist_logic::workout::Pressed::Opens(target)) => {
-            act(uart, Action::OpenPicker(target));
-            Some(Page::Picker(target))
+    match taker {
+        Taker::Nobody => {
+            uart.write_line("[button] the page changed under it: nothing done");
+            return wake_display();
         }
-    };
-    if let Some(next) = next {
-        return keep_up(next);
+        Taker::Pages => {}
+        Taker::PickerBack => if ble::picker::back() {
+            return keep_up(up);
+        },
+        Taker::AlarmEditor => {
+            if alarm::press(press, uart) {
+                return keep_up(up);
+            }
+            nav(|n| n.back(now, recording));
+            return wake_display();
+        }
+        Taker::Workout => {
+            let sport = NAV.lock(|n| n.get().workout_sport(recording));
+            match workout::press(uart, press, made_ms, sport) {
+                wrist_logic::workout::Pressed::Pages => {}
+                wrist_logic::workout::Pressed::Kept(_) => return keep_up(up),
+                wrist_logic::workout::Pressed::Opens(target) => {
+                    act(uart, Action::OpenPicker(target));
+                    return keep_up(Page::Picker(target));
+                }
+            }
+        }
     }
-    let (pressed, page, picked) = NAV.lock(|n| {
-        let mut nav = n.get();
-        let pressed = nav.pressed(press, made_ms, now, pairing, recording, gnss::available());
-        n.set(nav);
-        (pressed, nav.page(), nav.sport())
-    });
-    if let Some(left) = pressed.left {
-        left_page(left);
-    }
-    if pressed.moved && up.records() {
+    let (pressed, page) = nav(|n| (n.pressed(press, made_ms, now, pairing, recording), n.page()));
+    if page != up {
         left_page(up);
     }
-    if pressed.moved && page == Page::AlarmEditor {
+    if pressed.opened == Some(Page::AlarmEditor) {
         alarm::open_editor();
     }
     if let Some(action) = pressed.action {
@@ -1191,9 +1238,9 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     if pressed.moved {
         uart.write_str("[page] ");
         uart.write_str(page.name());
-        if page == Page::SportPicker {
+        if let Some((rows, at)) = NAV.lock(|n| n.get().rows()) {
             uart.write_str(", on ");
-            uart.write_str(picked.word());
+            uart.write_str(rows[at].name());
         }
         uart.write_line("");
         wake_display();
@@ -1246,7 +1293,8 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             }
         }
         show_held();
-        let page = nav_now().0;
+        let nav = nav_now().0;
+        let page = nav.page();
         let workout_view = page.records().then(workout_view);
         let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
         // A page opened on battery would otherwise show a reading up to a minute old.
@@ -1266,7 +1314,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, charge, workout_view, restart, rotation);
+            let (composed, short) = compose_page(&nav, charge, workout_view, restart, rotation);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
             show(panel, fb, scenes, uart, &mut drawn, (&composed, short), rotation).await;
@@ -1332,6 +1380,7 @@ fn pairing() -> wrist_logic::pages::Pairings {
 fn act(uart: Uart, action: Action) {
     match action {
         Action::NextWear => next_wear(uart),
+        Action::OtherBand if !gnss::available() => {}
         Action::OtherBand => other_band(uart),
         Action::ToggleBluetooth => ble::toggle(),
         Action::TogglePairing => ble::toggle_pairing(),
@@ -1339,11 +1388,11 @@ fn act(uart: Uart, action: Action) {
         Action::OpenPicker(target) => ble::picker::open(target),
         Action::Move(by) => ble::picker::step(by),
         Action::Pick => {
-            if let Some(page) = ble::picker::pick() {
-                show_page(page);
+            if let Some(target) = ble::picker::pick() {
+                nav(|n| n.picked(target, now_ms()));
+                wake_display();
             }
         }
-        Action::LeavePicker => ble::picker::close(),
     }
 }
 
@@ -1376,8 +1425,19 @@ fn workout_view() -> WorkoutView {
     (recording, sport, rower, next)
 }
 
+/// What the lists' rows say.
+fn list_values() -> Values {
+    use wrist_ble::policy::status::PhoneStatus;
+    Values {
+        alarms: alarm::summary(),
+        radio: !matches!(ble::page().phone, PhoneStatus::Off | PhoneStatus::Fault { .. }),
+        strap: ble::sensor() != wrist_display::glass::peers::Sensor::NONE,
+        wear: settings::worn(),
+    }
+}
+
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
+fn compose_page(nav: &Nav, charge: ChargeNow, workout: Option<WorkoutView>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
     if let Some(r) = restart {
         return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
     }
@@ -1385,21 +1445,23 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
         return wrist_display::glass::stress::compose_stress(kind, step, pages::FACES);
     }
     let locale = &pages::EN_GB;
+    let (page, under) = (nav.page(), nav.under(workout::recording()).is_some());
+    let look = Look { under, ..Look::new(Side::worn(settings::worn()), locale) };
     match (page, workout) {
         (_, Some((recording, sport, rower, _))) => {
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
             pages::compose_workout(&workout.titled(sport).with_rower(rower).with_unarchived(workout::unarchived()).with_full_in(workout::full_in()).with_loss(workout::loss()), locale, pages::FACES)
         }
-        (Page::Battery, _) => {
-            pages::compose_battery(charge, power::external_input(), None, Look::new(Side::worn(settings::worn()), locale))
-        }
-        (Page::Bluetooth, _) => match NAV.lock(|n| n.get().withheld(now_ms())) {
+        (Page::Battery, _) => pages::compose_battery(charge, power::external_input(), nav.glance_at(), look),
+        (Page::Bluetooth, _) => match nav.withheld(now_ms()) {
             Some(why) => pages::compose_bluetooth_withheld(&ble::page(), why, locale, pages::FACES),
             None => pages::compose_bluetooth(&ble::page(), locale, pages::FACES),
         },
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
-        (Page::SportPicker, _) => compose_sports(NAV.lock(|n| n.get().sport()), Look::new(Side::worn(settings::worn()), locale)),
+        (Page::SportPicker | Page::Utilities | Page::Settings, _) => {
+            nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(page, &rows, at, &list_values(), look))
+        }
         (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
         (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
         (Page::System, _) => pages::compose_system(&pages::System { wear: settings::worn(), gps: gnss::gps() }, locale, pages::FACES),

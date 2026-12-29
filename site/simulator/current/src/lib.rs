@@ -12,7 +12,7 @@ use wrist_ble::policy::plan::PlanHealth;
 use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{Admission as Admits, PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable, HIDE_AFTER};
 use wrist_ble::{Instant, Millis, SixDigits};
-use wrist_display::glass::lists::compose_sports;
+use wrist_display::glass::lists::{compose_list, Values};
 use wrist_display::glass::pages::{
     self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
 };
@@ -25,7 +25,7 @@ use wrist_logic::buttons::{self, Buttons, Sampled};
 use wrist_logic::gnss::{Band, Gps, State as Gnss};
 use wrist_logic::haptic::ALARM_FOR_MS;
 use wrist_logic::power::ChargeNow;
-use wrist_logic::pages::{held, Action, Kind as Sport, LogicalButton, Nav, Page, Pairings, Press, Target};
+use wrist_logic::pages::{held, Action, Arrival, Kind as Sport, LogicalButton, Nav, Page, Pairings, Press, Taker, Target};
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row as Heard, Scan};
 use wrist_logic::time::alarms::{Alarm, Alarms, Checked, Days, Found, Minute, DAY};
 use wrist_logic::time::{civil_of_seconds, Civil};
@@ -64,7 +64,7 @@ const GPS: usize = 11;
 const ROWER: usize = 12;
 const LOG: usize = 13;
 
-const SHOWN: [Page; 10] = [
+const SHOWN: [Page; 12] = [
     Page::Face,
     Page::Alarms,
     Page::Battery,
@@ -75,6 +75,8 @@ const SHOWN: [Page; 10] = [
     Page::SportPicker,
     Page::Workout,
     Page::AlarmEditor,
+    Page::Utilities,
+    Page::Settings,
 ];
 
 const fn alarm(hour: u16, minute: u16, days: Days, on: bool) -> Alarm {
@@ -157,6 +159,8 @@ pub struct Simulator {
     nav: Nav,
     buttons: Buttons,
     wear: WearOrientation,
+    /// When the button held went down.
+    held_from: u64,
     restart: Option<Restart>,
     restarted_at: Option<u64>,
     lit_until: Option<u64>,
@@ -194,7 +198,7 @@ pub struct Simulator {
 
 impl sim::Watch for Simulator {
     const PAGES: &'static [&'static str] =
-        &["face", "alarms", "battery", "bluetooth", "sensor", "system", "about", "sports", "workout", "alarm-editor"];
+        &["face", "alarms", "battery", "bluetooth", "sensor", "system", "about", "sports", "workout", "alarm-editor", "utilities", "settings"];
     const CONTROLS: &'static [Control] = &[
         Control::new("charge", "Power", "Charge", Kind::Range { min: 0, max: 100, unit: "%" }),
         Control::new("usb", "Power", "On USB", Kind::Toggle),
@@ -237,9 +241,10 @@ impl sim::Watch for Simulator {
         Self {
             now: 0,
             clock: None,
-            nav: Nav::with(&Page::ALL),
+            nav: Nav::new(),
             buttons,
             wear: WearOrientation::LeftWrist,
+            held_from: 0,
             restart: None,
             restarted_at: None,
             lit_until: None,
@@ -282,6 +287,9 @@ impl sim::Watch for Simulator {
             return;
         }
         let was_held = self.buttons.held();
+        if !was_held {
+            self.held_from = now;
+        }
         match self.buttons.sample(self.physical(down), self.wear) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
@@ -355,7 +363,7 @@ impl sim::Watch for Simulator {
         if SHOWN[page] == Page::AlarmEditor {
             self.editor = Editor::open(&self.alarms);
         }
-        self.show_page(SHOWN[page]);
+        self.go_to(SHOWN[page]);
     }
 
     fn clock_set(&mut self, before_s: Option<i64>, local_s: Option<i64>) {
@@ -376,6 +384,9 @@ impl sim::Watch for Simulator {
         if self.ringing_since.is_some_and(|at| now >= at + u64::from(ALARM_FOR_MS)) {
             self.ringing_since = None;
             self.lit_until = None;
+        }
+        if self.ringing_since.is_none() {
+            self.nav.ring_over(now);
         }
         if let Some(page) = held(self.pairings().ask(), self.ringing_since.is_some(), false) {
             self.show_page(page);
@@ -425,14 +436,14 @@ impl sim::Watch for Simulator {
 }
 
 impl Simulator {
-    /// The look of the pages drawn on a sheet.
     fn look(&self) -> Look<'static> {
-        Look::new(Side::worn(self.wear), &EN_GB)
+        Look { under: self.nav.under(self.recording()).is_some(), ..Look::new(Side::worn(self.wear), &EN_GB) }
     }
 
     /// What the page says: a list read down, the row chosen marked, then its strip.
     fn lines(&self) -> Vec<String> {
-        let band = (self.nav.page() == Page::SportPicker).then(|| self.look().scheme.base.reversed().ground);
+        let band = self.nav.rows().map(|_| self.look().scheme.base.reversed().ground);
+        let mut marked = false;
         let glass = self.glass();
         let mut lines: Vec<_> = glass.lines().collect();
         if band.is_some() {
@@ -441,7 +452,8 @@ impl Simulator {
         lines
             .into_iter()
             .map(|l| {
-                let chosen = band.is_some() && l.paint.map(|p| p.ground) == band;
+                let chosen = !marked && band.is_some() && l.paint.map(|p| p.ground) == band;
+                marked |= chosen;
                 format!("{}{}", if chosen { "> " } else { "" }, l.text())
             })
             .collect()
@@ -460,32 +472,49 @@ impl Simulator {
         let lit = Some(self.now + LIT_FOR_MS);
         if self.restart.take().is_some() || self.ringing_since.take().is_some() {
             self.lit_until = lit;
+            self.nav.ring_over(self.now);
             return;
         }
         self.checked = self.checked.map(|c| Checked { missed: false, ..c });
         if !press.long && !self.nav.comparing() {
             self.lit_until = lit;
         }
+        self.move_by(press, self.held_from, made);
+    }
+
+    /// The pages' move for a press.
+    fn move_by(&mut self, press: Press, down: u64, made: u64) {
         let (pairings, recording) = (self.pairings(), self.recording());
-        let up = self.nav.at(self.now, pairings.ask(), recording);
-        if !press.long && press.button == LogicalButton::Back && matches!(up, Page::Picker(_)) && self.picker.as_mut().is_some_and(|(_, p, _)| p.back()) {
-            self.nav.show(up, self.now);
-            return;
+        let Arrival { left, up, taker } = self.nav.arrive(press, down, self.now, pairings, recording);
+        if let Some(left) = left {
+            self.left(left);
         }
-        if up == Page::AlarmEditor {
-            let (editor, change) = self.editor.press(press, &self.alarms);
-            if let Some(change) = change {
-                self.change(|alarms| change.apply(alarms));
+        match taker {
+            Taker::Nobody => return,
+            Taker::Pages => {}
+            Taker::PickerBack => {
+                if self.picker.as_mut().is_some_and(|(_, p, _)| p.back()) {
+                    self.nav.take(up, self.now);
+                    return;
+                }
             }
-            self.nav.show(if editor.is_some() { up } else { Page::Alarms }, self.now);
-            self.editor = editor.unwrap_or(self.editor);
-            return;
-        }
-        if up.records() {
-            match self.press_workout(press, made) {
+            Taker::AlarmEditor => {
+                let (editor, change) = self.editor.press(press, &self.alarms);
+                if let Some(change) = change {
+                    self.change(|alarms| change.apply(alarms));
+                }
+                if editor.is_some() {
+                    self.nav.take(up, self.now);
+                } else {
+                    self.nav.back(self.now, recording);
+                }
+                self.editor = editor.unwrap_or(self.editor);
+                return;
+            }
+            Taker::Workout => match self.press_workout(press, made) {
                 Pressed::Pages => {}
                 Pressed::Kept(act) => {
-                    self.nav.show(up, self.now);
+                    self.nav.take(up, self.now);
                     if let Some(act) = act {
                         self.record(act);
                     }
@@ -493,19 +522,16 @@ impl Simulator {
                 }
                 Pressed::Opens(target) => {
                     self.open_picker(target);
-                    self.nav.show(Page::Picker(target), self.now);
+                    self.nav.take(Page::Picker(target), self.now);
                     return;
                 }
-            }
+            },
         }
-        let pressed = self.nav.pressed(press, made, self.now, pairings, recording, self.fitted());
-        if let Some(left) = pressed.left {
-            self.left(left);
-        }
-        if pressed.moved && up.records() {
+        let pressed = self.nav.pressed(press, made, self.now, pairings, recording);
+        if self.nav.page() != up {
             self.left(up);
         }
-        if pressed.moved && self.nav.page() == Page::AlarmEditor {
+        if pressed.opened == Some(Page::AlarmEditor) {
             self.editor = Editor::open(&self.alarms);
         }
         if let Some(action) = pressed.action {
@@ -516,6 +542,7 @@ impl Simulator {
     fn act(&mut self, action: Action) {
         match action {
             Action::NextWear => self.wear = self.wear.next(),
+            Action::OtherBand if !self.fitted() => {}
             Action::OtherBand => self.band = self.band.other(),
             Action::ToggleBluetooth => self.phone_now(if self.phone == Phone::Off { Phone::Starting } else { Phone::Off }),
             Action::TogglePairing => {
@@ -529,7 +556,6 @@ impl Simulator {
                 }
             }
             Action::Pick => self.pick(),
-            Action::LeavePicker => self.picker = None,
         }
     }
 
@@ -569,7 +595,14 @@ impl Simulator {
             Some(Choice::Forget) => self.sensor_now(target, Strap::None),
         }
         self.picker = None;
-        self.show_page(target.page());
+        self.nav.picked(target, self.now);
+    }
+
+    /// To `page` from the face.
+    fn go_to(&mut self, page: Page) {
+        self.left(self.nav.page());
+        self.nav.pressed(Press { button: LogicalButton::Back, long: true }, self.now, self.now, self.pairings(), self.recording());
+        self.nav.take(page, self.now);
     }
 
     fn show_page(&mut self, page: Page) {
@@ -592,7 +625,7 @@ impl Simulator {
     fn reset(&mut self) {
         self.restart = None;
         self.restarted_at = None;
-        self.nav = Nav::with(&Page::ALL);
+        self.nav = Nav::new();
         self.key = None;
         self.picker = None;
         self.workout = WorkoutPage::new();
@@ -662,7 +695,7 @@ impl Simulator {
     fn ring(&mut self) {
         self.ringing_since = Some(self.now);
         self.left(self.nav.page());
-        self.nav = self.nav.to_face();
+        self.nav.ring(self.now);
     }
 
     fn sport(&self) -> Sport {
@@ -674,12 +707,12 @@ impl Simulator {
         if self.session.is_some() {
             return;
         }
-        self.show_page(Page::SportPicker);
+        self.go_to(Page::SportPicker);
         let press = |button| Press { button, long: false };
         while self.nav.sport() != sport {
-            self.nav.pressed(press(LogicalButton::Down), self.now, self.now, Pairings::NONE, None, self.fitted());
+            self.nav.pressed(press(LogicalButton::Down), self.now, self.now, Pairings::NONE, None);
         }
-        self.nav.pressed(press(LogicalButton::Select), self.now, self.now, Pairings::NONE, None, self.fitted());
+        self.nav.pressed(press(LogicalButton::Select), self.now, self.now, Pairings::NONE, None);
     }
 
     fn recording(&self) -> Option<Sport> {
@@ -912,13 +945,15 @@ impl Simulator {
         let core = self.core();
         let next = self.checked.zip(self.minute());
         let ring = next.and_then(|(checked, now)| self.alarms.next_ring(checked, now));
+        let today = ring.filter(|&(_, minutes)| minutes <= u32::from(DAY)).map(|(a, _)| Clock::at(a.at));
+        let look = self.look();
         let (glass, _) = match self.nav.page() {
             Page::Face => pages::compose(
                 &pages::Status {
                     clock: self.clock.map(|c| Clock { h: c.hour, m: c.minute, s: c.second }),
                     date: self.clock.map(|c| Date { year: c.year, month: c.month, day: c.day }),
                     soc_pct: Some(self.charge),
-                    alarm: ring.filter(|&(_, minutes)| minutes <= u32::from(DAY)).map(|(a, _)| Clock { h: a.hour(), m: a.minute(), s: 0 }),
+                    alarm: today,
                     ringing: self.ringing_since.is_some(),
                     missed: self.missed(),
                     see_bluetooth: self.key.is_some() || self.phone == Phone::Fault,
@@ -929,12 +964,16 @@ impl Simulator {
                 locale,
                 faces,
             ),
+            list @ (Page::SportPicker | Page::Utilities | Page::Settings) => {
+                let values = Values { alarms: self.alarms.summary(next), radio: !matches!(self.phone, Phone::Off | Phone::Fault), strap: self.strap != Strap::None, wear: self.wear };
+                self.nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(list, &rows, at, &values, look))
+            }
             Page::Alarms => pages::compose_alarms(&Rows::overview(&self.alarms, ring.map(|(a, _)| a.at)), locale, faces),
             Page::AlarmEditor => {
                 let rings_in = |alarm| next.and_then(|(checked, now)| self.alarms.minutes_to_ring(alarm, checked, now));
                 pages::compose_alarm_editor(&self.editor.view(&self.alarms, rings_in), locale, faces)
             }
-            Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), None, self.look()),
+            Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), self.nav.glance_at(), look),
             Page::Bluetooth => match self.nav.withheld(self.now) {
                 Some(why) => pages::compose_bluetooth_withheld(&self.bluetooth(core.phone), why, locale, faces),
                 None => pages::compose_bluetooth(&self.bluetooth(core.phone), locale, faces),
@@ -947,7 +986,6 @@ impl Simulator {
                 };
                 pages::compose_workout(&workout.titled(self.sport()).with_rower(self.rower_state()), locale, faces)
             }
-            Page::SportPicker => compose_sports(self.nav.sport(), self.look()),
             Page::Picker(_) => pages::compose_picker(&self.picker_view(), locale, faces),
             Page::System => pages::compose_system(&pages::System { wear: self.wear, gps: self.system_gps() }, locale, faces),
             Page::About => {

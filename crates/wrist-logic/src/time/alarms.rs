@@ -188,6 +188,16 @@ const AGAIN: u16 = 1 << 9;
 const PRESENT: u16 = 1 << 8;
 const ON: u16 = 1 << 7;
 
+/// The alarms in a word ([`Alarms::summary`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Summary {
+    NoneSet,
+    /// Every one is off or missed, or there is no clock to ring by.
+    NoneDue,
+    /// The next to ring, however many days away.
+    Next(Alarm),
+}
+
 /// Every alarm, in the order of the day. Too large to pass about by value, and all zero bytes
 /// while empty, so that a static of it takes no flash.
 #[derive(Debug)]
@@ -358,6 +368,17 @@ impl Alarms {
     #[must_use]
     pub fn next_ring(&self, kept: Checked, now: Minute) -> Option<(Alarm, u32)> {
         self.iter().filter_map(|a| self.minutes_to_ring(a, kept, now).map(|m| (a, m))).min_by_key(|&(_, m)| m)
+    }
+
+    /// What there is to say of them all in a word: `at` is the last check and the minute now,
+    /// `None` without a clock.
+    #[must_use]
+    pub fn summary(&self, at: Option<(Checked, Minute)>) -> Summary {
+        match at.and_then(|(kept, now)| self.next_ring(kept, now)) {
+            Some((alarm, _)) => Summary::Next(alarm),
+            None if self.is_empty() => Summary::NoneSet,
+            None => Summary::NoneDue,
+        }
     }
 
     /// Minutes from `now` until `alarm`, one of these, rings, the calendar unmoved: `None` while

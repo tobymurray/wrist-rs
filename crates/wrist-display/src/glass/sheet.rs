@@ -77,13 +77,15 @@ pub struct Look<'a> {
     pub scheme: &'a Scheme,
     pub side: Side,
     pub locale: &'a Locale,
+    /// Back goes to a page under this one, which its heading's arrow says, and not to the face.
+    pub under: bool,
 }
 
 impl<'a> Look<'a> {
     /// The default, with Select and Back on `side`.
     #[must_use]
     pub const fn new(side: Side, locale: &'a Locale) -> Self {
-        Self { scheme: &scheme::CORAL, side, locale }
+        Self { scheme: &scheme::CORAL, side, locale, under: false }
     }
 }
 
@@ -236,6 +238,30 @@ impl<'a> Sheet<'a> {
         };
         let font = fonts.iter().find(|&&font| self.fits(font, baseline, edge, copy)).or(fonts.last());
         self.line(font.copied().unwrap_or(SMALL), baseline, (edge, paint), copy);
+    }
+
+    /// The heading `f` pushes, on the text's edge, after an arrow where a page is under this one
+    /// ([`Look::under`]): with the strip on the left, the arrow goes between the two.
+    pub fn headed(&mut self, font: Font, baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        /// From the text's ink to the arrow's middle, and that over the baseline, whatever the letters.
+        const BESIDE: i32 = 10;
+        const OVER: i32 = 7;
+        let mut line = Line::new();
+        let pushed = f(&mut line);
+        let across = self.edge();
+        if self.look.under {
+            let wide = ink_width(&font, &line);
+            let x = match across {
+                Across::From(x) => x - BESIDE + 2,
+                Across::To(x) => x - wide - BESIDE,
+                Across::Middle(_) | Across::Panel => 0,
+            };
+            self.icon(Icon::Under, (x, baseline - OVER), paint);
+        }
+        self.line(font, baseline, (across, paint), |l| {
+            *l = line;
+            pushed
+        });
     }
 
     /// The strip in `place`'s colour: what Select does, the screen's place among how many, and what
