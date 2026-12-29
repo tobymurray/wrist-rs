@@ -12,11 +12,12 @@ use wrist_ble::policy::plan::PlanHealth;
 use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{Admission as Admits, PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable, HIDE_AFTER};
 use wrist_ble::{Instant, Millis, SixDigits};
+use wrist_display::glass::lists::compose_sports;
 use wrist_display::glass::pages::{
     self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
 };
 use wrist_display::glass::peers::{Row, Sensor};
-use wrist_display::glass::text::Glass;
+use wrist_display::glass::text::{Across, Glass};
 use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::{Editor, Rows};
@@ -395,7 +396,7 @@ impl sim::Watch for Simulator {
         let state = |s: Strap| index(STRAP_STATES.iter().position(|&t| t == if s == Strap::Relinking { Strap::Finding } else { s }));
         View {
             page: self.nav.page().name(),
-            lines: self.glass().lines().map(|l| l.text().to_owned()).collect(),
+            lines: self.lines(),
             buttons: PhysicalButton::ALL.map(|corner| self.wear.map(self.wear.as_drawn(corner)).label()),
             values: vec![
                 self.charge.into(),
@@ -424,6 +425,28 @@ impl sim::Watch for Simulator {
 }
 
 impl Simulator {
+    /// The look of the pages drawn on a sheet.
+    fn look(&self) -> Look<'static> {
+        Look::new(Side::worn(self.wear), &EN_GB)
+    }
+
+    /// What the page says: a list read down, the row chosen marked, then its strip.
+    fn lines(&self) -> Vec<String> {
+        let band = (self.nav.page() == Page::SportPicker).then(|| self.look().scheme.base.reversed().ground);
+        let glass = self.glass();
+        let mut lines: Vec<_> = glass.lines().collect();
+        if band.is_some() {
+            lines.sort_by_key(|l| (matches!(l.across, Across::Middle(_)), l.baseline));
+        }
+        lines
+            .into_iter()
+            .map(|l| {
+                let chosen = band.is_some() && l.paint.map(|p| p.ground) == band;
+                format!("{}{}", if chosen { "> " } else { "" }, l.text())
+            })
+            .collect()
+    }
+
     /// `down` by the buttons' places on the case rather than in the picture.
     fn physical(&self, down: u32) -> u32 {
         PhysicalButton::ALL
@@ -911,7 +934,7 @@ impl Simulator {
                 let rings_in = |alarm| next.and_then(|(checked, now)| self.alarms.minutes_to_ring(alarm, checked, now));
                 pages::compose_alarm_editor(&self.editor.view(&self.alarms, rings_in), locale, faces)
             }
-            Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), None, Look::new(Side::worn(self.wear), locale)),
+            Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), None, self.look()),
             Page::Bluetooth => match self.nav.withheld(self.now) {
                 Some(why) => pages::compose_bluetooth_withheld(&self.bluetooth(core.phone), why, locale, faces),
                 None => pages::compose_bluetooth(&self.bluetooth(core.phone), locale, faces),
@@ -924,7 +947,7 @@ impl Simulator {
                 };
                 pages::compose_workout(&workout.titled(self.sport()).with_rower(self.rower_state()), locale, faces)
             }
-            Page::SportPicker => pages::compose_sports(self.nav.sport(), locale, faces),
+            Page::SportPicker => compose_sports(self.nav.sport(), self.look()),
             Page::Picker(_) => pages::compose_picker(&self.picker_view(), locale, faces),
             Page::System => pages::compose_system(&pages::System { wear: self.wear, gps: self.system_gps() }, locale, faces),
             Page::About => {

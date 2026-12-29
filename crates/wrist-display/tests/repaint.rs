@@ -5,7 +5,7 @@ use wrist_logic::power::ChargeNow;
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_sports, compose_system, render, repaint, About, Bluetooth, Clock, Date, Faces,
+    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_system, render, repaint, About, Bluetooth, Clock, Date, Faces,
     Status, System, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
@@ -144,9 +144,6 @@ fn between_every_page_and_locale() {
                 View::Setting(Draft { of: None, at: 420, days: Days::ONCE, field: Field::Days }),
             ] {
                 frames.push(compose_alarm_editor(&view, l, faces).0);
-            }
-            for sport in Kind::ALL {
-                frames.push(compose_sports(sport, l, faces).0);
             }
             frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, l, faces).0);
             frames.push(compose_about(&About { version: "100.100.100", build: "a-name-longer-than-1", crc: None }, l, faces).0);

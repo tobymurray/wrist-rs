@@ -47,6 +47,7 @@ EXAMPLES = [
 # What an adapter's app does between pages: controls set, buttons and milliseconds, and what the page
 # then says or after `~` does not, `lit` with the light on, or a control's value.
 BETWEEN_PAGES = [
+    ('current', 'a list is read down, the row chosen marked', ['Select', 'Down'], 'start, cardio, > squash, volleyball'),
     ('current', 'the machine of a row being recorded is kept, and the picker says so',
      ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select'], '> forget it, not during a row'),
     ('current', 'until the next press', ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select', 'Up'], 'Back: the list'),

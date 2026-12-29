@@ -8,7 +8,7 @@ use wrist_ble::policy::phone::Ask;
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_alarm_editor, compose_alarms, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
+    compose, compose_about, compose_alarm_editor, compose_alarms, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
     ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, System, Workout,
     ATKINSON, EN_GB,
     POPPINS,
@@ -25,7 +25,6 @@ use wrist_display::glass::symbols::{Mark, Shape};
 use wrist_display::glass::text::{Glass, Placed, Tint};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
 use wrist_display::panel::Rotation;
-use wrist_logic::pages::Kind as Sport;
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::gnss::{Band, Gps, State as Gnss};
 use wrist_logic::workout::Refusal;
@@ -196,9 +195,6 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
     }
     all.extend(system_pages(faces));
-    for sport in Sport::ALL {
-        all.push((format!("sports-{}", sport.word()), compose_sports(sport, &EN_GB, faces)));
-    }
     for (name, page) in alarm_pages(faces) {
         all.push((format!("alarms-{name}"), page));
     }
@@ -596,19 +592,6 @@ fn the_pages_read_right() {
                 assert!(glass.lines().skip(gps).all(|l| l.glyphs().all(|g| g.tint == tint)), "{wear:?} {band:?}");
                 assert_eq!(short, 0, "{wear:?} {band:?}");
             }
-        }
-        for (sport, rows) in [
-            (Sport::Cardio, ["INDOOR ROWING", "> WORKOUT", "SQUASH"]),
-            (Sport::Squash, ["WORKOUT", "> SQUASH", "VOLLEYBALL"]),
-            (Sport::Volleyball, ["SQUASH", "> VOLLEYBALL", "INDOOR ROWING"]),
-            (Sport::Rowing, ["VOLLEYBALL", "> INDOOR ROWING", "WORKOUT"]),
-        ] {
-            let (glass, short) = compose_sports(sport, &EN_GB, faces);
-            assert_eq!(texts(&glass), [&["SPORT"][..], &rows, &["Select chooses"]].concat(), "{sport:?}");
-            assert_eq!(short, 0, "{sport:?}");
-            let px: Vec<_> = glass.lines().map(|l| l.font.face.px).collect();
-            let middle = if sport == Sport::Rowing { faces.id } else { faces.words };
-            assert_eq!(px[1..4], [faces.id.face.px, middle.face.px, faces.id.face.px], "{sport:?}: the middle row the larger where it fits");
         }
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B", "DIRTY"]);

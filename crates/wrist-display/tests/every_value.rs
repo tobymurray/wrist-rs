@@ -3,10 +3,9 @@
 
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
-use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_sports, compose_system, About, Clock, Date, Faces, Short, Status, System, ATKINSON, BUILT_IN, POPPINS};
+use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_system, About, Clock, Date, Faces, Short, Status, System, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
-use wrist_logic::pages::Kind;
 use wrist_logic::gnss::{Band, Gps};
 use wrist_logic::wear::WearOrientation;
 
@@ -134,15 +133,6 @@ fn every_alarm_fits_its_pages() {
             whole(&format!("{} {} in {minutes}", faces.name, l.tag), compose_alarm_editor(&View::List(Rows::default(), Some(minutes)), l, faces));
         }
         whole(&format!("{} {} none", faces.name, l.tag), compose_alarms(&Rows::default(), l, faces));
-    }
-}
-
-#[test]
-fn every_sport_fits_the_sport_picker() {
-    for (faces, l) in FAMILIES.iter().flat_map(|f| BUILT_IN.iter().map(move |l| (f, l))) {
-        for sport in Kind::ALL {
-            whole(&format!("{} {} {sport:?}", faces.name, l.tag), compose_sports(sport, l, faces));
-        }
     }
 }
 

@@ -58,6 +58,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
+use wrist_display::glass::lists::compose_sports;
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::sheet::{Look, Side};
@@ -1380,7 +1381,7 @@ fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, res
         },
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
-        (Page::SportPicker, _) => pages::compose_sports(NAV.lock(|n| n.get().sport()), locale, pages::FACES),
+        (Page::SportPicker, _) => compose_sports(NAV.lock(|n| n.get().sport()), Look::new(Side::worn(settings::worn()), locale)),
         (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
         (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
         (Page::System, _) => pages::compose_system(&pages::System { wear: settings::worn(), gps: gnss::gps() }, locale, pages::FACES),

@@ -522,7 +522,7 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
     (b.glass, b.short)
 }
 
-/// A sport's name: its workout page's title and its row in the sport picker.
+/// The title of a sport's workout page.
 #[must_use]
 pub const fn sport_title(sport: Kind) -> Msg {
     match sport {
@@ -946,20 +946,6 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         PickerScan::Off => Msg::PickerLookAgain,
     };
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, hint));
-    (b.glass, b.short)
-}
-
-/// `sport` under the cursor between the sports before and after it, wrapping, on the sensor
-/// picker's lines.
-#[must_use]
-pub fn compose_sports(sport: Kind, locale: &Locale, faces: &Faces) -> (Glass, Short) {
-    const _: () = assert!(Kind::ALL.len() >= ROWS, "a neighbour would repeat a sport");
-    let mut b = Builder::new();
-    b.at(faces.words, TITLE, |l| locale.message(l, Msg::SportsTitle));
-    for (row, baseline) in [sport.previous(), sport, sport.next()].into_iter().zip(PICKER_ROW) {
-        cursor_row(&mut b, faces, baseline, row == sport, |l| locale.message(l, sport_title(row)));
-    }
-    b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerSelectChooses));
     (b.glass, b.short)
 }
 

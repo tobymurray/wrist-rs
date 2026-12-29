@@ -54,6 +54,17 @@ alarms-select-next = Select: next
 alarms-hold-minute = hold: 1 min
 alarms-select-saves = Select saves
 
+## The list of sports
+
+# Its heading.
+list-start = start
+
+# The sports, as rows.
+sport-cardio = cardio
+sport-squash = squash
+sport-volleyball = volleyball
+sport-rowing = rowing
+
 ## System
 
 # The page's title, in capitals like the other pages'.
@@ -200,16 +211,11 @@ picker-try-again = try again
 picker-forget = forget it
 # Under that page's rows.
 picker-back-to-list = Back: the list
-# Under the list, and the sport picker's: what Select does.
+# Under the list: what Select does.
 picker-select-chooses = Select chooses
 # In that line's place, or "Back: the list"'s, once Select asked for another rower or to forget
 # this one while a row is being recorded.
 picker-held = not during a row
-
-## Choosing a sport, from the face's Select
-
-# The sport picker's title, in capitals like the pages' titles; its rows are the workout pages' titles.
-sports-title = SPORT
 
 ## A workout
 

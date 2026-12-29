@@ -20,7 +20,6 @@
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 gps:searching:83 workout.raw
 //!     cargo run -p wrist-display --example face -- workout stop 72 workout.raw
-//!     cargo run -p wrist-display --example face -- sports squash sports.raw
 //!     cargo run -p wrist-display --example face -- restart 3 restart.raw
 //!     cargo run -p wrist-display --example face -- restart now restart.raw
 //!     cargo run -p wrist-display --example face -- restart turned restart.raw
@@ -32,7 +31,7 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
     Recording, Restart, Status, System, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
@@ -121,7 +120,6 @@ fn usage() -> ! {
     eprintln!("       face workout ready none|off|BPM ROOM-S|unarchived|- clock|log|- [gps:on|gps:off] OUT.raw");
     eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS [gps:STATE] OUT.raw");
     eprintln!("       face workout stop none|off|BPM OUT.raw");
-    eprintln!("       face sports cardio|squash|volleyball OUT.raw     (the sport under the cursor)");
     eprintln!("       face restart now|turned|SECONDS OUT.raw");
     eprintln!("       face stress KIND STEP OUT.raw");
     std::process::exit(2);
@@ -201,10 +199,6 @@ fn main() {
                 s => (Restart::In(s.parse().expect("now, turned or seconds")), Rotation::Upright),
             };
             compose_restart(r, rotation, &EN_GB, FACES)
-        }
-        [page, sport, _] if page == "sports" => {
-            let sport = Kind::from_word(sport.as_bytes()).expect("cardio, squash or volleyball");
-            compose_sports(sport, &EN_GB, FACES)
         }
         [page, wear, band @ .., _] if page == "system" && band.len() <= 2 => {
             let wear = WearOrientation::parse(wear).expect("left, mirrored or inverted");

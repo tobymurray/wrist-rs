@@ -48,6 +48,8 @@ pub const LARGE: Font = Font::new(&faces::ATKINSON_EXTRABOLD_76_FIGURES);
 pub const CLOCK: Font = Font::new(&faces::ATKINSON_EXTRABOLD_54_CLOCK);
 /// Words, and the least for anything read while moving.
 pub const TITLE: Font = ATKINSON.words;
+/// Words beside a larger line, and those too long for [`TITLE`].
+pub const NEAR: Font = Font::new(&incised_text::faces::ATKINSON_BOLD_23_LATIN);
 /// The least for anything.
 pub const SMALL: Font = ATKINSON.id;
 
@@ -223,6 +225,19 @@ impl<'a> Sheet<'a> {
         });
     }
 
+    /// The line `f` pushes, in the first of `fonts` it fits in, else the last.
+    pub fn fitted(&mut self, fonts: &[Font], baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        let mut line = Line::new();
+        let pushed = f(&mut line);
+        let edge = self.edge();
+        let copy = |l: &mut Line| {
+            *l = line;
+            pushed
+        };
+        let font = fonts.iter().find(|&&font| self.fits(font, baseline, edge, copy)).or(fonts.last());
+        self.line(font.copied().unwrap_or(SMALL), baseline, (edge, paint), copy);
+    }
+
     /// The strip in `place`'s colour: what Select does, the screen's place among how many, and what
     /// Back does.
     pub fn strip(&mut self, place: Place, select: Option<Icon>, at: Option<(usize, usize)>, back: Option<Icon>) {
@@ -262,5 +277,22 @@ mod tests {
             let ((r, margin), (l, same)) = (right.room(r), left.room(l));
             assert_eq!((W - l.end..W - l.start, same), (r, margin));
         }
+    }
+
+    #[test]
+    fn a_line_is_as_large_as_fits() {
+        let font = |text: &str| {
+            let mut sheet = Sheet::new(Look::new(Side::Right, &EN_GB));
+            let paint = sheet.base();
+            sheet.fitted(&[TITLE, NEAR, SMALL], 130, paint, |l| l.push_verbatim(text));
+            let (glass, short) = sheet.done();
+            let px = glass.lines().next().unwrap().font.face.px;
+            (px, short)
+        };
+        let [title, near, small] = [TITLE, NEAR, SMALL].map(|f| f.face.px);
+        assert_eq!(font("squash"), (title, 0));
+        assert_eq!(font("indoor rowing"), (near, 0));
+        assert_eq!(font("indoor volleyball"), (small, 0));
+        assert_eq!(font("indoor beach volleyball").0, small);
     }
 }

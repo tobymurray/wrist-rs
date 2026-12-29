@@ -6,6 +6,7 @@ pub mod dump;
 #[allow(clippy::doc_markdown)]
 pub mod faces;
 pub mod icons;
+pub mod lists;
 pub mod pages;
 pub mod peers;
 pub mod scene;
