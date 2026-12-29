@@ -728,11 +728,23 @@ static PRESS_EDGES: AtomicU32 = AtomicU32::new(0);
 static INJECTED: AtomicU32 = AtomicU32::new(0);
 
 const PRESS_QUEUE: usize = 4;
-static PRESS_IN: Channel<CriticalSectionRawMutex, Press, PRESS_QUEUE> = Channel::new();
+static PRESS_IN: Channel<CriticalSectionRawMutex, Sampled, PRESS_QUEUE> = Channel::new();
 
 /// Hand the button task a press, as if released after debouncing; false while the queue is full.
 pub fn inject_press(press: Press) -> bool {
-    PRESS_IN.try_send(press).is_ok()
+    PRESS_IN.try_send(Sampled::Press(press)).is_ok()
+}
+
+/// Hand the button task the next step of a scroll whose first press was injected; false while the
+/// queue is full.
+pub fn inject_repeat(button: wrist_logic::pages::LogicalButton) -> bool {
+    PRESS_IN.try_send(Sampled::Repeat(button)).is_ok()
+}
+
+/// [`Nav::scrolls`], as the watch is now.
+fn scrolls(down_ms: u64) -> bool {
+    let (ringing, restarting) = (alarm::ringing(), RESTART.load(Ordering::Relaxed) != 0);
+    NAV.lock(|n| n.get().scrolls(down_ms, ringing, restarting))
 }
 
 /// Where the wearer is among the pages.
@@ -974,8 +986,9 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
     // The light's end while "Stop?" holds it.
     let mut stop_lit: Option<Instant> = None;
     let mut compare_lit = false;
-    // When the hold began.
+    // When the hold began, and an injected one if it may scroll.
     let mut held_from = 0;
+    let mut injected_from = None;
     loop {
         watchdog::refresh();
         let down = buttons_down();
@@ -983,7 +996,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         if !was_held {
             held_from = now_ms();
         }
-        match buttons.sample(down, settings::worn()) {
+        match buttons.sample(down, settings::worn(), scrolls(held_from)) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
                 if !press.long {
@@ -991,6 +1004,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 }
                 on_press(uart, press, Pushed { down_ms: held_from, made_ms: now_ms().saturating_sub(buttons.pressed_ms_ago()) }, false, &mut light_until, compare_lit);
             }
+            Sampled::Repeat(button) => on_repeat(uart, button, &mut light_until),
             Sampled::Countdown(left) => {
                 backlight(true);
                 light_until = None;
@@ -1025,9 +1039,17 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
             }
         }
         // Injected presses never touch the hold count, so they cannot reach the reset.
-        while let Ok(press) = PRESS_IN.try_receive() {
-            INJECTED.fetch_add(1, Ordering::Relaxed);
-            on_press(uart, press, Pushed::at(now_ms()), true, &mut light_until, compare_lit);
+        while let Ok(given) = PRESS_IN.try_receive() {
+            match given {
+                Sampled::Press(press) => {
+                    INJECTED.fetch_add(1, Ordering::Relaxed);
+                    let from = now_ms();
+                    injected_from = scrolls(from).then_some(from);
+                    on_press(uart, press, Pushed::at(from), true, &mut light_until, compare_lit);
+                }
+                Sampled::Repeat(button) if injected_from.is_some_and(scrolls) => on_repeat(uart, button, &mut light_until),
+                _ => injected_from = None,
+            }
             stop_released();
         }
         if was_held && !buttons.held() {
@@ -1164,6 +1186,16 @@ fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_unti
         uart.write_line(": face lit for 3 s");
     }
     move_by(uart, press, pushed, lit);
+}
+
+/// A held Up or Down's next step, its first having been a press: the pages' move, and a light the
+/// press lit kept on.
+fn on_repeat(uart: Uart, button: wrist_logic::pages::LogicalButton, light_until: &mut Option<Instant>) {
+    looked();
+    if light_until.is_some() {
+        *light_until = Some(Instant::now() + LIT_FOR);
+    }
+    move_by(uart, Press { button, long: false }, Pushed::at(now_ms()), lcd::light_on());
 }
 
 /// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),

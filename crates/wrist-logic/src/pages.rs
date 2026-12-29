@@ -51,8 +51,7 @@ impl LogicalButton {
     }
 }
 
-/// A debounced press: short on release, long once held past a short press
-/// ([`crate::buttons`]).
+/// A debounced press, short or long ([`crate::buttons`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Press {
     pub button: LogicalButton,
@@ -667,6 +666,13 @@ impl Nav {
     #[must_use]
     pub const fn page(&self) -> Page {
         self.up.page
+    }
+
+    /// A button held since `down_ms` may scroll: the page up is still the one it was meant for, with
+    /// no alarm `ringing` nor the screen of a watch `restarting` over it.
+    #[must_use]
+    pub const fn scrolls(&self, down_ms: u64, ringing: bool, restarting: bool) -> bool {
+        self.meant(down_ms) && !ringing && !restarting
     }
 
     /// A button that went down at `down_ms` was meant for the page up: but by presses, it has not
@@ -1778,6 +1784,14 @@ mod tests {
                 assert_eq!(nav.arrive(back, down, made, None, None).taker, Taker::Pages, "{down}, long {long}");
             }
         }
+    }
+
+    #[test]
+    fn a_hold_scrolls_only_the_page_it_was_meant_for() {
+        let mut nav = Nav::new();
+        assert!(nav.scrolls(0, false, false) && !nav.scrolls(0, true, false) && !nav.scrolls(0, false, true));
+        nav.show(Page::Bluetooth, 1_000);
+        assert!(!nav.scrolls(1_000, false, false) && nav.scrolls(1_000 + SEEN_MS, false, false));
     }
 
     /// The console's profile is measured on the face, with nothing to give back.

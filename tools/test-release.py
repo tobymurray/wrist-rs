@@ -1011,6 +1011,9 @@ class GateScript(unittest.TestCase):
                 return 'n'
             if 'Back until' in prompt:
                 watch['page'] = 'face'
+            elif 'Down held until' in prompt:
+                watch['page'] = 'face'
+                watch['out'].append('[button] held: restarting in 3 s; let go to cancel\n[button] let go: the reset is cancelled\n')
             elif 'Back held' in prompt:
                 watch['page'] = 'face'
                 watch['out'].append('[button] long press Back: 1000 ms\n[page] face\n')
@@ -1039,6 +1042,11 @@ class GateScript(unittest.TestCase):
         def command(_, text):
             if text.startswith('page light'):
                 watch['light'] = text == 'page light on'
+            elif text == 'press down hold 5':
+                for _ in range(5):
+                    at = cycle.index(watch['page']) + 1 if watch['page'] in cycle else 0
+                    watch['page'] = cycle[at % len(cycle)]
+                    watch['out'].append(f'[page] {watch["page"]}\n')
             elif text == 'alarm test':
                 watch['out'].append('[alarm] ringing\n')
 

@@ -51,7 +51,6 @@ alarms-delete = delete
 alarms-new-title = NEW ALARM
 alarms-edit-title = EDIT ALARM
 alarms-select-next = Select: next
-alarms-hold-minute = hold: 1 min
 alarms-select-saves = Select saves
 
 ## The lists of pages

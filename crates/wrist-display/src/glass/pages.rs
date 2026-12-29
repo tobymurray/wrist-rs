@@ -1082,8 +1082,7 @@ pub fn compose_alarm_editor(view: &View, locale: &Locale, faces: &Faces) -> (Gla
             });
             b.at(faces.id, ALARM_HINT, |l| {
                 locale.message(l, match draft.field {
-                    Field::Hour => Msg::AlarmsSelectNext,
-                    Field::Minute => Msg::AlarmsHoldMinute,
+                    Field::Hour | Field::Minute => Msg::AlarmsSelectNext,
                     Field::Days => Msg::AlarmsSelectSaves,
                 })
             });

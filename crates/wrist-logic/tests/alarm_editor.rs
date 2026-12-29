@@ -45,9 +45,11 @@ impl Watch {
 }
 
 #[test]
-fn half_past_seven_once_is_nine_presses_from_no_alarms() {
+fn half_past_seven_once_is_set_from_no_alarms() {
     let mut w = Watch::with(&[]);
-    w.short(&[Select, Up, Up, Up, Up, Up, Up, Select, Select]);
+    w.short(&[Select]);
+    w.short(&[Up; 30]);
+    w.short(&[Select, Select]);
     assert_eq!(w.list(), [(450, true, Days::ONCE)]);
     assert_eq!(w.editor, Some(Editor::List(ListRow::At(450))), "back on the list, on the alarm set");
 }
@@ -64,20 +66,11 @@ fn up_and_down_change_the_field_and_wrap_within_it() {
     assert_eq!(w.draft().at, 0, "a long press leaves the hour");
 
     w.short(&[Select, Down]);
-    assert_eq!(w.draft().at, 55, "the hour does not move with it");
+    assert_eq!(w.draft().at, 59, "the hour does not move with it");
     w.short(&[Up, Up]);
+    assert_eq!(w.draft().at, 1);
     w.press(Up, true);
-    w.press(Up, true);
-    assert_eq!(w.draft().at, 7);
-    w.short(&[Up]);
-    assert_eq!(w.draft().at, 10, "to the next five");
-    w.press(Down, true);
-    assert_eq!(w.draft().at, 9);
-    w.short(&[Down]);
-    assert_eq!(w.draft().at, 5);
-    w.short(&[Down]);
-    w.press(Down, true);
-    assert_eq!(w.draft().at, 59);
+    assert_eq!(w.draft().at, 1, "nor does a long press move the minute");
 
     w.short(&[Select]);
     for days in [Days::EVERY_DAY, Days::WEEKDAYS, Days::WEEKENDS, Days::ONCE] {
@@ -89,26 +82,10 @@ fn up_and_down_change_the_field_and_wrap_within_it() {
 }
 
 #[test]
-fn every_minute_is_a_few_presses_away() {
-    for minute in 0..60 {
-        let mut w = Watch::with(&[]);
-        w.short(&[Select]);
-        let up = minute <= 30;
-        let mut presses = 0;
-        while w.draft().at != 420 + minute {
-            let away = if up { minute - w.draft().at % 60 } else { (w.draft().at + 60 - minute) % 60 };
-            w.press(if up { Up } else { Down }, away < 5);
-            presses += 1;
-        }
-        assert!(presses <= 9, "{minute}: {presses}");
-    }
-}
-
-#[test]
 fn back_goes_back_a_field_and_from_the_hour_keeps_nothing() {
     let mut w = Watch::with(&[(8, 0, Days::EVERY_DAY)]);
     w.short(&[Select, Up, Select, Up, Select, Down, Back, Back]);
-    assert_eq!(w.draft(), Draft { of: None, at: 485, days: Days::EVERY_DAY, field: Field::Hour }, "what was set stays set");
+    assert_eq!(w.draft(), Draft { of: None, at: 481, days: Days::EVERY_DAY, field: Field::Hour }, "what was set stays set");
     w.short(&[Back]);
     assert_eq!(w.editor, Some(Editor::List(ListRow::New)));
     w.short(&[Back]);
@@ -238,4 +215,11 @@ fn turning_one_off_keeps_it_where_it_is() {
     assert_eq!(change, Some(Change::Set(Alarm { on: false, ..alarm }, None)));
     change.unwrap().apply(&mut w.alarms);
     assert_eq!(w.alarms.len(), 1);
+}
+
+#[test]
+fn moving_the_hour_leaves_the_minute() {
+    let mut w = Watch::with(&[(7, 45, Days::EVERY_DAY)]);
+    w.short(&[Down, Select, Down, Select, Up]);
+    assert_eq!((w.draft().field, w.draft().at), (Field::Hour, 8 * 60 + 45));
 }

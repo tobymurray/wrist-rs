@@ -237,7 +237,7 @@ impl sim::Watch for Simulator {
 
     fn boot() -> Self {
         let mut buttons = Buttons::new();
-        buttons.sample(0, WearOrientation::LeftWrist);
+        buttons.sample(0, WearOrientation::LeftWrist, false);
         Self {
             now: 0,
             clock: None,
@@ -283,18 +283,23 @@ impl sim::Watch for Simulator {
         self.now = now;
         if self.restarted_at.is_some() {
             self.buttons = Buttons::new();
-            self.buttons.sample(self.physical(down), self.wear);
+            self.buttons.sample(self.physical(down), self.wear, false);
             return;
         }
         let was_held = self.buttons.held();
         if !was_held {
             self.held_from = now;
         }
-        match self.buttons.sample(self.physical(down), self.wear) {
+        let scrolls = self.nav.scrolls(self.held_from, self.ringing_since.is_some(), self.restart.is_some());
+        match self.buttons.sample(self.physical(down), self.wear, scrolls) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
                 self.note = "";
                 self.press(press, now.saturating_sub(self.buttons.pressed_ms_ago()));
+            }
+            Sampled::Repeat(button) => {
+                self.lit_until = self.lit_until.map(|_| now + LIT_FOR_MS);
+                self.move_by(Press { button, long: false }, now, now);
             }
             Sampled::Countdown(left) => {
                 self.lit_until = None;
@@ -482,7 +487,7 @@ impl Simulator {
         self.move_by(press, self.held_from, made);
     }
 
-    /// The pages' move for a press.
+    /// The pages' move for a press, or for a held Up or Down's next step.
     fn move_by(&mut self, press: Press, down: u64, made: u64) {
         let (pairings, recording) = (self.pairings(), self.recording());
         let Arrival { left, up, taker } = self.nav.arrive(press, down, self.now, pairings, recording);

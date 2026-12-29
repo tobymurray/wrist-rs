@@ -884,6 +884,18 @@ class Gate:
                 short(button, f'[page] {page}')
             expect(press('Back', '[page] face', 'long'), 'Back held a second, then let go: [page] face')
 
+        def held():
+            mark = len(console.text())
+            console.send('press down hold 5')
+            steps = r'[\s\S]*?'.join(re.escape(f'[page] {cycle[at % len(cycle)]}') for at in range(5))
+            self.check(8, console.wait(steps, 5, mark), '`press down hold 5` moves five glances')
+            short('Back', '[page] face')
+            self.ask(8, 'hold Down on the face, let go before 7 s: after half a second the glances go by, and stop as it is let go?', console.unbroken)
+            self.ask(8, 'the same setting an alarm\'s minute: the minutes go by, and stop as it is let go?', console.unbroken)
+            expect(r'\[button\] held: restarting in \d+ s[\s\S]*?\[button\] let go: the reset is cancelled',
+                   'Down held until the countdown shows, at 7 s, then let go')
+            self.do(8, 'hold Back a second, so the watch shows the face')
+
         def left_alone(moves, page, wait, seen):
             mark = len(console.text())
             for button, to in moves:
@@ -913,6 +925,7 @@ class Gate:
         try:
             whole(lights)
             whole(pages)
+            whole(held)
             whole(lambda: left_alone([('Down', page) for page in cycle], 'battery', 30, 'the charge, its level and on USB'))
             whole(lambda: left_alone(about, 'about', 60,
                                      f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}'))

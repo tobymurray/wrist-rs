@@ -63,6 +63,7 @@ BETWEEN_PAGES = [
     ('current', 'the pairing window outlives the radio',
      ['page bluetooth', 'hold Select', 'phone=radio off', 'phone=none connected'], 'pair by 00:03'),
     ('current', 'a button let go as the watch restarts counts from its next press', ['10050 Down', 3000, 'Down'], 'HEART RATE'),
+    ('current', 'Down held steps on, eight a second', ['1030 Down'], 'none set'),
     ('current', 'Up opens the utilities, the settings last', ['Up', 'Up'], '> settings'),
     ('current', 'Back goes back one step', ['Up', 'Up', 'Select', 'Down', 'Back'], '> settings'),
     ('current', 'and a held Back to the face', ['Up', 'Up', 'Select', 'hold Back'], '00:00'),
