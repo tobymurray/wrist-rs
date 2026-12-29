@@ -1,22 +1,164 @@
-Left Settings Open(About): 8b5e7e38db161fd3
-Left Settings Open(Picker(HeartRate)): 6645fc15d46dce95
-Left Settings Open(Picker(Rower)): eb08686ef2764f9b
-Left Settings Open(System): e5bc9954263e5bb3
-Left SportPicker Sport(Cardio): fdcd5615e26d7648
-Left SportPicker Sport(Rowing): db8a75a14bb0503c
-Left SportPicker Sport(Squash): fd75b07abadb21c4
-Left SportPicker Sport(Volleyball): c6117b1aee21e68c
-Left Utilities Open(AlarmEditor): b07e7bd36f9374ea
-Left Utilities Open(Bluetooth): 9e45347b5ddf48ad
-Left Utilities Open(Settings): df0261d0b0a6c81a
-Right Settings Open(About): 06b2a39b4387c72b
-Right Settings Open(Picker(HeartRate)): 2d820d771bb38eb9
-Right Settings Open(Picker(Rower)): cbbc1c9e365a3c7b
-Right Settings Open(System): fce4463fce92e5eb
-Right SportPicker Sport(Cardio): f77032677350c502
-Right SportPicker Sport(Rowing): cd32052eb402d6c2
-Right SportPicker Sport(Squash): caf8451cef595c34
-Right SportPicker Sport(Volleyball): 16ff4459529604f6
-Right Utilities Open(AlarmEditor): 53bac7aa2304e498
-Right Utilities Open(Bluetooth): 276c38f54300625b
-Right Utilities Open(Settings): e7497b0cdb8cc28a
+Band 0: 12aecb1ae4370977
+Band 1: e7fceb049584204c
+Horizon 0: 8add499fd0ae54ff
+Horizon 1: 3fa63979439e73c8
+Horizon 2: 2f90897ba7646b3e
+Horizon 3: 345f90ed7add7b75
+Horizon 4: f02c068dedbf4623
+Left Advanced(Every) Setting(Every, Band), GPS on foot: 8ae2abd9948387f2
+Left Advanced(Every) Setting(Every, Band), as supplied: 4a55d724247e10c4
+Left Advanced(Every) Setting(Every, Horizon), GPS on foot: 30869465fe724035
+Left Advanced(Every) Setting(Every, Horizon), as supplied: 274e572e3b52092f
+Left Advanced(Every) Setting(Every, Movement), GPS on foot: f6688cf8fe0ee7fa
+Left Advanced(Every) Setting(Every, Movement), as supplied: 1f17c71a7642b9dc
+Left Advanced(Every) Setting(Every, Route), GPS on foot: 09cabe989ec16ead
+Left Advanced(Every) Setting(Every, Route), as supplied: 1f12fdbc2b1152cc
+Left Advanced(Every) Setting(Every, Signal), GPS on foot: 13cbd37119e69954
+Left Advanced(Every) Setting(Every, Signal), as supplied: d08dd67037f79eae
+Left Advanced(Every) UseDefault(Every), GPS on foot: 9f2eebaa14213831
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), GPS on foot: 676b8bd7dafab1e6
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), as supplied: 676b8bd7dafab1e6
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), GPS on foot: c08daf4276493a8a
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), as supplied: c08daf4276493a8a
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), GPS on foot: ea551ccd768bd23c
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), as supplied: ea551ccd768bd23c
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Route), GPS on foot: 334824f4b4718954
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Route), as supplied: 1d99067e65d3ac25
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), GPS on foot: edd3e497111d3603
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), as supplied: edd3e497111d3603
+Left SetUp(Every) Mode(Every), GPS on foot: 9ec404a782a2b8af
+Left SetUp(Every) Mode(Every), as supplied: 1a0d5a48ea86b5ff
+Left SetUp(Every) Open(Advanced(Every)), GPS on foot: cf1b5bdb35003886
+Left SetUp(Every) Open(Advanced(Every)), as supplied: 56817a1f04ef8b68
+Left SetUp(Every) UseDefault(Every), GPS on foot: 0783ba31c31458cd
+Left SetUp(Sport(Cardio)) Mode(Sport(Cardio)), GPS on foot: f3d740f15b87e006
+Left SetUp(Sport(Cardio)) Mode(Sport(Cardio)), as supplied: 79c34e59a849cb86
+Left SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), GPS on foot: b7918d6d09efed98
+Left SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), as supplied: b7918d6d09efed98
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 0949de692b326a05
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 0dda81eb9b82a626
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 0949de692b326a05
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 0dda81eb9b82a626
+Left SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 506160871f9e4c7b
+Left SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 506160871f9e4c7b
+Left SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: ff06f59fbd8d8aa2
+Left SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: ff06f59fbd8d8aa2
+Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: c46f53b5dd72e929
+Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: c46f53b5dd72e929
+Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: e33f554691c297f9
+Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: e33f554691c297f9
+Left Settings Open(About), GPS on foot: 424a0673f60d4237
+Left Settings Open(About), GPS on foot: 8b5e7e38db161fd3
+Left Settings Open(About), as supplied: 424a0673f60d4237
+Left Settings Open(About), as supplied: 8b5e7e38db161fd3
+Left Settings Open(Picker(HeartRate)), GPS on foot: 6645fc15d46dce95
+Left Settings Open(Picker(HeartRate)), GPS on foot: f305287ed80c8370
+Left Settings Open(Picker(HeartRate)), as supplied: 6645fc15d46dce95
+Left Settings Open(Picker(HeartRate)), as supplied: f305287ed80c8370
+Left Settings Open(Picker(Rower)), GPS on foot: eb08686ef2764f9b
+Left Settings Open(Picker(Rower)), GPS on foot: ffef80cd0afe9dfa
+Left Settings Open(Picker(Rower)), as supplied: eb08686ef2764f9b
+Left Settings Open(Picker(Rower)), as supplied: ffef80cd0afe9dfa
+Left Settings Open(SetUp(Every)), GPS on foot: a4b9a8cc2306e9f4
+Left Settings Open(SetUp(Every)), as supplied: f1ffd8dda1bfba44
+Left Settings Open(System), GPS on foot: 956044990896fca7
+Left Settings Open(System), GPS on foot: e5bc9954263e5bb3
+Left Settings Open(System), as supplied: 956044990896fca7
+Left Settings Open(System), as supplied: e5bc9954263e5bb3
+Left SportPicker Sport(Cardio), GPS on foot: 9f47f53985f6529e
+Left SportPicker Sport(Cardio), as supplied: e07985d7069cd8c6
+Left SportPicker Sport(Rowing), GPS on foot: db8a75a14bb0503c
+Left SportPicker Sport(Rowing), as supplied: db8a75a14bb0503c
+Left SportPicker Sport(Squash), GPS on foot: fd75b07abadb21c4
+Left SportPicker Sport(Squash), as supplied: fd75b07abadb21c4
+Left SportPicker Sport(Volleyball), GPS on foot: c6117b1aee21e68c
+Left SportPicker Sport(Volleyball), as supplied: c6117b1aee21e68c
+Left Utilities Open(AlarmEditor), GPS on foot: b07e7bd36f9374ea
+Left Utilities Open(AlarmEditor), as supplied: b07e7bd36f9374ea
+Left Utilities Open(Bluetooth), GPS on foot: 9e45347b5ddf48ad
+Left Utilities Open(Bluetooth), as supplied: 9e45347b5ddf48ad
+Left Utilities Open(Settings), GPS on foot: df0261d0b0a6c81a
+Left Utilities Open(Settings), as supplied: df0261d0b0a6c81a
+Movement 0: 14f8e126a4b79bc7
+Movement 1: 83e7bac63f34d957
+Right Advanced(Every) Setting(Every, Band), GPS on foot: 2674bbace3098136
+Right Advanced(Every) Setting(Every, Band), as supplied: c09c81e0fca6a5e8
+Right Advanced(Every) Setting(Every, Horizon), GPS on foot: 022dd30f12182863
+Right Advanced(Every) Setting(Every, Horizon), as supplied: 33ac5d9f130202e1
+Right Advanced(Every) Setting(Every, Movement), GPS on foot: c74758121442ad20
+Right Advanced(Every) Setting(Every, Movement), as supplied: 427469abae2902fa
+Right Advanced(Every) Setting(Every, Route), GPS on foot: fc555dbbf0705fb7
+Right Advanced(Every) Setting(Every, Route), as supplied: a94aaa4d83980700
+Right Advanced(Every) Setting(Every, Signal), GPS on foot: 073868d838b9e1f6
+Right Advanced(Every) Setting(Every, Signal), as supplied: 1399434e14c4ebc0
+Right Advanced(Every) UseDefault(Every), GPS on foot: bfc5b265decf5ed1
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), GPS on foot: 828512a65526f22a
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), as supplied: 828512a65526f22a
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), GPS on foot: aa399dfcec41c5d0
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), as supplied: aa399dfcec41c5d0
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), GPS on foot: ab329f200903cbaa
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), as supplied: ab329f200903cbaa
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Route), GPS on foot: 9f49ee08cd98450e
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Route), as supplied: 037466edd2de3d45
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), GPS on foot: 9a9de0a2a3366f41
+Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), as supplied: 9a9de0a2a3366f41
+Right SetUp(Every) Mode(Every), GPS on foot: deff876d3b2f5b8f
+Right SetUp(Every) Mode(Every), as supplied: b1e4c6e238460083
+Right SetUp(Every) Open(Advanced(Every)), GPS on foot: c1b0bd73b9c92be0
+Right SetUp(Every) Open(Advanced(Every)), as supplied: 731dc83ca6f5e63e
+Right SetUp(Every) UseDefault(Every), GPS on foot: 089d9f948d3603b3
+Right SetUp(Sport(Cardio)) Mode(Sport(Cardio)), GPS on foot: 3fec7f856c4acc44
+Right SetUp(Sport(Cardio)) Mode(Sport(Cardio)), as supplied: 176fc89815021b14
+Right SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), GPS on foot: 3bc33ae77003237c
+Right SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), as supplied: 3bc33ae77003237c
+Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 2bb5407aedb940f6
+Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: cbc8c78c13cf2e1b
+Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 2bb5407aedb940f6
+Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: cbc8c78c13cf2e1b
+Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 31286bce79e88e55
+Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 31286bce79e88e55
+Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 673b540ef423a6c6
+Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 673b540ef423a6c6
+Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 9eafc9cea1c28b27
+Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 9eafc9cea1c28b27
+Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 910eec74307a3d37
+Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 910eec74307a3d37
+Right Settings Open(About), GPS on foot: 06b2a39b4387c72b
+Right Settings Open(About), GPS on foot: d3f481803e75a8c9
+Right Settings Open(About), as supplied: 06b2a39b4387c72b
+Right Settings Open(About), as supplied: d3f481803e75a8c9
+Right Settings Open(Picker(HeartRate)), GPS on foot: 2d820d771bb38eb9
+Right Settings Open(Picker(HeartRate)), GPS on foot: 805f3c3132b6f65a
+Right Settings Open(Picker(HeartRate)), as supplied: 2d820d771bb38eb9
+Right Settings Open(Picker(HeartRate)), as supplied: 805f3c3132b6f65a
+Right Settings Open(Picker(Rower)), GPS on foot: 2d28baaeff6903f2
+Right Settings Open(Picker(Rower)), GPS on foot: cbbc1c9e365a3c7b
+Right Settings Open(Picker(Rower)), as supplied: 2d28baaeff6903f2
+Right Settings Open(Picker(Rower)), as supplied: cbbc1c9e365a3c7b
+Right Settings Open(SetUp(Every)), GPS on foot: 415f74e0b8369272
+Right Settings Open(SetUp(Every)), as supplied: a70f48ed411ade22
+Right Settings Open(System), GPS on foot: 04dd48cf213896ab
+Right Settings Open(System), GPS on foot: fce4463fce92e5eb
+Right Settings Open(System), as supplied: 04dd48cf213896ab
+Right Settings Open(System), as supplied: fce4463fce92e5eb
+Right SportPicker Sport(Cardio), GPS on foot: c777b17359ed5944
+Right SportPicker Sport(Cardio), as supplied: cb950dd69aa20304
+Right SportPicker Sport(Rowing), GPS on foot: cd32052eb402d6c2
+Right SportPicker Sport(Rowing), as supplied: cd32052eb402d6c2
+Right SportPicker Sport(Squash), GPS on foot: caf8451cef595c34
+Right SportPicker Sport(Squash), as supplied: caf8451cef595c34
+Right SportPicker Sport(Volleyball), GPS on foot: 16ff4459529604f6
+Right SportPicker Sport(Volleyball), as supplied: 16ff4459529604f6
+Right Utilities Open(AlarmEditor), GPS on foot: 53bac7aa2304e498
+Right Utilities Open(AlarmEditor), as supplied: 53bac7aa2304e498
+Right Utilities Open(Bluetooth), GPS on foot: 276c38f54300625b
+Right Utilities Open(Bluetooth), as supplied: 276c38f54300625b
+Right Utilities Open(Settings), GPS on foot: e7497b0cdb8cc28a
+Right Utilities Open(Settings), as supplied: e7497b0cdb8cc28a
+Route 0: 12ac9b33bc14665e
+Route 1: af1028e81624fddb
+Signal 0: 566f0ce60c2a33a1
+Signal 1: 9c3bc32c99da8aeb
+Signal 2: bddd17b1fd4c0b05
+Signal 3: 9ab9ad5ed3acfc64
+Signal 4: 73859aaf4535e7a7

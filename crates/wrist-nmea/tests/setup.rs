@@ -51,7 +51,6 @@ fn each_command_waits_for_the_last_ones_acknowledgement() {
         (20, "PAIR001,003,0"),
         (30, "PAIR001,104,0"),
         (40, "PAIR001,002,0"),
-        (50, "PAIR001,382,0"),
     ] {
         let now = drain(&mut startup, at);
         assert_eq!(now.len(), 1, "one at a time: {now:?}");
@@ -68,7 +67,7 @@ fn each_command_waits_for_the_last_ones_acknowledgement() {
     );
     assert_eq!(
         all,
-        sent(&["PAIR382,1", "PAIR003", "PAIR104,0", "PAIR002", "PAIR382,0", "PAIR004"])
+        sent(&["PAIR382,1", "PAIR003", "PAIR104,0", "PAIR002", "PAIR004"])
     );
     assert_eq!(
         drain(&mut startup, 70),
@@ -113,7 +112,6 @@ fn the_trim_and_aiding_follow_the_setup_and_a_request_after_it_is_answered() {
         "PAIR001,003,0",
         "PAIR001,104,0",
         "PAIR001,002,0",
-        "PAIR001,382,0",
         "PAIR010,1,-1",
     ] {
         startup.note(&ack(body));

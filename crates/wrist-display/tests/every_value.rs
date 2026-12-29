@@ -3,10 +3,9 @@
 
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
-use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_system, About, Clock, Date, Faces, Short, Status, System, ATKINSON, BUILT_IN, POPPINS};
+use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_system, About, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
-use wrist_logic::gnss::{Band, Gps};
 use wrist_logic::wear::WearOrientation;
 
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
@@ -94,12 +93,7 @@ fn every_alarm_fits_the_face_below_the_widest_lines() {
 fn every_wear_fits_the_system_page() {
     for (faces, l) in FAMILIES.iter().flat_map(|f| BUILT_IN.iter().map(move |l| (f, l))) {
         for wear in WearOrientation::ALL {
-            let tracking = [None, Some(Band::Dual), Some(Band::L1)];
-            let gps = Band::ALL.into_iter().flat_map(|chosen| tracking.map(|tracking| Some(Gps { chosen, tracking })));
-            for gps in [None].into_iter().chain(gps) {
-                let what = format!("{} {} {} {gps:?}", faces.name, l.tag, wear.name());
-                whole(&what, compose_system(&System { wear, gps }, l, faces));
-            }
+            whole(&format!("{} {} {}", faces.name, l.tag, wear.name()), compose_system(wear, l, faces));
         }
     }
 }

@@ -523,11 +523,19 @@ pub mod pair {
     pub const POWER_ON: u16 = 2;
     pub const POWER_OFF: u16 = 3;
     pub const HOT_START: u16 = 4;
+    /// The weakest signal used.
+    pub const SIGNAL: u16 = 58;
     /// 1 for L1 and L5, 0 for L1 alone.
     pub const DUAL_BAND: u16 = 104;
     /// 1 keeps the receiver out of its own sleep.
     pub const SLEEP_LOCK: u16 = 382;
     pub const RATE: u16 = 62;
+    /// The lowest satellite used.
+    pub const HORIZON: u16 = 72;
+    /// What the receiver takes the wearer to be doing.
+    pub const MOVEMENT: u16 = 80;
+    /// Those a setting sends, whose every answer is told.
+    pub const SET: [u16; 3] = [SIGNAL, HORIZON, MOVEMENT];
     pub const TIME: u16 = 590;
     pub const LOCATION: u16 = 600;
 }
@@ -571,7 +579,7 @@ pub enum Due {
 /// What [`Aiding::note`] finds worth telling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
-    /// A command's acknowledgement: a failure, or how the receiver took aiding.
+    /// A command's acknowledgement: a failure, or how the receiver took aiding or a setting.
     Answer { command: u16, result: u8 },
     /// Every sentence not read is off.
     Trimmed,
@@ -608,7 +616,7 @@ impl Aiding {
             }
             _ => {}
         }
-        (result != 0 || Want::ALL.iter().any(|w| w.command() == command)).then_some(Told::Answer { command, result })
+        (result != 0 || Want::ALL.iter().any(|w| w.command() == command) || pair::SET.contains(&command)).then_some(Told::Answer { command, result })
     }
 
     /// The next step to take now, once each.
@@ -640,14 +648,13 @@ pub struct Step {
 /// `AirohaBase::powerOn` does.
 pub const POWER_ON_WAIT_MS: u64 = 1000;
 
-/// Stock's single-band setup (`GpsAiroha::enable`), with the waits of `AirohaAG3335M.cpp`, then the
-/// sleep lock released after power-on as stock's dual-band setup does.
-pub const L1_ONLY: [Step; 6] = [
+/// Stock's single-band setup (`GpsAiroha::enable`), with the waits of `AirohaAG3335M.cpp`, keeping
+/// the sleep lock, since a receiver asleep on L1 takes no command.
+pub const L1_ONLY: [Step; 5] = [
     Step { command: pair::SLEEP_LOCK, value: Some(1), wait_ms: 500 },
     Step { command: pair::POWER_OFF, value: None, wait_ms: 1000 },
     Step { command: pair::DUAL_BAND, value: Some(0), wait_ms: 500 },
     Step { command: pair::POWER_ON, value: None, wait_ms: 1000 },
-    Step { command: pair::SLEEP_LOCK, value: Some(0), wait_ms: 500 },
     Step { command: pair::HOT_START, value: None, wait_ms: 5000 },
 ];
 
@@ -826,6 +833,24 @@ impl Command {
     #[must_use]
     pub fn rate(kind: Kind, every: u8) -> Self {
         Self::new(pair::RATE, format_args!(",{},{every}", kind as u8))
+    }
+
+    /// `$PAIR058`: satellites weaker than `db` are not used, from 9 to 37.
+    #[must_use]
+    pub fn signal(db: u8) -> Self {
+        Self::new(pair::SIGNAL, format_args!(",{}", db.clamp(9, 37)))
+    }
+
+    /// `$PAIR072`: satellites lower than `degrees` above the horizon are not used.
+    #[must_use]
+    pub fn horizon(degrees: u8) -> Self {
+        Self::new(pair::HORIZON, format_args!(",{}", degrees.min(90)))
+    }
+
+    /// `$PAIR080`: the navigation mode, 0 for any movement and 1 for a run or a walk.
+    #[must_use]
+    pub fn movement(mode: u8) -> Self {
+        Self::new(pair::MOVEMENT, format_args!(",{mode}"))
     }
 
     /// `$PAIR590`: the UTC date and time, `(year, month, day, hour, minute, second)`.

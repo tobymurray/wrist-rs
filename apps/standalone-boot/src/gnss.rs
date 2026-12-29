@@ -14,8 +14,9 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_logic::debrief::Receiver;
-use wrist_logic::gnss::{Band, Gps, Heard, State};
+use wrist_logic::gnss::{Band, Heard, State};
 use wrist_logic::time::backup::Reference;
+use wrist_logic::tuning::{Scope, Setting};
 use wrist_nmea::{Command, Degrees, Due, Fix, Kind, Lines, Next, Note, Sentence, Startup, Taker, Told, Want};
 
 use crate::uart::Uart;
@@ -40,6 +41,8 @@ pub struct Pins {
 /// Whether the receiver is wanted may have changed ([`crate::workout::wants_receiver`]).
 static CONTROL_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 const DEFAULT_BAUD: u32 = 921_600;
+/// Held off this long, the receiver starts afresh.
+const OFF_MS: u64 = 500;
 /// The accuracy claimed for the stored position, which is rounded and may be old.
 const REFERENCE_ACCURACY_M: u32 = 10_000;
 
@@ -69,42 +72,8 @@ pub fn band() -> Option<Band> {
     POWERED.load(Ordering::Relaxed).then(|| Band::from_u8(POWERED_BAND.load(Ordering::Relaxed)))
 }
 
-/// The band chosen and the one tracked, on a watch with the receiver.
-pub fn gps() -> Option<Gps> {
-    available().then(|| Gps { chosen: crate::settings::band(), tracking: band() })
-}
-
-/// `gps [band [L1+L5|L1]]`: the status line, or the band chosen for the next power-on.
-pub fn command(args: &[u8], uart: Uart) {
-    let mut words = core::str::from_utf8(args).unwrap_or("").split_whitespace();
-    match (words.next(), words.next().map(Band::parse), words.next(), available()) {
-        (None, _, _, _) => write_status(uart),
-        (Some("band"), _, _, false) => uart.write_line("[gps] band: no receiver in its slot"),
-        (Some("band"), None, _, true) => write_band(uart),
-        (Some("band"), Some(Some(band)), None, true) => {
-            crate::settings::choose_band(band);
-            write_band(uart);
-        }
-        _ => uart.write_line("[gps] usage: gps [band [L1+L5|L1]]"),
-    }
-}
-
-fn write_band(uart: Uart) {
-    let Some(gps) = gps() else { return };
-    uart.write_str("[gps] band ");
-    uart.write_str(gps.chosen.name());
-    match gps.tracking {
-        Some(on) if gps.later() => {
-            uart.write_str(" from the next power-on; the receiver tracks ");
-            uart.write_str(on.name());
-            uart.write_line(" until then");
-        }
-        _ => uart.write_line(""),
-    }
-}
-
 /// The status line: power and band, counts, and the last fix.
-fn write_status(uart: Uart) {
+pub fn write_status(uart: Uart) {
     let fix = FIX.lock(|c| c.get());
     uart.write_str("[gps] ");
     match band() {
@@ -204,7 +173,7 @@ pub async fn run(mut pins: Pins) -> ! {
             count.store(0, Ordering::Relaxed);
         }
         LAST_HEARD_MS.lock(|at| at.set(None));
-        let band = crate::settings::band();
+        let band = crate::settings::tuning().band(scope());
         let now = Instant::now().as_millis();
         let startup = Startup::new(band.setup(), now);
         POWERED_BAND.store(Band::tracked(&startup).to_u8(), Ordering::Relaxed);
@@ -223,6 +192,7 @@ pub async fn run(mut pins: Pins) -> ! {
         drop(rx);
         drop(tx);
         uart.write_line("[gps] off (GNSS_EN low; UART/DMA released)");
+        Timer::after_millis(OFF_MS).await;
     }
 }
 
@@ -232,7 +202,7 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Ban
     let mut lines = Lines::default();
     let mut chunk = [0u8; 1024];
     let mut kept = crate::rtc::reference();
-    while crate::workout::wants_receiver() {
+    while keeps(band) {
         // One read lives across the setup's waits, so that a wait running out loses no bytes.
         let read = {
             let mut read = core::pin::pin!(rx.read_until_idle(&mut chunk));
@@ -245,7 +215,9 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Ban
                     }
                 };
                 match select3(CONTROL_CHANGED.wait(), read.as_mut(), timeout).await {
-                    Either3::First(()) if !crate::workout::wants_receiver() => break None,
+                    Either3::First(()) if !keeps(band) => break None,
+                    // The start-up sends them itself, once the receiver takes them.
+                    Either3::First(()) if startup.until_ms().is_none() => tune(tx),
                     Either3::First(()) => {}
                     Either3::Second(result) => break Some(result),
                     Either3::Third(()) => send_due(uart, tx, band, &mut startup, kept),
@@ -301,7 +273,10 @@ fn send_due(uart: Uart, tx: &mut UartTx<'_, Async>, band: Band, startup: &mut St
                 uart.write_str(" setup done; tracking ");
                 uart.write_line(Band::tracked(startup).name());
             }
-            Next::Due(Due::Trim) => trim(tx),
+            Next::Due(Due::Trim) => {
+                trim(tx);
+                tune(tx);
+            }
             Next::Due(Due::Aid(want)) => aid(uart, tx, want, kept),
         }
     }
@@ -320,10 +295,7 @@ fn setup_line(uart: Uart, band: Band) {
 fn take_in(uart: Uart, sentence: &Sentence, band: Band, startup: &mut Startup, kept: &mut Option<Reference>) {
     match startup.note(sentence) {
         Some(Note::Answered { command, result, sent }) => {
-            let now = Band::tracked(startup).to_u8();
-            if POWERED_BAND.swap(now, Ordering::Relaxed) != now {
-                crate::wake_display();
-            }
+            POWERED_BAND.store(Band::tracked(startup).to_u8(), Ordering::Relaxed);
             setup_line(uart, band);
             if sent {
                 uart.write_str("PAIR");
@@ -362,6 +334,34 @@ fn take_in(uart: Uart, sentence: &Sentence, band: Band, startup: &mut Startup, k
 fn trim(tx: &mut UartTx<'_, Async>) {
     for kind in Kind::UNREAD {
         let _ = tx.blocking_write(Command::rate(kind, 0).bytes());
+    }
+}
+
+/// What the settings are taken for.
+fn scope() -> Scope {
+    crate::workout::receiver_sport().map_or(Scope::Every, Scope::Sport)
+}
+
+/// The receiver is wanted as it is on: a recording keeps the band it began with, and ahead of one
+/// another band takes a power-on.
+fn keeps(band: Band) -> bool {
+    crate::workout::recording_route() || crate::workout::wants_receiver() && crate::settings::tuning().band(scope()) == band
+}
+
+/// Sends the sport's settings; [`take_in`] says how each was answered.
+#[inline(never)]
+fn tune(tx: &mut UartTx<'_, Async>) {
+    let (tuning, scope) = (crate::settings::tuning(), scope());
+    for setting in Setting::ALL {
+        let value = tuning.value(scope, setting);
+        let command = match setting {
+            // The band is the start-up's to send.
+            Setting::Route | Setting::Band => continue,
+            Setting::Movement => Command::movement(value),
+            Setting::Horizon => Command::horizon(value),
+            Setting::Signal => Command::signal(value),
+        };
+        let _ = tx.blocking_write(command.bytes());
     }
 }
 

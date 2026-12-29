@@ -58,7 +58,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use wrist_display::glass::lists::{compose_list, Values};
+use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::sheet::{Look, Side};
@@ -768,6 +768,18 @@ fn nav<T>(f: impl FnOnce(&mut Nav) -> T) -> T {
     out
 }
 
+fn look_ahead() {
+    workout::page_opened(NAV.lock(|n| n.get().workout_sport(workout::recording())));
+}
+
+/// A setting was changed: the receiver looking ahead of a start takes it.
+pub fn tuned() {
+    if workout::recording().is_none() && NAV.lock(|n| n.get().holds(Page::Workout)) {
+        look_ahead();
+        gnss::wake();
+    }
+}
+
 /// The face over whatever is up, for the alarm's ring.
 pub fn ring_face() {
     leave_by(Nav::ring);
@@ -1263,7 +1275,7 @@ fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms }: Pushed, lit: b
         left_page(up);
     }
     if pressed.opened == Some(Page::Workout) {
-        workout::page_opened(NAV.lock(|n| n.get().workout_sport(recording)));
+        look_ahead();
     }
     if pressed.opened == Some(Page::AlarmEditor) {
         alarm::open_editor();
@@ -1417,8 +1429,7 @@ fn pairing() -> wrist_logic::pages::Pairings {
 fn act(uart: Uart, action: Action) {
     match action {
         Action::NextWear => next_wear(uart),
-        Action::OtherBand if !gnss::available() => {}
-        Action::OtherBand => other_band(uart),
+        Action::Tune(change) => settings::tune(change),
         Action::ToggleBluetooth => ble::toggle(),
         Action::TogglePairing => ble::toggle_pairing(),
         Action::Compare(value, yes) => ble::answer(value, yes),
@@ -1443,15 +1454,6 @@ fn next_wear(uart: Uart) {
     uart.write_line(w.button_for(wrist_logic::pages::LogicalButton::Select).label());
 }
 
-/// The system page's long Select: the other band from the receiver's next power-on, saved after.
-fn other_band(uart: Uart) {
-    let band = settings::band().other();
-    settings::choose_band(band);
-    uart.write_str("[gps] band ");
-    uart.write_str(band.name());
-    uart.write_line(" from the system page");
-}
-
 /// What the workout page shows, the sport it is for, the PM5 for indoor rowing, and when it next
 /// changes by itself.
 type WorkoutView = (pages::Recording, wrist_logic::pages::Kind, Option<wrist_logic::workout::RowerState>, Option<u64>);
@@ -1470,6 +1472,8 @@ fn list_values() -> Values {
         radio: !matches!(ble::page().phone, PhoneStatus::Off | PhoneStatus::Fault { .. }),
         strap: ble::sensor() != wrist_display::glass::peers::Sensor::NONE,
         wear: settings::worn(),
+        tuning: settings::tuning(),
+        gps: gnss::available(),
     }
 }
 
@@ -1496,12 +1500,13 @@ fn compose_page(nav: &Nav, charge: ChargeNow, workout: Option<WorkoutView>, rest
         },
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
-        (Page::SportPicker | Page::Utilities | Page::Settings, _) => {
+        (Page::Edit(scope, setting), _) => compose_edit(scope, setting, nav.rows().map_or(0, |(_, at)| at), &settings::tuning(), look),
+        (Page::SportPicker | Page::Utilities | Page::Settings | Page::SetUp(_) | Page::Advanced(_), _) => {
             nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(page, &rows, at, &list_values(), look))
         }
         (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
         (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
-        (Page::System, _) => pages::compose_system(&pages::System { wear: settings::worn(), gps: gnss::gps() }, locale, pages::FACES),
+        (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {
                 version: version::VERSION,

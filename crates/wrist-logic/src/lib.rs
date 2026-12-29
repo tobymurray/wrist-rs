@@ -20,5 +20,6 @@ pub mod picker;
 pub mod power;
 pub mod record;
 pub mod time;
+pub mod tuning;
 pub mod wear;
 pub mod workout;

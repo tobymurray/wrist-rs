@@ -1,47 +1,98 @@
-//! The lists of pages and of sports, by pressing Down round each.
+//! The lists of pages, sports and settings, by pressing Down round each, and the editors.
 
 use std::collections::BTreeSet;
 
-use wrist_display::glass::lists::{compose_list, Values};
+use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::pages::{BUILT_IN, EN_GB};
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::{Across, Glass, Placed};
-use wrist_logic::pages::{Items, LogicalButton, Nav, Page, Press};
+use wrist_logic::pages::{Items, Kind, LogicalButton, Nav, Page, Press};
 use wrist_logic::time::alarms::{Alarm, Days, Summary};
+use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::WearOrientation;
 
 mod rules;
 
 use rules::{check, looks, pinned, repaints, SIDES};
 
-/// Each list with each of its rows chosen.
-fn rows() -> Vec<(Page, Items, usize)> {
-    let mut all = Vec::new();
-    for page in [Page::SportPicker, Page::Utilities, Page::Settings] {
-        let mut nav = Nav::new();
-        nav.take(page, 0);
-        for _ in 0..nav.rows().unwrap().0.len() {
-            let (rows, at) = nav.rows().unwrap();
-            all.push((page, rows, at));
-            nav.pressed(Press { button: LogicalButton::Down, long: false }, 0, 0, None, None);
+const CARDIO: Scope = Scope::Sport(Kind::Cardio);
+
+/// Everything GPS is set for.
+fn scopes() -> impl Iterator<Item = Scope> {
+    core::iter::once(Scope::Every).chain(Kind::ALL.into_iter().filter(|k| k.takes_gps()).map(Scope::Sport))
+}
+
+/// As supplied, with each named choice and with everything changed.
+fn tunings() -> Vec<Tuning> {
+    let mut all = vec![Tuning::default()];
+    for scope in scopes() {
+        let mut t = Tuning::default();
+        for _ in 0..3 {
+            t.apply(Change::NextMode(scope));
+            all.push(t);
+        }
+        for s in Setting::ALL {
+            for at in 0..u8::try_from(s.definition().choices.len()).unwrap() {
+                t.apply(Change::Set(scope, s, at));
+                all.push(t);
+            }
         }
     }
     all
 }
 
-fn values(wear: WearOrientation, on: bool) -> Values {
-    Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, radio: on, strap: on, wear }
+/// Every row of every list there is with `tuning`, by pressing Down round it.
+fn rows(tuning: Tuning) -> Vec<(Page, Items, usize)> {
+    let lists = [Page::SportPicker, Page::Utilities, Page::Settings].into_iter().chain(scopes().map(Page::Advanced)).chain(core::iter::once(Page::SetUp(Scope::Every))).chain(Kind::ALL.map(|k| Page::SetUp(Scope::Sport(k))));
+    let mut all = Vec::new();
+    for page in lists {
+        for gps in [true, false] {
+            let mut nav = Nav::new();
+            nav.tuned(gps.then_some(tuning));
+            nav.take(page, 0);
+            // Without the receiver, the settings every sport shares have no rows.
+            let n = nav.rows().map_or(0, |(rows, _)| rows.len());
+            for _ in 0..n {
+                let (rows, at) = nav.rows().unwrap();
+                all.push((page, rows, at));
+                nav.pressed(Press { button: LogicalButton::Down, long: false }, 0, 0, None, None);
+            }
+        }
+    }
+    all
+}
+
+fn values(tuning: Tuning, wear: WearOrientation, on: bool) -> Values {
+    Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, radio: on, strap: on, wear, tuning, gps: on }
 }
 
 #[test]
 fn every_row_of_every_list_keeps_the_layout() {
     for l in BUILT_IN {
         looks(l, &mut |look_name, look| {
-            for (page, rows, at) in rows() {
-                for (wear, on) in WearOrientation::ALL.into_iter().flat_map(|w| [(w, true), (w, false)]) {
-                    let (glass, short) = compose_list(page, &rows, at, &values(wear, on), look);
-                    let what = format!("{page:?} {:?}, {look_name}", rows[at]);
+            for tuning in tunings() {
+                for (page, rows, at) in rows(tuning) {
+                    for (wear, on) in WearOrientation::ALL.into_iter().zip([true, false, true]) {
+                        let (glass, short) = compose_list(page, &rows, at, &values(tuning, wear, on), look);
+                        let what = format!("{page:?} {:?}, {look_name}", rows[at]);
+                        assert_eq!(short, 0, "{what} is cut");
+                        check(&what, &glass, look);
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn every_choice_of_every_setting_keeps_the_layout() {
+    for l in BUILT_IN {
+        looks(l, &mut |look_name, look| {
+            for (tuning, scope, s) in tunings().into_iter().flat_map(|t| scopes().flat_map(move |scope| Setting::ALL.map(|s| (t, scope, s)))) {
+                for draft in 0..s.definition().choices.len() {
+                    let (glass, short) = compose_edit(scope, s, draft, &tuning, look);
+                    let what = format!("{s:?} {draft} for {scope:?}, {look_name}");
                     assert_eq!(short, 0, "{what} is cut");
                     check(&what, &glass, look);
                 }
@@ -52,29 +103,57 @@ fn every_row_of_every_list_keeps_the_layout() {
 
 /// The page's words, the strip's icons and numbers left out.
 fn words(glass: &Glass) -> Vec<String> {
-    glass.lines().map(Placed::text).filter(|t| t.starts_with(|c: char| c.is_alphabetic() && c < '\u{E000}') || t.contains(':')).map(str::to_owned).collect()
+    glass.lines().map(Placed::text).filter(|t| t.starts_with(|c: char| c.is_alphabetic() && c < '\u{E000}') || t.contains([' ', ':'])).map(str::to_owned).collect()
 }
 
 const LOOK: Look = Look::new(Side::Right, &EN_GB);
 
 #[test]
 fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
-    let all = |page, on| -> Vec<Vec<String>> {
-        let all = rows().into_iter().filter(|r| r.0 == page);
-        all.map(|(page, rows, at)| words(&compose_list(page, &rows, at, &values(WearOrientation::LeftWrist, on), LOOK).0)).collect()
+    let mut tuning = Tuning::default();
+    tuning.apply(Change::NextMode(CARDIO));
+    let of = |page| -> Vec<Vec<String>> {
+        let all = rows(tuning).into_iter().filter(|r| r.0 == page);
+        let shown = all.map(|(page, rows, at)| compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), LOOK).0);
+        shown.map(|g| words(&g)).collect()
     };
-    assert_eq!(all(Page::SportPicker, true)[..2], [["start", "cardio", "rowing", "squash"], ["start", "squash", "cardio", "volleyball"]]);
-    assert_eq!(all(Page::Utilities, true)[..2], [["utilities", "alarms", "20:08", "settings", "Bluetooth"], ["utilities", "Bluetooth", "on", "alarms", "settings"]]);
-    assert_eq!(all(Page::Utilities, false)[..2], [["utilities", "alarms", "none due", "settings", "Bluetooth"], ["utilities", "Bluetooth", "off", "alarms", "settings"]]);
-    assert_eq!(all(Page::Settings, true)[0], ["settings", "heart strap", "chosen", "about", "rower"]);
+    assert_eq!(of(Page::SportPicker)[..2], [vec!["start", "cardio", "GPS on foot", "rowing", "squash"], vec!["start", "squash", "cardio", "volleyball"]]);
+    assert_eq!(of(Page::Utilities)[0], ["utilities", "alarms", "20:08", "settings", "Bluetooth"]);
+    assert_eq!(of(Page::Settings)[0], ["settings", "GPS", "off", "about", "heart strap"]);
+    assert_eq!(of(Page::SetUp(CARDIO))[0], ["cardio", "GPS", "on foot", "advanced", "heart strap"]);
+    assert_eq!(of(Page::SetUp(CARDIO))[2], ["cardio", "use default", "as every sport", "heart strap", "advanced"]);
+    // Two rows are not three.
+    assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
+    assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "band", "L1 and L5", "movement", "min height"]);
+    assert_eq!(of(Page::Advanced(CARDIO))[3], ["advanced", "min height", "5 deg", "band", "min signal"]);
+}
+
+#[test]
+fn no_two_choices_of_a_setting_read_alike() {
+    for setting in Setting::ALL {
+        let choices = setting.definition().choices.len();
+        let read: BTreeSet<_> = (0..choices).map(|draft| words(&compose_edit(Scope::Every, setting, draft, &Tuning::default(), LOOK).0).remove(1)).collect();
+        assert_eq!(read.len(), choices, "{setting:?}: {read:?}");
+    }
+}
+
+#[test]
+fn an_editor_says_whether_its_choice_is_the_default() {
+    let mut tuning = Tuning::default();
+    tuning.apply(Change::Set(Scope::Every, Setting::Horizon, 2));
+    let says = |draft| words(&compose_edit(CARDIO, Setting::Horizon, draft, &tuning, LOOK).0);
+    assert_eq!(says(2), ["min height", "10 deg", "the default", "battery", "not measured"]);
+    assert_eq!(says(0)[1..3], ["0 deg", "default 10 deg"]);
 }
 
 #[test]
 fn no_two_rows_of_a_list_read_alike() {
-    let mut seen = BTreeSet::new();
-    for (page, rows, at) in rows() {
-        let read = words(&compose_list(page, &rows, at, &values(WearOrientation::LeftWrist, true), LOOK).0);
-        assert!(seen.insert((read[0].clone(), read[1].clone())), "{read:?}");
+    for tuning in tunings() {
+        for (page, rows, _) in rows(tuning).into_iter().filter(|r| r.2 == 0) {
+            let read = |at| words(&compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), LOOK).0).remove(1);
+            let names: BTreeSet<_> = (0..rows.len()).map(read).collect();
+            assert_eq!(names.len(), rows.len(), "{page:?}: {names:?}");
+        }
     }
 }
 
@@ -83,8 +162,9 @@ fn no_two_rows_of_a_list_read_alike() {
 fn no_line_moves_as_the_rows_go_by() {
     let lines = |glass: &Glass| glass.lines().filter(|l| !matches!(l.across, Across::Middle(_))).map(|l| l.baseline).collect::<BTreeSet<_>>();
     let mut seen = BTreeSet::new();
-    for (page, rows, at) in rows() {
-        seen.insert(lines(&compose_list(page, &rows, at, &values(WearOrientation::LeftWrist, true), LOOK).0));
+    // With two rows, one of the neighbours is not there.
+    for (page, rows, at) in rows(Tuning::default()).into_iter().filter(|r| r.1.len() > 2) {
+        seen.insert(lines(&compose_list(page, &rows, at, &values(Tuning::default(), WearOrientation::LeftWrist, true), LOOK).0));
     }
     // The chosen row's name alone in its band, or over what it is set to.
     let rest = |chosen: &[i32]| [37, 71, 186].iter().chain(chosen).copied().collect::<BTreeSet<i32>>();
@@ -94,8 +174,8 @@ fn no_line_moves_as_the_rows_go_by() {
 #[test]
 fn only_a_list_over_another_page_has_the_arrow() {
     let icons = |under| {
-        let (page, rows, at) = rows()[0];
-        let (glass, _) = compose_list(page, &rows, at, &values(WearOrientation::LeftWrist, true), Look { under, ..LOOK });
+        let (page, rows, at) = rows(Tuning::default())[0];
+        let (glass, _) = compose_list(page, &rows, at, &values(Tuning::default(), WearOrientation::LeftWrist, true), Look { under, ..LOOK });
         glass.lines().filter(|l| l.text().starts_with(|c| c >= '\u{E000}')).count()
     };
     assert_eq!(icons(true), icons(false) + 1);
@@ -106,9 +186,17 @@ fn a_list_is_drawn_as_it_was_last_seen_and_repainted_the_same() {
     let white = Scheme::ALL[0].white();
     let mut all = Vec::new();
     for (scheme, side, under) in [(Scheme::ALL[0], SIDES[0], false), (&white, SIDES[1], true)] {
-        for (page, rows, at) in rows() {
-            let look = Look { scheme, side, locale: &EN_GB, under };
-            all.push((format!("{side:?} {page:?} {:?}", rows[at]), compose_list(page, &rows, at, &values(WearOrientation::LeftWrist, true), look).0));
+        for (set, tuning) in [("as supplied", Tuning::default()), ("GPS on foot", tunings()[1])] {
+            for (page, rows, at) in rows(tuning) {
+                let look = Look { scheme, side, locale: &EN_GB, under };
+                let glass = compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), look).0;
+                all.push((format!("{side:?} {page:?} {:?}, {set}", rows[at]), glass));
+            }
+        }
+    }
+    for s in Setting::ALL {
+        for draft in 0..s.definition().choices.len() {
+            all.push((format!("{s:?} {draft}"), compose_edit(CARDIO, s, draft, &tunings()[1], LOOK).0));
         }
     }
     repaints(&all.iter().map(|(_, glass)| *glass).collect::<Vec<_>>());

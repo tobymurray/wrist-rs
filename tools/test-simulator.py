@@ -24,7 +24,7 @@ MIDNIGHT = 1792713600    # 2026-10-23, local
 STEPS = 2000
 
 # The example's arguments, and the page and controls that show the same.
-QUIET = {'phone': 'radio off', 'strap': 'none chosen', 'gps': 'not fitted'}
+QUIET = {'phone': 'radio off', 'strap': 'none chosen'}
 EXAMPLES = [
     (['09:11', '2026-10-23', '100'], 'face', QUIET | {'charge': 100}),
     (['23:59', '2026-10-23', '7'], 'face', QUIET | {'charge': 7}),
@@ -39,8 +39,7 @@ EXAMPLES = [
     (['bluetooth', 'pairing', 'compare:042517', '2'], 'bluetooth', {'phone': 'pairing, comparing', 'bonded': 2}),
     (['bluetooth', 'connected', 'compare:042517', '2'], 'bluetooth', {'phone': 'pairing, comparing', 'bonded': 2}),
     (['bluetooth', 'secure', '-', 'old-key'], 'bluetooth', {'phone': 'connected', 'key': 'phone kept an old key'}),
-    (['system', 'mirrored'], 'system', {'wear': 'right wrist', 'gps': 'not fitted'}),
-    (['system', 'left', 'L1+L5'], 'system', {'gps': 'finds a fix'}),
+    (['system', 'mirrored'], 'system', {'wear': 'right wrist'}),
     (['sports', 'cardio'], 'sports', {}),
 ]
 
@@ -49,15 +48,18 @@ EXAMPLES = [
 BETWEEN_PAGES = [
     ('current', 'a list is read down, the row chosen marked, then what it is set to', ['Up'], 'utilities, settings, > alarms, none set, Bluetooth'),
     ('current', 'the machine of a row being recorded is kept, and the picker says so',
-     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Up', 'Up', 'Select', 'Down', 'Select', 'Select', 'Select'], '> forget it, not during a row'),
+     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Up', 'Up', 'Select', 'Down', 'Down', 'Select', 'Select', 'Select'], '> forget it, not during a row'),
     ('current', 'until the next press',
-     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Up', 'Up', 'Select', 'Down', 'Select', 'Select', 'Select', 'Up'], 'Back: the list'),
+     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Up', 'Up', 'Select', 'Down', 'Down', 'Select', 'Select', 'Select', 'Up'], 'Back: the list'),
     ('current', 'and the row goes on',
-     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Up', 'Up', 'Select', 'Down', 'Select', 'Select', 'Select', 'hold Back', 'Select'], '72 bpm, 0 laps'),
+     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Up', 'Up', 'Select', 'Down', 'Down', 'Select', 'Select', 'Select', 'hold Back', 'Select'], '72 bpm, 0 laps'),
     ('current', 'GPS looks for its fix before a start', ['sport=cardio', 'hold Select', 13000, 'Select'], 'GPS fix, 9 satellites'),
     ('current', 'nor needs it turned on again', ['sport=cardio', 'hold Select', 'Back', 1000, 'Select', 13000, 'Select'], 'GPS fix, 9 satellites'),
     ('current', 'and an alarm over the page does not stop it',
      ['sport=cardio', 'hold Select', 13000, 'alarm-state=ringing', 1000, 'Down', 1000, 'Select'], 'GPS fix, 9 satellites'),
+    ('current', 'nor does setting it up', ['sport=cardio', 'hold Select', 13000, 'Down', 1000, 'Back', 'Select'], 'GPS fix, 9 satellites'),
+    ('current', 'though another band starts it afresh',
+     ['sport=cardio', 'hold Select', 13000, 'Down', 'Up', 'Select', 'Down', 'Down', 'Select', 'Down', 'Select', 'Back', 'Back', 'Select'], 'GPS starting'),
     ('current', 'but leaving it does', ['sport=cardio', 'hold Select', 13000, 'Back', 1000, 'Select', 1000, 'Select'], 'GPS searching'),
     ('current', 'choosing a rowing machine turns the radio on',
      ['phone=radio off', 'sport=rowing', 'Select', 2000, 2000], '> PM5 430000001'),
@@ -69,6 +71,15 @@ BETWEEN_PAGES = [
      ['page bluetooth', 'hold Select', 'phone=radio off', 'phone=none connected'], 'pair by 00:03'),
     ('current', 'a button let go as the watch restarts counts from its next press', ['10050 Down', 3000, 'Down'], 'HEART RATE'),
     ('current', 'Down held steps on, eight a second', ['1030 Down'], 'none set'),
+    ('current', 'GPS for cardio is set up a press from its page', ['sport=cardio', 'Down', 'Select'], 'on foot'),
+    ('current', 'and is kept over a reset', ['sport=cardio', 'Down', 'Select', '10050 Down', 2000, 2000, 'sport=cardio', 'Down'], 'on foot'),
+    ('current', 'an advanced choice makes it custom',
+     ['sport=cardio', 'Down', 'Select', 'Up', 'Select', 'Down', 'Down', 'Select', 'Down', 'Select', 'Back', 'Up', 'Up', 'Up'], 'custom'),
+    ('current', 'until the default is used', ['sport=cardio', 'Down', 'Select', 'Down', 'Down', 'Select', 'Up', 'Up'], '~on foot'),
+    ('current', 'a choice left by Back is not kept', ['page edit', 'Down', 'Back', 'sport=cardio', 'Down'], '~custom'),
+    ('current', 'a default for every sport is every sport\'s',
+     ['page settings', 'Select', 'Select', 'page sports'], 'GPS on foot'),
+    ('current', 'a watch without the receiver offers no GPS', ['gps=not fitted', 'sport=cardio', 'Down'], '~GPS'),
     ('current', 'Up opens the utilities, the settings last', ['Up', 'Up'], '> settings'),
     ('current', 'Back goes back one step', ['Up', 'Up', 'Select', 'Down', 'Back'], '> settings'),
     ('current', 'and a held Back to the face', ['Up', 'Up', 'Select', 'hold Back'], '00:00'),

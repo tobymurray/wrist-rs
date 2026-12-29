@@ -14,7 +14,7 @@ use crate::panel::Rotation;
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
 use wrist_logic::alarm_editor::{Choice, Field, Rows, Shown, View};
-use wrist_logic::gnss::{Band, Gps, State as Gnss};
+use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::{Kind, LogicalButton, Target, Withheld};
 use wrist_logic::picker::{window_start, ROWS};
 use wrist_logic::power::ChargeNow;
@@ -246,29 +246,13 @@ pub fn compose_about(a: &About<'_>, locale: &Locale, faces: &Faces) -> (Glass, S
 
 const SYSTEM_WEAR: i32 = 117;
 const SYSTEM_CHANGE: [i32; 2] = [152, 176];
-/// With the receiver's band: the wear, its change and the band.
-const SYSTEM_WITH_BAND: (i32, [i32; 2], [i32; 2]) = (106, [132, 153], [178, 200]);
 
-/// What the system page shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct System {
-    pub wear: WearOrientation,
-    /// The receiver's band, on a watch with the receiver.
-    pub gps: Option<Gps>,
-}
-
-/// How the watch is worn, and under it the corner of the picture whose button, Select, changes
-/// it; then the receiver's band, if it is there, and what a long Select changes it to.
+/// How the watch is worn, and under it the corner of the picture whose button, Select, changes it.
 #[must_use]
-pub fn compose_system(system: &System, locale: &Locale, faces: &Faces) -> (Glass, Short) {
-    let wear = system.wear;
-    let (wear_at, change_at, band_at) = match system.gps {
-        Some(_) => SYSTEM_WITH_BAND,
-        None => (SYSTEM_WEAR, SYSTEM_CHANGE, [0; 2]),
-    };
+pub fn compose_system(wear: WearOrientation, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     b.at(faces.words, TITLE, |l| locale.message(l, Msg::SystemTitle));
-    b.at(faces.words, wear_at, |l| {
+    b.at(faces.words, SYSTEM_WEAR, |l| {
         locale.message(
             l,
             match wear {
@@ -284,16 +268,7 @@ pub fn compose_system(system: &System, locale: &Locale, faces: &Faces) -> (Glass
         PhysicalButton::BottomLeft => Msg::SystemChangeBottomLeft,
         PhysicalButton::BottomRight => Msg::SystemChangeBottomRight,
     };
-    b.wrapped(faces.id, change_at, |l| locale.message(l, change));
-    if let Some(gps) = system.gps {
-        let (msg, tint) = match (gps.chosen, gps.later()) {
-            (Band::Dual, false) => (Msg::SystemGpsDual, Tint::Ink),
-            (Band::L1, false) => (Msg::SystemGpsL1, Tint::Ink),
-            (Band::Dual, true) => (Msg::SystemGpsDualNext, Tint::Amber),
-            (Band::L1, true) => (Msg::SystemGpsL1Next, Tint::Amber),
-        };
-        b.wrapped(faces.id, band_at, |l| l.tinted(tint, |l| locale.message(l, msg)));
-    }
+    b.wrapped(faces.id, SYSTEM_CHANGE, |l| locale.message(l, change));
     (b.glass, b.short)
 }
 

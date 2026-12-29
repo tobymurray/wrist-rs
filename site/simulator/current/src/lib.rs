@@ -12,23 +12,24 @@ use wrist_ble::policy::plan::PlanHealth;
 use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{Admission as Admits, PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable, HIDE_AFTER};
 use wrist_ble::{Instant, Millis, SixDigits};
-use wrist_display::glass::lists::{compose_list, Values};
 use wrist_display::glass::pages::{
     self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, NextRoute, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
 };
 use wrist_display::glass::peers::{Row, Sensor};
+use wrist_display::glass::lists::{compose_edit, compose_list, Values};
 use wrist_display::glass::text::{Across, Glass};
 use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::{Editor, Rows};
 use wrist_logic::buttons::{self, Buttons, Sampled};
-use wrist_logic::gnss::{Band, Gps, State as Gnss};
+use wrist_logic::gnss::{Band, State as Gnss};
 use wrist_logic::haptic::ALARM_FOR_MS;
 use wrist_logic::power::ChargeNow;
 use wrist_logic::pages::{held, Action, Arrival, Kind as Sport, LogicalButton, Nav, Page, Pairings, Press, Taker, Target};
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row as Heard, Scan};
 use wrist_logic::time::alarms::{Alarm, Alarms, Checked, Days, Found, Minute, DAY};
 use wrist_logic::time::{civil_of_seconds, Civil};
+use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::{refusal, start_check, Act, Page as WorkoutPage, Pressed, Refusal, RowerState};
 use wrist_workout::record::Plan;
@@ -64,7 +65,7 @@ const GPS: usize = 11;
 const ROWER: usize = 12;
 const LOG: usize = 13;
 
-const SHOWN: [Page; 12] = [
+const SHOWN: [Page; 15] = [
     Page::Face,
     Page::Alarms,
     Page::Battery,
@@ -77,6 +78,9 @@ const SHOWN: [Page; 12] = [
     Page::AlarmEditor,
     Page::Utilities,
     Page::Settings,
+    Page::SetUp(Scope::Sport(Sport::Cardio)),
+    Page::Advanced(Scope::Sport(Sport::Cardio)),
+    Page::Edit(Scope::Sport(Sport::Cardio), Setting::Horizon),
 ];
 
 const fn alarm(hour: u16, minute: u16, days: Days, on: bool) -> Alarm {
@@ -189,17 +193,16 @@ pub struct Simulator {
     workout: WorkoutPage,
     session: Option<Session>,
     sessions: u32,
-    gps_selected: bool,
     /// Since when the receiver is on, and the band it tracks.
     receiver: Option<(u64, Band)>,
+    tuning: Tuning,
     gps: usize,
-    band: Band,
     log: usize,
 }
 
 impl sim::Watch for Simulator {
     const PAGES: &'static [&'static str] =
-        &["face", "alarms", "battery", "bluetooth", "sensor", "system", "about", "sports", "workout", "alarm-editor", "utilities", "settings"];
+        &["face", "alarms", "battery", "bluetooth", "sensor", "system", "about", "sports", "workout", "alarm-editor", "utilities", "settings", "set-up", "advanced", "edit"];
     const CONTROLS: &'static [Control] = &[
         Control::new("charge", "Power", "Charge", Kind::Range { min: 0, max: 100, unit: "%" }),
         Control::new("usb", "Power", "On USB", Kind::Toggle),
@@ -242,7 +245,11 @@ impl sim::Watch for Simulator {
         Self {
             now: 0,
             clock: None,
-            nav: Nav::new(),
+            nav: {
+                let mut nav = Nav::new();
+                nav.tuned(Some(Tuning::SUPPLIED));
+                nav
+            },
             buttons,
             wear: WearOrientation::LeftWrist,
             held_from: 0,
@@ -273,10 +280,9 @@ impl sim::Watch for Simulator {
             workout: WorkoutPage::new(),
             session: None,
             sessions: 0,
-            gps_selected: false,
             receiver: None,
+            tuning: Tuning::SUPPLIED,
             gps: 0,
-            band: Band::Dual,
             log: 0,
         }
     }
@@ -353,7 +359,10 @@ impl sim::Watch for Simulator {
             STRAP => self.sensor_now(Target::HeartRate, STRAP_STATES[index]),
             RATE => self.rate = word,
             SPORT => self.choose(Sport::ALL[index]),
-            GPS => self.gps = index,
+            GPS => {
+                self.gps = index;
+                self.offer();
+            }
             ROWER => self.sensor_now(Target::Rower, STRAP_STATES[index]),
             LOG => {
                 self.log = index;
@@ -448,29 +457,6 @@ impl sim::Watch for Simulator {
 }
 
 impl Simulator {
-    fn look(&self) -> Look<'static> {
-        Look { under: self.nav.under(self.recording()).is_some(), ..Look::new(Side::worn(self.wear), &EN_GB) }
-    }
-
-    /// What the page says: a list read down, the row chosen marked, then its strip.
-    fn lines(&self) -> Vec<String> {
-        let band = self.nav.rows().map(|_| self.look().scheme.base.reversed().ground);
-        let mut marked = false;
-        let glass = self.glass();
-        let mut lines: Vec<_> = glass.lines().collect();
-        if band.is_some() {
-            lines.sort_by_key(|l| (matches!(l.across, Across::Middle(_)), l.baseline));
-        }
-        lines
-            .into_iter()
-            .map(|l| {
-                let chosen = !marked && band.is_some() && l.paint.map(|p| p.ground) == band;
-                marked |= chosen;
-                format!("{}{}", if chosen { "> " } else { "" }, l.text())
-            })
-            .collect()
-    }
-
     /// `down` by the buttons' places on the case rather than in the picture.
     fn physical(&self, down: u32) -> u32 {
         PhysicalButton::ALL
@@ -530,9 +516,6 @@ impl Simulator {
                     if let Some(act) = act {
                         self.record(act);
                     }
-                    if act == Some(Act::Route) {
-                        self.workout_opened();
-                    }
                     return;
                 }
                 Pressed::Opens(target) => {
@@ -560,8 +543,7 @@ impl Simulator {
     fn act(&mut self, action: Action) {
         match action {
             Action::NextWear => self.wear = self.wear.next(),
-            Action::OtherBand if !self.fitted() => {}
-            Action::OtherBand => self.band = self.band.other(),
+            Action::Tune(change) => self.tune(change),
             Action::ToggleBluetooth => self.phone_now(if self.phone == Phone::Off { Phone::Starting } else { Phone::Off }),
             Action::TogglePairing => {
                 self.window_until = (self.window_until.is_none() && self.radio_up() && self.bonded > 0).then(|| self.now + u64::from(PAIRING_WINDOW.0));
@@ -575,6 +557,18 @@ impl Simulator {
             }
             Action::Pick => self.pick(),
         }
+    }
+
+    fn tune(&mut self, change: Change) {
+        self.tuning.apply(change);
+        self.offer();
+        if self.nav.holds(Page::Workout) {
+            self.workout_opened();
+        }
+    }
+
+    fn offer(&mut self) {
+        self.nav.tuned(self.fitted().then_some(self.tuning));
     }
 
     fn open_picker(&mut self, target: Target) {
@@ -644,12 +638,12 @@ impl Simulator {
         self.restart = None;
         self.restarted_at = None;
         self.nav = Nav::new();
+        self.offer();
         self.key = None;
         self.picker = None;
         self.workout = WorkoutPage::new();
         self.session = None;
         self.window_until = None;
-        self.gps_selected = false;
         self.receiver = None;
         self.lit_until = None;
         self.stop_lit = None;
@@ -739,22 +733,16 @@ impl Simulator {
         self.session.map(|s| s.sport)
     }
 
-    /// The receiver is in its slot.
     fn fitted(&self) -> bool {
         self.gps != 4
     }
 
     fn offers_route(&self, sport: Sport) -> bool {
-        sport.takes_gps() && self.fitted()
-    }
-
-    /// The app's `gnss::gps`.
-    fn system_gps(&self) -> Option<Gps> {
-        self.fitted().then(|| Gps { chosen: self.band, tracking: self.receiver.map(|(_, band)| band) })
+        Scope::Sport(sport).takes(Setting::Route) && self.fitted()
     }
 
     fn plan(&self) -> Plan {
-        Plan::new(self.sport(), self.offers_route(self.sport()) && self.gps_selected)
+        self.tuning.plan(self.sport(), self.fitted())
     }
 
     fn headroom(&self) -> Option<u32> {
@@ -776,7 +764,9 @@ impl Simulator {
     fn record(&mut self, act: Act) {
         match act {
             Act::RetryRower => self.sensor_now(Target::Rower, Strap::Finding),
-            Act::Route => self.gps_selected = !self.gps_selected,
+            Act::Route => {
+                self.tune(Change::ToggleRoute(self.sport()));
+            }
             Act::Lap => {
                 if let Some(s) = &mut self.session {
                     s.laps += 1;
@@ -815,7 +805,8 @@ impl Simulator {
     }
 
     fn power_receiver(&mut self, on: bool) {
-        self.receiver = on.then(|| self.receiver.unwrap_or((self.now, self.band)));
+        let band = self.tuning.band(Scope::Sport(self.sport()));
+        self.receiver = on.then(|| self.receiver.filter(|&(_, b)| self.session.is_some() || b == band).unwrap_or((self.now, band)));
     }
 
     fn gnss(&self) -> Gnss {
@@ -983,6 +974,29 @@ impl Simulator {
         })
     }
 
+    fn look(&self) -> Look<'static> {
+        Look { under: self.nav.under(self.recording()).is_some(), ..Look::new(Side::worn(self.wear), &EN_GB) }
+    }
+
+    /// What the page says: a list read down, the row chosen marked, then its strip.
+    fn lines(&self) -> Vec<String> {
+        let band = self.nav.rows().map(|_| self.look().scheme.base.reversed().ground);
+        let mut marked = false;
+        let glass = self.glass();
+        let mut lines: Vec<_> = glass.lines().collect();
+        if band.is_some() {
+            lines.sort_by_key(|l| (matches!(l.across, Across::Middle(_)), l.baseline));
+        }
+        lines
+            .into_iter()
+            .map(|l| {
+                let chosen = !marked && band.is_some() && l.paint.map(|p| p.ground) == band;
+                marked |= chosen;
+                format!("{}{}", if chosen { "> " } else { "" }, l.text())
+            })
+            .collect()
+    }
+
     fn glass(&self) -> Glass {
         let (locale, faces) = (&EN_GB, FACES);
         if let Some(restart) = self.restart {
@@ -1010,10 +1024,18 @@ impl Simulator {
                 locale,
                 faces,
             ),
-            list @ (Page::SportPicker | Page::Utilities | Page::Settings) => {
-                let values = Values { alarms: self.alarms.summary(next), radio: !matches!(self.phone, Phone::Off | Phone::Fault), strap: self.strap != Strap::None, wear: self.wear };
+            list @ (Page::SportPicker | Page::Utilities | Page::Settings | Page::SetUp(_) | Page::Advanced(_)) => {
+                let values = Values {
+                    alarms: self.alarms.summary(next),
+                    radio: !matches!(self.phone, Phone::Off | Phone::Fault),
+                    strap: self.strap != Strap::None,
+                    wear: self.wear,
+                    tuning: self.tuning,
+                    gps: self.fitted(),
+                };
                 self.nav.rows().map_or_else(Default::default, |(rows, at)| compose_list(list, &rows, at, &values, look))
             }
+            Page::Edit(scope, setting) => compose_edit(scope, setting, self.nav.rows().map_or(0, |(_, at)| at), &self.tuning, look),
             Page::Alarms => pages::compose_alarms(&Rows::overview(&self.alarms, ring.map(|(a, _)| a.at)), locale, faces),
             Page::AlarmEditor => {
                 let rings_in = |alarm| next.and_then(|(checked, now)| self.alarms.minutes_to_ring(alarm, checked, now));
@@ -1033,7 +1055,7 @@ impl Simulator {
                 pages::compose_workout(&workout.titled(self.sport()).with_rower(self.rower_state()), locale, faces)
             }
             Page::Picker(_) => pages::compose_picker(&self.picker_view(), locale, faces),
-            Page::System => pages::compose_system(&pages::System { wear: self.wear, gps: self.system_gps() }, locale, faces),
+            Page::System => pages::compose_system(self.wear, locale, faces),
             Page::About => {
                 let image = sim::image!();
                 pages::compose_about(&About { version: image.version, build: image.build, crc: image.crc }, locale, faces)

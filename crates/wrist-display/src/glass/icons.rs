@@ -30,10 +30,12 @@ pub enum Icon {
     Battery,
     /// Before a heading: a page is under this one.
     Under,
+    /// Changes it to the next in place.
+    Next,
 }
 
 impl Icon {
-    pub const ALL: [Self; 9] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under];
+    pub const ALL: [Self; 10] = [Self::Open, Self::Go, Self::Accept, Self::Menu, Self::Lap, Self::Heart, Self::Bell, Self::Battery, Self::Under, Self::Next];
 
     /// The character that draws it in [`FONT`].
     #[must_use]
@@ -55,6 +57,7 @@ impl Icon {
             Self::Bell => &BELL,
             Self::Battery => &BATTERY,
             Self::Under => &UNDER,
+            Self::Next => &NEXT,
         }
     }
 }
@@ -117,6 +120,32 @@ static DATA: [u8; BYTES] = BUILT.1;
 pub static ICONS: Face = Face { px: SIZE as u8, ascent: SIZE as u8, descent: 0, flags: 0, nodes: &NODES, data: &DATA };
 
 pub const FONT: Font = Font::new(&ICONS);
+
+#[rustfmt::skip]
+const NEXT: Art = [
+    "             +        ",
+    "             ##-      ",
+    "             ###-     ",
+    "             ####+    ",
+    " ##################-  ",
+    " ###################- ",
+    " ###################- ",
+    " ##################-  ",
+    "             ####+    ",
+    "             ###-     ",
+    "        +    ##-      ",
+    "       +#    +        ",
+    "     -###             ",
+    "    +####             ",
+    "   +################# ",
+    " -################### ",
+    " -################### ",
+    "  -################## ",
+    "    +####             ",
+    "     -###             ",
+    "      -##             ",
+    "        +             ",
+];
 
 #[rustfmt::skip]
 const UNDER: Art = [

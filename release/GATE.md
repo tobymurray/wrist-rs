@@ -87,7 +87,9 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    opens the sport list (`[page] sports`). Left on the battery, the face comes back within 30 s.
    Hold Down on the face: after half a second the glances go by, eight a second, until it is let go. Then the same
    setting an alarm's minute, and held on, the countdown starts at 7 s; let go to cancel.
-   `cmd "press down hold 5"` does five steps. The alarm, worn:
+   `cmd "press down hold 5"` does five steps. On a watch with the GPS module,
+   `cmd "set cardio gps on"`; after the next reset `cmd "set cardio gps"` still says
+   `gps on, default off`; then `cmd "set cardio default"`. The alarm, worn:
    `cmd "alarm test"` rings it, `[alarm] ringing`, the face lit and showing `ALARM`, the motor
    buzzing; a short press of Down stops both, `[alarm] dismissed by short press Down after … s;
    face lit for 3 s, page unchanged` and `[haptic] alarm stopped after … ms`, and the page up before is back. Hold Back until

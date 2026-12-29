@@ -65,17 +65,47 @@ list-strap = heart strap
 list-rower = rower
 list-wear = worn on
 list-about = about
+list-gps = GPS
+list-advanced = advanced
+# A row that gives up what a sport, or the default for them all, changes; and what is left then.
+list-use-default = use default
+list-as-every-sport = as every sport
+list-as-supplied = as supplied
 # Under the alarms, when there are some and none will ring.
 list-none-due = none due
 # Under the heart strap's row.
 list-chosen = chosen
 list-none-chosen = none chosen
 
-# The sports, as rows.
+# The sports, as rows and as the headings of their settings.
 sport-cardio = cardio
 sport-squash = squash
 sport-volleyball = volleyball
 sport-rowing = rowing
+# The heading of the settings they all share.
+sport-every = every sport
+
+## Settings of a part of the watch
+
+# GPS's settings and their choices: what the wearer is doing, the signals tracked, L1 alone taking
+# less battery, how high in the sky a satellite must be, and how strong its signal.
+tuning-movement = movement
+tuning-on-foot = on foot
+tuning-faster = faster
+tuning-custom = custom
+tuning-band = band
+tuning-band-dual = L1 and L5
+tuning-band-l1 = L1 only
+tuning-horizon = min height
+tuning-degrees = { $n } deg
+tuning-signal = min signal
+tuning-decibels = { $n } dB
+# Under a choice: its cost to the battery, over two lines; and before the default, or on it.
+tuning-battery = battery
+tuning-cost = { $ua } uA
+tuning-not-measured = not measured
+tuning-default = default
+tuning-the-default = the default
 
 ## System
 
@@ -91,14 +121,6 @@ system-change-top-left = press top-left to change
 system-change-top-right = press top-right to change
 system-change-bottom-left = press bottom-left to change
 system-change-bottom-right = press bottom-right to change
-# With the receiver in its slot: the band it tracks at its next start, L1 and L5 or L1 alone, and
-# what holding Select changes it to; broken over two lines at a space.
-system-gps-dual = GPS L1+L5, hold Select for L1
-system-gps-l1 = GPS L1, hold Select for L1+L5
-# In its place while the receiver tracks the other band: the band chosen, taken when the
-# receiver next starts.
-system-gps-dual-next = GPS L1+L5 from next start
-system-gps-l1-next = GPS L1 from next start
 
 ## About
 
@@ -256,10 +278,10 @@ workout-room = { $h } h { $m } min left
 workout-archive-failed = archive failed
 # Before a workout: what Select does.
 workout-select-starts = Select starts
-# Before a workout that can record a route: whether the next will, and that holding Select
+# Before a workout that can record a route: whether the next will, and that Down
 # changes it; broken over two lines at a space.
-workout-gps-off = GPS off, hold Select for on
-workout-gps-on = GPS on, hold Select for off
+workout-gps-off = GPS off, Down to edit
+workout-gps-on = GPS on, Down to edit
 workout-select-connects = Select: connect
 # In its place after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
