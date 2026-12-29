@@ -186,12 +186,13 @@ installed, on a computer with Bluetooth on.
 24. `cmd "archive claim" 60` ends `[archive] claimed`, or `not claimed: it is an archive already`
     on a watch that has one. `cmd "workout start"`, and half a minute later
     `cmd "workout stop" 10`: `[archive] workout … kept as …` for that workout. `cmd reset`: once
-    it is back, `cmd "archive list"` has that record.
+    it is back, `cmd "workout list all"` has that workout, `archived as` that number.
 25. `cmd "drive on"`: a read-only drive, `WRIST-RS`, whose `ACTIVITY` folder has the workout's
     FIT file, whole. Unmount it (eject it on macOS), then `cmd "drive off"`: `cmd drive` reads
     `off`.
 26. `cmd --follow "archive check"` ends `[archive] checked: … whole, 0 not`, as many whole as
-    `cmd "archive list"` lists, which may take a minute or more; Ctrl-C then.
+    `cmd "workout list all"` has archived and `cmd "archive captures"` lists, which may take a
+    minute or more; Ctrl-C then.
 
 ### B. On battery, last
 

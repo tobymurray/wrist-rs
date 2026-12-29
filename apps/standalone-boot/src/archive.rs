@@ -135,8 +135,8 @@ pub async fn command(args: &[u8], uart: Uart) {
     }
     let done = match args.trim_ascii() {
         b"" => status(uart).await,
-        b"list" => list(false, uart).await,
-        b"check" => list(true, uart).await,
+        b"captures" => captures(uart).await,
+        b"check" => check_all(uart).await,
         #[cfg(feature = "emmc-write")]
         b"give up" => give_up(uart).await,
         #[cfg(feature = "emmc-write")]
@@ -178,7 +178,7 @@ fn write_given_up(uart: Uart, what: &str, gone: u32, then: &str) {
 }
 
 pub fn write_usage(uart: Uart) {
-    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|check|claim|give up]" } else { "[archive] usage: archive [list|check]" });
+    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [captures|check|claim|give up]" } else { "[archive] usage: archive [captures|check]" });
 }
 
 pub fn write_error(uart: Uart, e: Error) {
@@ -233,7 +233,7 @@ async fn status(uart: Uart) -> Result<(), Error> {
         while let Some(listed) = next(part, last).await? {
             match listed {
                 Listed::Record(r) => (last, count) = (r.seq, count + 1),
-                Listed::Unread(seq) => (last, unread) = (seq, unread + 1),
+                Listed::Unread(seq, _) => (last, unread) = (seq, unread + 1),
             }
         }
         let room = room(part).await?;
@@ -255,58 +255,75 @@ async fn status(uart: Uart) -> Result<(), Error> {
     Ok(())
 }
 
-/// `archive list`, or `archive check`: reads all of every record and lists those that are not as
-/// they were written.
-async fn list(checks: bool, uart: Uart) -> Result<(), Error> {
+/// The sensors' recordings.
+async fn captures(uart: Uart) -> Result<(), Error> {
+    let (part, _, of) = PARTS[1];
+    let mut last = 0;
+    while let Some(listed) = next(part, last).await? {
+        crate::console::make_room().await;
+        last = write_listed(uart, of, &listed, None);
+        uart.pace().await;
+    }
+    if last == 0 {
+        uart.write_line("[archive] no captures");
+    }
+    Ok(())
+}
+
+/// Reads all of every record and lists those that are not as they were written.
+async fn check_all(uart: Uart) -> Result<(), Error> {
     let mut unit = [Sector::ZERO; 8];
-    let (mut any, mut whole, mut bad) = (false, 0u32, 0u32);
+    let (mut whole, mut bad) = (0u32, 0u32);
     for (part, _, of) in PARTS {
         let mut last = 0;
         while let Some(listed) = next(part, last).await? {
-            any = true;
             let mut checked = None;
             match listed {
                 Listed::Record(r) => {
                     last = r.seq;
-                    if checks {
-                        checked = check(part, &r, &mut unit).await?;
-                        match checked {
-                            None => continue,
-                            Some(c) if c.is_whole() => {
-                                whole += 1;
-                                continue;
-                            }
-                            Some(_) => {}
+                    checked = check(part, &r, &mut unit).await?;
+                    match checked {
+                        None => continue,
+                        Some(c) if c.is_whole() => {
+                            whole += 1;
+                            continue;
                         }
+                        Some(_) => {}
                     }
                 }
-                Listed::Unread(seq) => last = seq,
+                Listed::Unread(seq, _) => last = seq,
             }
             bad += 1;
             crate::console::make_room().await;
-            let mut out = uart.lines();
-            let _ = match listed {
-                Listed::Record(r) => describe(&mut out, of, &r),
-                Listed::Unread(seq) => write!(out, "[archive] {of}{seq}: does not read"),
-            };
-            if let Some(Checked { file, raw }) = checked {
-                let _ = write!(out, "; its file {}", state(file));
-                if let Some(raw) = raw {
-                    let _ = write!(out, ", its log {}", state(raw));
-                }
-            }
-            out.write_line("");
-            out.pace().await;
+            write_listed(uart, of, &listed, checked);
+            uart.pace().await;
         }
     }
-    if checks {
-        let mut out = uart.lines();
-        let _ = write!(out, "[archive] checked: {whole} whole, {bad} not");
-        out.write_line("");
-    } else if !any {
-        uart.write_line("[archive] empty");
-    }
+    let mut out = uart.lines();
+    let _ = write!(out, "[archive] checked: {whole} whole, {bad} not");
+    out.write_line("");
     Ok(())
+}
+
+/// One line of a record, and what a check found; its number.
+fn write_listed(uart: Uart, of: &str, listed: &Listed, checked: Option<Checked>) -> u32 {
+    let mut out = uart.lines();
+    let _ = match listed {
+        Listed::Record(r) => describe(&mut out, of, r),
+        Listed::Unread(seq, None) => write!(out, "[archive] {of}{seq}: does not read"),
+        Listed::Unread(seq, Some(h)) => write!(out, "[archive] {of}{seq}: does not read, workout {}", h.nonce),
+    };
+    if let Some(Checked { file, raw }) = checked {
+        let _ = write!(out, "; its file {}", state(file));
+        if let Some(raw) = raw {
+            let _ = write!(out, ", its log {}", state(raw));
+        }
+    }
+    out.write_line("");
+    match listed {
+        Listed::Record(r) => r.seq,
+        Listed::Unread(seq, _) => *seq,
+    }
 }
 
 fn state(s: State) -> &'static str {

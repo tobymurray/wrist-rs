@@ -260,14 +260,13 @@ def archived(text, workout):
 
 
 def workouts(text):
-    """Step 25: the workouts in `archive list`, oldest first, by name."""
-    return re.findall(r'^\[archive\] \d+: workout ([0-9a-f]{8}),', text, re.M)
+    """Steps 24 to 26: the names of the archived workouts that read in a `workout list`, by archive number, in its order."""
+    return {n: name for name, n in re.findall(r'^\[workout\] ([0-9a-f]{8}) .*, archived as (\d+)(?:, copied off)?\s*$', text, re.M)}
 
 
-def records(text):
-    """The records `archive list` gives, by number (a capture's after `capture `), but for those that do not read."""
-    return {n: what for n, what in re.findall(r'^\[archive\] ((?:capture )?\d+): (.*?)\s*$', text, re.M)
-            if what != 'does not read'}
+def captures(text):
+    """Step 26: the numbers `archive captures` gives, but for those that do not read."""
+    return [n for n, what in re.findall(r'^\[archive\] capture (\d+): (.*?)\s*$', text, re.M) if what != 'does not read']
 
 
 def checked(text):
@@ -1211,6 +1210,9 @@ class Gate:
         rc, out = self.ble('ping', timeout=60)
         self.check(23, rc != 0 and 'not found' in out, 'ping over the air: not found')
 
+    def workout_list(self):
+        return self.cmd('workout list all', 60, until=' listed', then=1)
+
     def step24(self):
         text = self.cmd('archive claim', 90, until='claimed', then=1)
         self.check(24, '[archive] claimed' in text or 'it is an archive already' in text, 'the archive is claimed')
@@ -1223,14 +1225,14 @@ class Gate:
         self.cmd('reset', 1)
         time.sleep(3)
         self.booted()
-        listed = self.cmd('archive list', 10)
+        listed = self.workout_list()
         self.save('step24-archive.txt', '\n'.join([text, stopped, '--- after reset ---', listed]))
         seq = archived(stopped, workout)
         self.check(24, seq is not None, f'workout {workout} kept as {seq}')
-        self.check(24, seq in records(listed), 'and listed after a restart')
+        self.check(24, workouts(listed).get(seq) == workout, 'and listed after a restart')
 
     def step25(self):
-        newest = next(reversed(workouts(self.cmd('archive list', 10))), None)
+        newest = next(reversed(workouts(self.workout_list()).values()), None)
         self.cmd('drive on', 1)
         volume = self.drive(25, lambda v: v.name == 'WRIST-RS', 'WRIST-RS', ready=lambda v: (v / 'ACTIVITY').is_dir())
         if self.check(25, volume is not None, 'the drive WRIST-RS mounted'):
@@ -1254,11 +1256,12 @@ class Gate:
             self.do(step, f'unmount {path}')
 
     def step26(self):
-        listed = self.cmd('archive list', 10)
+        listed = self.workout_list() + self.cmd('archive captures', 10)
         verified = self.cmd('archive check', 600, until='[archive] checked: ', then=1)
         self.save('step26-archive.txt', '\n'.join([listed, verified]))
         found = checked(verified)
-        self.check(26, bool(records(listed)) and found == (len(records(listed)), 0),
+        count = len(workouts(listed)) + len(captures(listed))
+        self.check(26, count > 0 and found == (count, 0),
                    f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
 
     def summary(self):

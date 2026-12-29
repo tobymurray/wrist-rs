@@ -72,7 +72,7 @@ def main():
     ap.add_argument('--out', default='.', help='the folder to save it in (default: here)')
     ap.add_argument('--keep', action='store_true', help='leave it unmarked on the watch')
     ap.add_argument('--dump-out', help='also save the complete raw workout log to this file')
-    ap.add_argument('id', help='the activity: the first digits of its name in `workout list`, four or more')
+    ap.add_argument('id', help='an activity the log still has: the first digits of its name in `workout list`, four or more')
     args = ap.parse_args()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)

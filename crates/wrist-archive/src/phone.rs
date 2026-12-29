@@ -45,7 +45,7 @@ pub async fn list<S: Shared>(archive: &S, r: ListFiles) -> Result<FileList, Erro
         let record = match listed {
             Listed::Record(record) => record,
             // Listed once it reads.
-            Listed::Unread(seq) => {
+            Listed::Unread(seq, _) => {
                 last = seq;
                 continue;
             }

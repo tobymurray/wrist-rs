@@ -244,7 +244,7 @@ To copy workouts off, with the cable in:
 
 The watch's port goes away and comes back beside a read-only drive, **`WRIST-RS`**, whose `ACTIVITY`
 folder has the newest 1024 workouts as FIT files, each named by its start, its sport and the eight
-digits `archive list` shows. If nothing mounts it, find it with `lsblk` and
+digits `workout list` shows. If nothing mounts it, find it with `lsblk` and
 `udisksctl mount -b /dev/sdX`. Once they are copied, unmount it (`udisksctl unmount -b /dev/sdX`;
 eject it on macOS), then:
 

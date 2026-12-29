@@ -64,6 +64,7 @@ mod card;
 )]
 pub mod fake;
 mod index;
+mod list;
 mod lock;
 #[cfg(feature = "sync")]
 pub mod phone;
@@ -79,6 +80,7 @@ pub use archive::{
     Room, Search, What,
 };
 pub use card::{Card, Sector, Unit, SECTOR};
+pub use list::{each, newest, page, Cursor, Entry, Logged, Newest, Page, Status, PAGE};
 pub use lock::{Lock, Locked};
 pub use sector::{AreaId, Capture, Facts, Raw};
 pub use shape::{Part, Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};

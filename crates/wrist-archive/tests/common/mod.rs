@@ -250,7 +250,7 @@ pub fn list<C: Card<Error = E>, E: std::fmt::Debug>(a: &mut Archive<C>) -> (Vec<
                 all.push(r);
                 r.seq
             }
-            Listed::Unread(seq) => {
+            Listed::Unread(seq, _) => {
                 unread.push(seq);
                 seq
             }

@@ -136,15 +136,17 @@ Stop anything else holding the port first. After an update, wait until `boot` sa
 build's release zip, `manifest.json` or image. The UNA Dev Tool hears the image's UART as well, under the conditions in
 [HARDWARE.md](HARDWARE.md#debug-and-boot).
 
-`workout list` on the console names the stored workouts by eight hex digits, as the archive, the
-drive and the FIT files do, and labels them cardio, squash, volleyball, or rowing.
+`workout list` on the console names the newest workouts in the log and the archive, and
+`workout list all` every one, by eight hex digits, as the drive and the FIT files do, and labels
+them cardio, squash, volleyball, or rowing.
 `workout start squash` and `workout start volleyball` start those workouts, as Select on the
 sport's workout page does, opened from the sport list on the face's Select.
-`tools/wrist-fit.py ID` saves one as a FIT file, ID being its first four digits or more,
+`tools/wrist-fit.py ID` saves one the log still has as a FIT file, ID being its first four digits or more,
 rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
 and marks it saved once the file is whole. A full log drops its oldest workouts, wherever else they
 are; once only a few more fit before one neither archived nor saved goes, Select on the workout page
-warns first, and `workout list` says how many fit, how many such it dropped and where else each is.
+warns first, and `workout list` says how many fit, how many such it dropped, where each is, and
+which of those not archived are saved.
 `workout mark given-up ID` lets one go without a copy.
 
 `disk` names the eMMC and what is on it. `drive usr` shows the host the stock firmware's files as
