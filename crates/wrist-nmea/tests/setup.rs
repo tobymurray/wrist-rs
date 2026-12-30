@@ -60,7 +60,7 @@ fn each_command_waits_for_the_last_ones_acknowledgement() {
             panic!("{answer}")
         };
     }
-    all.extend(drain(&mut startup, 60));
+    all.extend(drain(&mut startup, 50));
     assert_eq!(
         startup.note(&ack("PAIR001,004,0")),
         Some(Note::Answered { command: pair::HOT_START, result: 0, sent: true })

@@ -772,12 +772,12 @@ fn look_ahead() {
     workout::page_opened(NAV.lock(|n| n.get().workout_sport(workout::recording())));
 }
 
-/// A setting was changed: the receiver looking ahead of a start takes it.
+/// A setting was changed: a running receiver takes it, and the workout page may want it running.
 pub fn tuned() {
     if workout::recording().is_none() && NAV.lock(|n| n.get().holds(Page::Workout)) {
         look_ahead();
-        gnss::wake();
     }
+    gnss::wake();
 }
 
 /// The face over whatever is up, for the alarm's ring.

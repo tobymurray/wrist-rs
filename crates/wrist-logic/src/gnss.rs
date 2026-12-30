@@ -76,7 +76,8 @@ impl Heard {
     }
 }
 
-/// The signals the receiver tracks, chosen by the wearer and taken at its next power-on.
+/// The signals the receiver tracks, chosen by the wearer: set at power-on, and by commands while
+/// it runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Band {
     /// L1 and L5.

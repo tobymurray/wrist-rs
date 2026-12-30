@@ -658,6 +658,32 @@ pub const L1_ONLY: [Step; 5] = [
     Step { command: pair::HOT_START, value: None, wait_ms: 5000 },
 ];
 
+/// The band set while the receiver runs: its GNSS off, the band, and on again, which keeps what a
+/// hot start needs. Its power-on can be answered busy and then done over two seconds later.
+const fn switch(dual: bool) -> [Step; 4] {
+    [
+        Step { command: pair::SLEEP_LOCK, value: Some(1), wait_ms: 500 },
+        Step { command: pair::POWER_OFF, value: None, wait_ms: 1000 },
+        Step { command: pair::DUAL_BAND, value: Some(dual as u8), wait_ms: 500 },
+        Step { command: pair::POWER_ON, value: None, wait_ms: 3000 },
+    ]
+}
+
+const TO_L1: [Step; 4] = switch(false);
+const TO_DUAL: [Step; 4] = switch(true);
+
+/// The band value `steps` sets, if they set one.
+const fn band_set(steps: &[Step]) -> Option<u8> {
+    let mut i = 0;
+    while i < steps.len() {
+        if steps[i].command == pair::DUAL_BAND {
+            return steps[i].value;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// What [`Startup::note`] finds worth telling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {
@@ -700,6 +726,10 @@ pub struct Startup {
     dual_band: bool,
     /// The band command sent and not yet answered, whose answer counts however late it comes.
     band_sent: Option<u8>,
+    /// Whether L1 and L5 are wanted.
+    wanted: bool,
+    /// The band last set for, not tried again until another is asked for.
+    tried: Option<bool>,
     aiding: Aiding,
 }
 
@@ -714,7 +744,27 @@ impl Startup {
             Some(Wait { command: pair::POWER_ON, sent: false, until_ms: now_ms.saturating_add(POWER_ON_WAIT_MS) })
         };
         let aiding = Aiding { stage: Stage::Off, pending: [false; Want::ALL.len()] };
-        Self { steps, next: 0, waiting, told_done: steps.is_empty(), dual_band: true, band_sent: None, aiding }
+        let wanted = !matches!(band_set(steps), Some(0));
+        Self {
+            steps,
+            next: 0,
+            waiting,
+            told_done: steps.is_empty(),
+            dual_band: true,
+            band_sent: None,
+            wanted,
+            tried: Some(wanted),
+            aiding,
+        }
+    }
+
+    /// Asks for L1 and L5, or L1 alone: once what is being sent is done, the band is set with the
+    /// receiver running. One that fails is not tried again until another band is asked for.
+    pub fn want(&mut self, dual: bool) {
+        if dual != self.wanted {
+            self.wanted = dual;
+            self.tried = None;
+        }
     }
 
     /// `sentence` taken in: an acknowledgement the setup waits on is the setup's, and anything
@@ -762,7 +812,20 @@ impl Startup {
             self.told_done = true;
             return Some(Next::SetupDone);
         }
+        if self.wanted != self.dual_band && self.tried != Some(self.wanted) {
+            self.tried = Some(self.wanted);
+            self.steps = if self.wanted { &TO_DUAL } else { &TO_L1 };
+            self.next = 0;
+            self.told_done = false;
+            return self.next(now_ms);
+        }
         self.aiding.due().map(Next::Due)
+    }
+
+    /// The band the receiver was last asked for, done or not.
+    #[must_use]
+    pub const fn wanted_dual_band(&self) -> bool {
+        self.wanted
     }
 
     /// When the setup's wait runs out.

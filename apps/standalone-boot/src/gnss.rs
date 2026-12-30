@@ -184,7 +184,7 @@ pub async fn run(mut pins: Pins) -> ! {
         uart.write_str("; band ");
         uart.write_str(band.name());
         uart.write_line(" chosen");
-        serve(&mut tx, &mut rx, band, startup).await;
+        serve(&mut tx, &mut rx, startup).await;
         pins.en.set_low();
         pins.wake.set_low();
         POWERED.store(false, Ordering::Relaxed);
@@ -196,13 +196,13 @@ pub async fn run(mut pins: Pins) -> ! {
     }
 }
 
-/// Read and decode until it is no longer wanted, doing what `startup`, for `band`, has due.
-async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Band, mut startup: Startup) {
+/// Read and decode until it is no longer wanted, doing what `startup` has due.
+async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, mut startup: Startup) {
     let uart = Uart::best_effort();
     let mut lines = Lines::default();
     let mut chunk = [0u8; 1024];
     let mut kept = crate::rtc::reference();
-    while keeps(band) {
+    while crate::workout::wants_receiver() {
         // One read lives across the setup's waits, so that a wait running out loses no bytes.
         let read = {
             let mut read = core::pin::pin!(rx.read_until_idle(&mut chunk));
@@ -215,12 +215,17 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Ban
                     }
                 };
                 match select3(CONTROL_CHANGED.wait(), read.as_mut(), timeout).await {
-                    Either3::First(()) if !keeps(band) => break None,
-                    // The start-up sends them itself, once the receiver takes them.
-                    Either3::First(()) if startup.until_ms().is_none() => tune(tx),
-                    Either3::First(()) => {}
+                    Either3::First(()) if !crate::workout::wants_receiver() => break None,
+                    Either3::First(()) => {
+                        startup.want(crate::settings::tuning().band(scope()) == Band::Dual);
+                        // The start-up sends them itself, once the receiver takes them.
+                        if startup.until_ms().is_none() {
+                            tune(tx);
+                        }
+                        send_due(uart, tx, &mut startup, kept);
+                    }
                     Either3::Second(result) => break Some(result),
-                    Either3::Third(()) => send_due(uart, tx, band, &mut startup, kept),
+                    Either3::Third(()) => send_due(uart, tx, &mut startup, kept),
                 }
             }
         };
@@ -233,7 +238,7 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Ban
                 BYTES.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::Relaxed);
                 for &byte in chunk.get(..n).unwrap_or_default() {
                     if let Some(sentence) = lines.push(byte).and_then(consume) {
-                        take_in(uart, &sentence, band, &mut startup, &mut kept);
+                        take_in(uart, &sentence, &mut startup, &mut kept);
                     }
                 }
                 // The display wakes itself for the changes time makes, not for those a sentence makes.
@@ -242,13 +247,14 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Ban
                 }
             }
         }
-        send_due(uart, tx, band, &mut startup, kept);
+        send_due(uart, tx, &mut startup, kept);
     }
 }
 
 /// Writes and logs what `startup` has due now.
-fn send_due(uart: Uart, tx: &mut UartTx<'_, Async>, band: Band, startup: &mut Startup, kept: Option<Reference>) {
+fn send_due(uart: Uart, tx: &mut UartTx<'_, Async>, startup: &mut Startup, kept: Option<Reference>) {
     while let Some(next) = startup.next(Instant::now().as_millis()) {
+        let band = wanted(startup);
         match next {
             Next::GaveUp { command, sent } => {
                 setup_line(uart, band);
@@ -292,7 +298,8 @@ fn setup_line(uart: Uart, band: Band) {
 /// Notes the receiver's requests and answers, and keeps a fix's position in the backup domain
 /// when it moves to another hundredth of a degree.
 #[inline(never)]
-fn take_in(uart: Uart, sentence: &Sentence, band: Band, startup: &mut Startup, kept: &mut Option<Reference>) {
+fn take_in(uart: Uart, sentence: &Sentence, startup: &mut Startup, kept: &mut Option<Reference>) {
+    let band = wanted(startup);
     match startup.note(sentence) {
         Some(Note::Answered { command, result, sent }) => {
             POWERED_BAND.store(Band::tracked(startup).to_u8(), Ordering::Relaxed);
@@ -342,10 +349,13 @@ fn scope() -> Scope {
     crate::workout::receiver_sport().map_or(Scope::Every, Scope::Sport)
 }
 
-/// The receiver is wanted as it is on: a recording keeps the band it began with, and ahead of one
-/// another band takes a power-on.
-fn keeps(band: Band) -> bool {
-    crate::workout::recording_route() || crate::workout::wants_receiver() && crate::settings::tuning().band(scope()) == band
+/// The band `startup` was last asked for.
+fn wanted(startup: &Startup) -> Band {
+    if startup.wanted_dual_band() {
+        Band::Dual
+    } else {
+        Band::L1
+    }
 }
 
 /// Sends the sport's settings; [`take_in`] says how each was answered.
