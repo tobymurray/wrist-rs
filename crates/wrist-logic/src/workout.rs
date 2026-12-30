@@ -723,6 +723,25 @@ impl Page {
         }
     }
 
+    /// Whether a short press of `button` asks nothing of the recording and its hold does nothing
+    /// here, so that it can be given as the button goes down ([`crate::buttons::Buttons::sample`]);
+    /// `None` for the pages to say ([`crate::pages::Nav::at_once`]). The rest as for
+    /// [`Page::press`].
+    #[must_use]
+    pub fn at_once(self, button: LogicalButton, recorded: Recorded, activity: &Activity, now_ms: u64, start: Result<u32, Refusal>, route: bool) -> Option<bool> {
+        let tried = |long| {
+            let mut page = self;
+            page.press(Press { button, long }, recorded, activity, now_ms, start, route)
+        };
+        let hold_is_free = !matches!(tried(true), Pressed::Kept(Some(_)) | Pressed::Opens(_));
+        match tried(false) {
+            _ if !hold_is_free => Some(false),
+            Pressed::Pages => None,
+            Pressed::Kept(act) => Some(act.is_none()),
+            Pressed::Leaves | Pressed::Opens(_) => Some(true),
+        }
+    }
+
     /// `press`, made at `now_ms`, on the page for `activity`'s sport, with `start` what a start
     /// would meet ([`start_check`]). While one is recorded it goes to its screens and menu
     /// ([`Activity`]), and once it ended any press leaves. Before one a short Select does as
@@ -1419,5 +1438,31 @@ mod tests {
     fn a_lap_is_timed_as_its_button_went_down() {
         let mut p = Page::new();
         assert_eq!(p.press(short(LogicalButton::Back), ID, KIND, 5_400, ROOM, false), Pressed::Kept(Some(Act::Lap(5_400))));
+    }
+
+    /// Screens, the menu's rows and the menu itself come as the button goes down; a lap, a pause,
+    /// a finish and a start wait for the release, as does a Select whose hold is the route's.
+    #[test]
+    fn only_a_press_that_asks_something_of_the_recording_waits() {
+        use LogicalButton::{Back, Down, Select, Up};
+        let running = Page::new().following(ID);
+        let quick = |p: Page, b, id, start, route| p.at_once(b, id, KIND, 0, start, route);
+        for button in [Up, Down, Select] {
+            assert_eq!(quick(running, button, ID, ROOM, false), Some(true), "{button:?}");
+        }
+        assert_eq!(quick(running, Back, ID, ROOM, false), Some(false), "a lap");
+        let menu = finishing(0);
+        assert_eq!([Up, Down, Back, Select].map(|b| quick(menu, b, ID, ROOM, false)), [Some(true), Some(true), Some(true), Some(false)]);
+
+        let ready = Page::new();
+        assert_eq!([Up, Down, Back].map(|b| quick(ready, b, NONE, ROOM, true)), [None; 3], "the pages'");
+        assert_eq!(quick(ready, Select, NONE, ROOM, false), Some(false), "a start");
+        assert_eq!(quick(ready, Select, NONE, Err(Refusal::Rower(RowerState::Unselected)), false), Some(true), "the picker");
+        assert_eq!(quick(ready, Select, NONE, Err(Refusal::Rower(RowerState::Unselected)), true), Some(false), "its hold is the route's");
+        assert_eq!(quick(ready, Select, NONE, LITTLE, false), Some(true), "a warning");
+
+        let ended = running.following(OVER);
+        assert_eq!(ended.ended(NONE), Some(CAME));
+        assert_eq!([Up, Down, Back, Select].map(|b| quick(ended, b, NONE, ROOM, true)), [Some(true); 4], "out of it");
     }
 }

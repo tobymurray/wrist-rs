@@ -325,6 +325,13 @@ pub enum Action {
     NextWear,
 }
 
+impl Action {
+    /// Only a move between pages or rows: a picker opened, or its next row.
+    const fn only_moves(self) -> bool {
+        matches!(self, Self::OpenPicker(_) | Self::Move(_))
+    }
+}
+
 /// The action `press` takes on `page` while `pairing`, if any, but for a picker's opening and a
 /// list's or an editor's choice ([`Nav::pressed`]).
 #[must_use]
@@ -1026,6 +1033,32 @@ impl Nav {
             _ => action,
         };
         Pressed { moved: self.up != before, opened, action }
+    }
+
+    /// Whether a short press of `button` going down now would only move, and its hold do nothing
+    /// that is lost by giving it at once ([`crate::buttons::Buttons::sample`]). `own` answers for a
+    /// page that takes its own presses, `None` leaving it to the pages.
+    #[must_use]
+    pub fn at_once(mut self, button: LogicalButton, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>, own: impl FnOnce(Taker) -> Option<bool>) -> bool {
+        let pairings = pairings.into();
+        if pairings.ask().is_some() {
+            return false;
+        }
+        let own = match self.arrive(Press { button, long: false }, now_ms, now_ms, pairings, recording).taker {
+            Taker::Nobody => Some(false),
+            Taker::Pages | Taker::PickerBack => None,
+            taker => own(taker),
+        };
+        own.unwrap_or_else(|| {
+            let tried = |long| {
+                let mut nav = self;
+                let pressed = nav.pressed(Press { button, long }, now_ms, now_ms, pairings, recording);
+                (nav, pressed)
+            };
+            let (short, held) = (tried(false), tried(true));
+            short.1.action.is_none_or(Action::only_moves)
+                && (button == LogicalButton::Back || held == short || (held.1.action.is_none() && !held.1.moved))
+        })
     }
 
     /// What `press` does to the row marked, or the editor's choice it keeps.
@@ -2889,5 +2922,37 @@ mod tests {
             nav.pressed(Press { button: LogicalButton::Down, long: false }, 0, 0, None, None);
         }
         assert!(Setting::ALL.into_iter().filter(|s| s.switches()).eq([Setting::Ground, Setting::Colours, Setting::Text]));
+    }
+
+    /// The buttons whose press is given as they go down.
+    fn quick(nav: &Nav, pairing: Option<Ask>) -> Vec<LogicalButton> {
+        LogicalButton::ALL.into_iter().filter(|&b| nav.at_once(b, 0, pairing, None, |_| None)).collect()
+    }
+
+    fn on(page: Page) -> Nav {
+        let mut nav = Nav::new();
+        nav.take(page, 0);
+        nav
+    }
+
+    /// Select waits on the face, whose hold opens the last sport, on the Bluetooth page, whose hold
+    /// opens pairing, and wherever it changes something.
+    #[test]
+    fn a_press_that_only_moves_is_given_as_the_button_goes_down() {
+        use LogicalButton::{Back, Down, Select, Up};
+        let every = |mut quick: Vec<LogicalButton>| {
+            quick.sort_by_key(|b| b.name());
+            quick == [Back, Down, Select, Up]
+        };
+        for page in [Page::Utilities, Page::Settings, Page::Display, Page::SportPicker, Page::Alarms, Page::Sensor] {
+            assert!(every(quick(&on(page), None)), "{page:?}");
+        }
+        for page in [Page::Face, Page::Bluetooth, Page::System, Page::Edit(Scope::Every, Setting::Face), Page::Picker(Target::HeartRate)] {
+            let quick = quick(&on(page), None);
+            assert!(!quick.contains(&Select) && [Back, Down, Up].iter().all(|b| quick.contains(b)), "{page:?}: {quick:?}");
+        }
+        assert_eq!(quick(&on(Page::Bluetooth), Some(COMPARE)), []);
+        // A held Select opens the workout too.
+        assert!(on(Page::Face).at_once(Select, 0, None, Some(Kind::Squash), |_| None));
     }
 }

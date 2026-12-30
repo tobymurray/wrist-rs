@@ -30,20 +30,21 @@ Installing replaces the watch's kernel, at your own risk.
   sky, and *Swiss* is a dial with hands. Under `display` in the settings each is seen while it is
   chosen; under it are a dark or a white ground, colours that tell the places apart with red-green
   or blue-yellow colour blindness, and large text, each changed in its row.
-- Lights the face when you press a button. From the face, Down opens the glances (heart rate,
-  alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The
-  settings hold GPS for every sport (on a watch with its module), the heart strap, the rower,
+- Lights the face as a button goes down. A press that only moves between pages, rows or screens
+  acts then too, unless holding that button there does more than scroll or go back to the face; any
+  other acts once it is let go. From the face, Down opens the glances (heart rate, alarms,
+  battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The settings hold GPS for every sport (on a watch with its module), the heart strap, the rower,
   your highest heart rate, how the watch looks and is worn, and the version. Up and Down go round
   each of them, eight steps a second when held; Select opens the row marked, Back goes back one
   step, and holding Back returns to the face. Every page but the *Horizon* and *Swiss* faces has a
   strip beside Select and Back, on whichever side they are worn, that shows what Select does, in
-  one colour for glances, one for sports and one for utilities. An arrow before a list's name says Back goes to another page
-  rather than to the face. While a workout records, Select on the face goes straight to it;
-  otherwise holding Select there opens the last sport. Left alone, a glance returns to the face
-  after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
-  sensor list, setting an alarm and a workout not yet started stay up for ten minutes, and a
-  recording for as long as it runs. An alarm or a pairing covers whatever is up, then gives it
-  back, except a sensor list, whose search it ends.
+  one colour for glances, one for sports and one for utilities. An arrow before a list's name says
+  Back goes to another page rather than to the face. While a workout records, Select on the face
+  goes straight to it; otherwise holding Select there opens the last sport. Left alone, a glance
+  returns to the face after 30 seconds, and a list or a page of the settings after a minute. The
+  heart rate, a sensor list, setting an alarm and a workout not yet started stay up for ten
+  minutes, and a recording for as long as it runs. An alarm or a pairing covers whatever is up,
+  then gives it back, except a sensor list, whose search it ends.
 - Can be worn on either wrist. Select on the system page changes the wear from the left wrist
   to the right, with the buttons' sides swapped, then upside down, with both sides and ends
   swapped and the picture turned half a turn, then back. Each change moves Select, and the strip

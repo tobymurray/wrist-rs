@@ -281,7 +281,7 @@ impl sim::Watch for Simulator {
 
     fn boot() -> Self {
         let mut buttons = Buttons::new();
-        buttons.sample(0, WearOrientation::LeftWrist, false);
+        buttons.sample(0, WearOrientation::LeftWrist, false, |_| false);
         Self {
             now: 0,
             clock: None,
@@ -332,7 +332,7 @@ impl sim::Watch for Simulator {
         self.now = now;
         if self.restarted_at.is_some() {
             self.buttons = Buttons::new();
-            self.buttons.sample(self.physical(down), self.wear, false);
+            self.buttons.sample(self.physical(down), self.wear, false, |_| false);
             return;
         }
         let was_held = self.buttons.held();
@@ -340,11 +340,15 @@ impl sim::Watch for Simulator {
             self.held_from = now;
         }
         let scrolls = self.nav.scrolls(self.held_from, self.ringing_since.is_some(), self.restart.is_some());
-        match self.buttons.sample(self.physical(down), self.wear, scrolls) {
+        let mut buttons = self.buttons;
+        let sampled = buttons.sample(self.physical(down), self.wear, scrolls, |button| scrolls && self.at_once(button));
+        self.buttons = buttons;
+        match sampled {
             Sampled::Nothing => {}
+            Sampled::Down => self.lit_until = self.lit_until.max(Some(now + LIT_FOR_MS)),
             Sampled::Press(press) => {
                 self.note = "";
-                self.press(press, now.saturating_sub(self.buttons.pressed_ms_ago()));
+                self.press(press, now.saturating_sub(self.buttons.down_ms_ago()), now.saturating_sub(self.buttons.pressed_ms_ago()));
             }
             Sampled::Repeat(button) => {
                 self.lit_until = self.lit_until.map(|_| now + LIT_FOR_MS);
@@ -511,8 +515,17 @@ impl Simulator {
             .fold(0, |bits, drawn| bits | 1 << self.wear.as_drawn(drawn).index())
     }
 
+    /// The app's `at_once`.
+    fn at_once(&self, button: LogicalButton) -> bool {
+        self.nav.at_once(button, self.now, self.pairings(), self.recording(), |taker| match taker {
+            Taker::AlarmEditor => Some(self.editor.at_once(button, &self.alarms)),
+            Taker::Workout => self.workout.at_once(button, self.recorded(), &self.activity(), self.now, self.can_start(), self.offers_route(self.sport())),
+            _ => None,
+        })
+    }
+
     /// The app's `on_press`.
-    fn press(&mut self, press: Press, made: u64) {
+    fn press(&mut self, press: Press, down: u64, made: u64) {
         let lit = Some(self.now + LIT_FOR_MS);
         if self.restart.take().is_some() || self.ringing_since.take().is_some() {
             self.lit_until = lit;
@@ -523,7 +536,7 @@ impl Simulator {
         if !press.long && !self.nav.comparing() {
             self.lit_until = lit;
         }
-        self.move_by(press, self.held_from, made);
+        self.move_by(press, down, made);
     }
 
     /// The pages' move for a press, or for a held Up or Down's next step.

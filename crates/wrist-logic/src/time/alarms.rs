@@ -1,6 +1,7 @@
 //! The alarms, at most one for each minute of the day, and [`Alarms::check`], which decides at
 //! each check whether one rings.
 
+use crate::pages::{LogicalButton, Press};
 use crate::time::{civil_of_seconds, seconds_of, Civil};
 
 /// Minutes in the calendar's day.
@@ -163,10 +164,12 @@ impl Checked {
         Self { to: now, missed: kept.is_some_and(|c| c.missed) }
     }
 
-    /// After a press with the face up or not: only the face says an alarm was missed.
+    /// After `press`, with the face up or not: only the face says an alarm was missed, and a held
+    /// Back may have only just brought it up.
     #[must_use]
-    pub const fn pressed(self, on_face: bool) -> Self {
-        Self { missed: self.missed && !on_face, ..self }
+    pub const fn pressed(self, press: Press, on_face: bool) -> Self {
+        let brought = press.long && matches!(press.button, LogicalButton::Back);
+        Self { missed: self.missed && (!on_face || brought), ..self }
     }
 
     /// The calendar at `now` was set back, rather than repeating an hour.

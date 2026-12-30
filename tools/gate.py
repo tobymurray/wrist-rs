@@ -207,7 +207,7 @@ def alarm_rang(before, after, at):
 def press(button, then, kind='short'):
     """A real `kind` press of `button` in the console's log, then `then`: an injected one
     says so, and does not count."""
-    return rf'\[button\] {kind} press {button}:[\s\S]*?{re.escape(then)}'
+    return rf'\[button\] {kind} press {button}\b[\s\S]*?{re.escape(then)}'
 
 
 def retry(action, timeout, interval=0.5, now=time.monotonic, sleep=time.sleep):
@@ -931,6 +931,9 @@ class Gate:
             whole(lambda: self.ask(8, 'Up twice, Select, Up three times, Select twice: a face with its name over it, Down shows the other two in turn, '
                                       'and holding Back returns to the face worn before?', console.unbroken))
             whole(lambda: self.ask(8, 'Up twice, Select, Up three times, Select, Down: on ground, Select turns the watch white, and again dark?', console.unbroken))
+            whole(lambda: self.ask(8, 'Hold Up on the face: the utilities come up at once, not after half a second?', console.unbroken))
+            whole(lambda: self.ask(8, 'Hold Select on the face for a second: the last sport opens, without the list first?', console.unbroken))
+            whole(lambda: self.ask(8, 'Hold Back, then Up, Down to Bluetooth, and hold Select: its page opens, and pairing does not?', console.unbroken))
             whole(alarm)
             start = whole(started)
             self.check(8, start is not None and start < began, 'the watch did not restart during the presses')

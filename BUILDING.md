@@ -196,9 +196,12 @@ less fits.
 log.
 
 Two commands test the watch without touching it. `press <up|down|back|select> [long]` hands
-the button task a debounced press, as a released button does, and `press <up|down> hold [steps]`
-the steps of a held one, eight a second. Neither can stand in for the hold to the restart, which
-still needs a hand, and `power` counts these presses apart from real ones, a hold once.
+the button task a debounced press, and `press <up|down> hold [steps]` the steps of a held one,
+eight a second. Neither can stand in for the hold to the restart, which still needs a hand, and
+`power` counts these presses apart from real ones, a hold once. `page` says how long the last
+press that changed the screen, real or not, took to do so: from when it was given (as the button
+went down, once it was let go, or once held long enough) until the page began to be sent to the
+panel, and until all of it was.
 `press pin <tl|bl|tr|br> [long]` presses a button by where it sits on the case instead, and
 gives whatever that button means for the current wear. `wear [left|mirrored|inverted]` shows
 or sets the wear (left wrist, right wrist with the sides swapped, or turned half a turn), and

@@ -1,12 +1,12 @@
 //! The face's status, what was last drawn, and the console's `page`.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{Instant, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use wrist_display::glass::dump::{self, MAX_ROW_CODE, MAX_ROW_HEX};
 use wrist_display::glass::pages::{Clock, Date, Status};
 use wrist_display::glass::stress::Stress;
@@ -50,6 +50,53 @@ pub fn cost(c: Cost) {
 }
 
 static SHOWN: Mutex<CriticalSectionRawMutex, RefCell<Maybe<Glass>>> = Mutex::new(RefCell::new(Maybe::Empty));
+
+/// When a press not yet drawn for was given.
+static PRESSED: Mutex<CriticalSectionRawMutex, Cell<Option<Instant>>> = Mutex::new(Cell::new(None));
+
+/// From a press to its page starting to be sent to the panel, and to all of it sent, in
+/// microseconds: the last, and the most since the last `page`.
+#[derive(Clone, Copy, Default)]
+struct Answered {
+    presses: u32,
+    last: (u32, u32),
+    most: (u32, u32),
+}
+static ANSWERED: Mutex<CriticalSectionRawMutex, Cell<Answered>> = Mutex::new(Cell::new(Answered { presses: 0, last: (0, 0), most: (0, 0) }));
+
+/// A press given at `at`: as its button went down, once let go, or once held long enough.
+pub fn pressed(at: Instant) {
+    PRESSED.lock(|p| p.set(Some(at)));
+}
+
+/// The press the pass starting now draws for.
+pub fn take_press() -> Option<Instant> {
+    PRESSED.lock(|p| p.take())
+}
+
+/// The frame just written, sent from `sending`, answered the press given at `at`.
+pub fn answered(at: Instant, sending: Instant) {
+    let us = |d: Duration| u32::try_from(d.as_micros()).unwrap_or(u32::MAX);
+    let last = (us(sending.saturating_duration_since(at)), us(at.elapsed()));
+    ANSWERED.lock(|a| {
+        let was = a.get();
+        a.set(Answered { presses: was.presses + 1, last, most: (was.most.0.max(last.0), was.most.1.max(last.1)) });
+    });
+}
+
+fn write_answered(uart: &mut Lines) {
+    let a = ANSWERED.lock(|a| a.take());
+    if a.presses == 0 {
+        return uart.write_line("[glass] no page drawn for a press since the last `page`");
+    }
+    write_us_as_ms(uart, "[glass] a press to its page being sent ", a.last.0);
+    write_us_as_ms(uart, ", all sent ", a.last.1);
+    write_us_as_ms(uart, "; at most ", a.most.0);
+    write_us_as_ms(uart, " and ", a.most.1);
+    uart.write_str(" over ");
+    uart.write_u32(a.presses);
+    uart.write_line(" since the last `page`");
+}
 
 pub static FRAMES: AtomicU32 = AtomicU32::new(0);
 pub static UNCHANGED: AtomicU32 = AtomicU32::new(0);
@@ -366,6 +413,7 @@ pub async fn write_page(uart: Uart) {
     uart.write_str(" of 240 columns");
     write_ms(uart, ", max ", MAX_FRAME_MS.swap(0, Ordering::Relaxed));
     uart.write_line("");
+    write_answered(uart);
     write_us_as_ms(uart, "[glass] longest compose ", MAX_COMPOSE_US.swap(0, Ordering::Relaxed));
     write_us_as_ms(uart, ", render ", MAX_RENDER_US.swap(0, Ordering::Relaxed));
     write_us_as_ms(uart, "; executor late by at most ", MAX_LAG_US.swap(0, Ordering::Relaxed));
