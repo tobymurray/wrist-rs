@@ -28,7 +28,7 @@ pub fn shown() -> Vec<(String, Glass)> {
     alarms.set(first);
     alarms.set(Alarm { at: 9 * 60 + 30, days: Days::WEEKENDS, on: false });
     let at = Some((0, 3));
-    let live = Sensor { reading: Some(Reading { value: 72, stale_s: None }), state: None, hint: None, symbol: None };
+    let live = Sensor { reading: Some(Reading { value: 72, stale_s: None }), state: None, hint: None };
     let bt = Bluetooth { phone: PhoneStatus::Connected, bonded: Some(2), key: None, retry: None, pairing: Admission::Locked };
     let digits = SixDigits::from_low_digits(42_517);
     let asking = |ask| Bluetooth { phone: PhoneStatus::Pairing { ask: Some(ask), left: wrist_ble::Millis::secs(20) }, ..bt };

@@ -1,7 +1,7 @@
 //! The face at every time and date, and the alarm over it.
 
 use wrist_display::glass::face::{compose_face, compose_ringing};
-use wrist_display::glass::pages::{Status, BUILT_IN, EN_GB, FACES};
+use wrist_display::glass::pages::{Status, BUILT_IN, EN_GB};
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::stress::{compose_stress, Stress};
@@ -113,7 +113,7 @@ fn the_face_says_only_what_is_news() {
 /// The console's stress of the pages has a face with nothing left out.
 #[test]
 fn the_stressed_face_is_whole() {
-    assert_eq!(words(&compose_stress(Stress::Pages, 0, FACES).0), ["Tue", "27", "12", "34"]);
+    assert_eq!(words(&compose_stress(Stress::Pages, 0).0), ["Tue", "27", "12", "34"]);
 }
 
 /// Nothing on the face moves with the seconds, which would redraw it.

@@ -7,6 +7,7 @@ use incised_text::{Face, Node};
 use inscribed_disc::geometry::is_lit;
 use inscribed_disc::Abgr2222;
 
+use crate::glass::text::Trace;
 use crate::glass::{HEIGHT, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -88,11 +89,72 @@ pub fn node(fb: &mut [u8], face: &Face, node: &Node, (x0, y0): (i32, i32), ramp:
     }
 }
 
+/// A route's line is this wide.
+const LINE: i32 = 4;
+/// From the middle of the mark on its latest position to its edge.
+const HERE: i32 = 7;
+
+/// The columns and rows a trace can draw on.
+pub fn covered(t: &Trace) -> (Range<i32>, Range<i32>) {
+    let points = || t.sketch.points().iter().map(|&(x, y)| (t.at.0 + i32::from(x), t.at.1 + i32::from(y)));
+    let span = |of: fn((i32, i32)) -> i32| match (points().map(of).min(), points().map(of).max()) {
+        (Some(from), Some(to)) => from - HERE..to + HERE + 1,
+        _ => 0..0,
+    };
+    (span(|p| p.0), span(|p| p.1))
+}
+
+/// The part of a trace on `rows` and `columns`: its line, and a disc where it has come to.
+pub fn trace(fb: &mut [u8], t: &Trace, rows: &Range<i32>, columns: &Range<i32>) {
+    let colour = t.colour.0;
+    let place = |&(x, y): &(u8, u8)| (t.at.0 + i32::from(x), t.at.1 + i32::from(y));
+    let points = t.sketch.points();
+    for (from, to) in t.sketch.lines() {
+        let ((x0, y0), (x1, y1)) = (place(&from), place(&to));
+        if beyond(y0, y1, rows) || beyond(x0, x1, columns) {
+            continue;
+        }
+        let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+        for s in 0..=steps {
+            let along = |from: i32, to: i32| from + ((to - from) * s * 2 + (to - from).signum() * steps) / (steps * 2);
+            let (x, y) = (along(x0, x1) - LINE / 2, along(y0, y1) - LINE / 2);
+            for y in y.max(rows.start)..(y + LINE).min(rows.end) {
+                dash(fb, y, x..x + LINE, columns, colour);
+            }
+        }
+    }
+    let Some((x, y)) = points.last().map(place) else { return };
+    for dy in (-HERE).max(rows.start - y)..(HERE + 1).min(rows.end - y) {
+        let half = (0..=HERE).rev().find(|dx| dx * dx + dy * dy <= HERE * HERE + HERE).unwrap_or(0);
+        dash(fb, y + dy, x - half..x + half + 1, columns, colour);
+    }
+}
+
+/// A line from `a` to `b` is nowhere near `part`, so need not be walked.
+fn beyond(a: i32, b: i32, part: &Range<i32>) -> bool {
+    a.max(b) + LINE < part.start || a.min(b) - LINE > part.end
+}
+
+/// `across` of row `y`, where it is lit and in `columns`.
+#[allow(clippy::cast_sign_loss)]
+fn dash(fb: &mut [u8], y: i32, across: Range<i32>, columns: &Range<i32>, colour: u8) {
+    let Some(&lit) = usize::try_from(y).ok().and_then(|y| LIT.get(y)) else { return };
+    let lit = i32::from(lit);
+    let (from, to) = (across.start.max(columns.start).max(lit), across.end.min(columns.end).min(W - lit));
+    if from >= to {
+        return;
+    }
+    if let Some(out) = fb.get_mut((y * W + from) as usize..(y * W + to) as usize) {
+        out.fill(colour);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use std::vec;
+    use std::vec::Vec;
 
     use embedded_graphics::draw_target::DrawTargetExt;
     use embedded_graphics::prelude::{Point, Size};
@@ -102,15 +164,15 @@ mod tests {
 
     use inscribed_disc::geometry::{is_lit, lit_start};
 
-    use super::{H, LIT, W};
+    use wrist_logic::workout::route::Route;
+
+    use super::{covered, trace, Range, H, LIT, W};
     use crate::glass::{HEIGHT, WIDTH};
-    use crate::glass::pages::{ATKINSON, POPPINS};
+    use crate::glass::sheet::FONTS;
+    use crate::glass::text::Trace;
 
     fn faces() -> impl Iterator<Item = &'static Face> {
-        [&POPPINS, &ATKINSON]
-            .into_iter()
-            .flat_map(|f| [f.words, f.id, f.charge, f.time])
-            .flat_map(|font| [font.face, font.figures])
+        FONTS.iter().flat_map(|font| [font.face, font.figures])
     }
 
     #[test]
@@ -151,5 +213,101 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn drawn(t: &Trace, parts: &[(Range<i32>, Range<i32>)]) -> Vec<u8> {
+        let mut fb = vec![0; (WIDTH * HEIGHT) as usize];
+        for (columns, rows) in parts {
+            trace(&mut fb, t, rows, columns);
+        }
+        fb
+    }
+
+    fn at(fb: &[u8], x: i32, y: i32) -> bool {
+        fb[usize::try_from(y * W + x).unwrap()] != 0
+    }
+
+    /// East and north, back round the corner, and south: no line cuts the corner.
+    #[test]
+    fn a_way_back_over_old_ground_draws_nothing_new() {
+        let mut route = Route::default();
+        let out = (0..=200).map(|m| (m, 0)).chain((1..=200).map(|m| (200, m)));
+        let back = (0..200).rev().map(|m| (200, m)).chain((100..200).rev().map(|m| (m, 0)));
+        for (east, north) in out.chain(back).chain((1..=60).map(|m| (100, -m))) {
+            route.record((450_000_000 + north * 90, -750_000_000 + east * 127));
+        }
+        let t = Trace { sketch: route.sketch(), at: (20, 42), colour: Abgr2222(0xFF) };
+        let fb = drawn(&t, &[(0..W, 0..W)]);
+        let inked = |east: i32, north: i32| at(&fb, 20 + 24 + east / 2, 42 + 100 - north / 2);
+        assert!([(60, 0), (150, 0), (200, 100), (100, -40)].into_iter().all(|(e, n)| inked(e, n)));
+        assert!(!inked(150, 100) && !inked(170, 60));
+    }
+
+    /// The line is [`LINE`] wide through every point it was given, and ends in a disc.
+    #[test]
+    fn a_route_is_its_line_and_where_it_has_come_to() {
+        let line = |points: &[(i32, i32)]| {
+            let mut route = Route::default();
+            for &(east, north) in points {
+                route.record((450_000_000 + north * 100, -750_000_000 + east * 141));
+            }
+            Trace { sketch: route.sketch(), at: (20, 42), colour: Abgr2222(0xFF) }
+        };
+        for points in [&[(0, 0), (400, 0), (400, 300), (0, 300)][..], &[(0, 0), (0, 500), (90, 400)], &[(0, 0), (300, 500), (600, 0), (350, 40)]] {
+            let t = line(points);
+            let fb = drawn(&t, &[(0..W, 0..W)]);
+            // In strips, a corner and its neighbours, it is the same.
+            for (wide, high) in [(16_u16, 240_u16), (240, 7), (13, 29)] {
+                let parts: Vec<_> = (0..W).step_by(high.into()).flat_map(|y| (0..W).step_by(wide.into()).map(move |x| (x..(x + i32::from(wide)).min(W), y..(y + i32::from(high)).min(W)))).collect();
+                assert!(drawn(&t, &parts) == fb, "{wide}x{high}");
+            }
+            let (columns, rows) = covered(&t);
+            assert!((0..W).flat_map(|y| (0..W).map(move |x| (x, y))).all(|(x, y)| !at(&fb, x, y) || columns.contains(&x) && rows.contains(&y)));
+            let places: Vec<_> = t.sketch.points().iter().map(|&(x, y)| (20 + i32::from(x), 42 + i32::from(y))).collect();
+            let (across, down): (Vec<i32>, Vec<i32>) = places.iter().copied().unzip();
+            let span = |of: &[i32]| of.iter().min().unwrap() - 7..of.iter().max().unwrap() + 8;
+            assert_eq!((columns, rows), (span(&across), span(&down)));
+            let (hx, hy) = *places.last().unwrap();
+            // One part alone draws only there, across the disc's middle too.
+            for (columns, rows) in [(70..131, 50..90), (hx - 3..hx + 20, hy - 2..hy + 20)] {
+                let some = drawn(&t, &[(columns.clone(), rows.clone())]);
+                assert!((0..W).flat_map(|y| (0..W).map(move |x| (x, y))).all(|(x, y)| at(&some, x, y) == (at(&fb, x, y) && columns.contains(&x) && rows.contains(&y))));
+            }
+            // Every pixel's distance to the nearest segment says whether it is inked, but near the edge.
+            let lit = |&(x, y): &(i32, i32)| f64::from(2 * x - 239).hypot(f64::from(2 * y - 239)) < 236.0;
+            for (x, y) in (0..W).flat_map(|y| (0..W).map(move |x| (x, y))).filter(lit) {
+                let near = places.windows(2).map(|p| to_segment((x, y), p[0], p[1])).fold(f64::MAX, f64::min);
+                let from_here = f64::from(x - hx).hypot(f64::from(y - hy));
+                let inked = at(&fb, x, y);
+                assert!(inked || near > 1.0 && from_here > 7.4, "{x},{y} is {near:.1} off the line and {from_here:.1} from its end");
+                assert!(!inked || near < 3.7 || from_here < 7.6, "{x},{y} is {near:.1} off the line and {from_here:.1} from its end");
+            }
+        }
+        // Along a side it is exactly as wide.
+        let t = line(&[(0, 0), (400, 0), (400, 300)]);
+        let (fb, (x0, y0)) = (drawn(&t, &[(0..W, 0..W)]), t.sketch.points()[0]);
+        let x = 20 + i32::from(x0) + 30;
+        assert_eq!((0..W).filter(|&y| at(&fb, x, y)).collect::<Vec<_>>(), (-2..2).map(|d| 42 + i32::from(y0) + d).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_route_is_not_drawn_past_the_glass() {
+        let mut route = Route::default();
+        for (east, north) in [(0, 0), (500, 0), (500, 500), (0, 500)] {
+            route.record((450_000_000 + north * 100, -750_000_000 + east * 141));
+        }
+        for at in [(-60, -60), (160, -60), (-60, 160), (160, 160)] {
+            let fb = drawn(&Trace { sketch: route.sketch(), at, colour: Abgr2222(0xFF) }, &[(0..W, 0..W)]);
+            let inked = |x: i32, y: i32| fb[usize::try_from(y * W + x).unwrap()] != 0;
+            assert!((0..W).flat_map(|y| (0..W).map(move |x| (x, y))).any(|(x, y)| inked(x, y)), "{at:?}");
+            assert!((0..W).flat_map(|y| (0..W).map(move |x| (x, y))).all(|(x, y)| !inked(x, y) || is_lit(x, y, W, H)), "{at:?}");
+        }
+    }
+
+    fn to_segment((x, y): (i32, i32), a: (i32, i32), b: (i32, i32)) -> f64 {
+        let of = |v: i32| f64::from(v);
+        let (dx, dy, px, py) = (of(b.0 - a.0), of(b.1 - a.1), of(x - a.0), of(y - a.1));
+        let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+        (px - along * dx).hypot(py - along * dy)
     }
 }

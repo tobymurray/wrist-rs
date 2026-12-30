@@ -30,7 +30,7 @@ fn main() {
     for (look, scheme, side) in [("dark", Scheme::ALL[0], Side::Right), ("white", &white, Side::Right), ("left", Scheme::ALL[0], Side::Left)] {
         for (i, page) in pages.into_iter().enumerate() {
             let mut nav = Nav::new();
-            nav.tuned(Some(tuning));
+            nav.tuned(tuning, true);
             nav.take(page, 0);
             let look_as = Look { scheme, side, locale: &EN_GB, under: !matches!(page, Page::SportPicker | Page::Utilities) };
             let draw = |name: String, (glass, short)| {

@@ -274,6 +274,7 @@ Left strip Lap: ecb7edd044f52185
 Left strip Menu: 7e1cf2e6cfc87755
 Left strip Next: bc2edbf529d39b05
 Left strip Open: 1cdc68a8619a42d5
+Left strip Pause: ac8cb681fbb1f985
 Left strip Refuse: 4952923d78fce0a5
 Left strip Under: 88ed8ed0e08f9205
 Right battery 100 Some(true) Some((2, 3)): ff9718fc7af9205a
@@ -552,5 +553,6 @@ Right strip Lap: 62657176c3fab635
 Right strip Menu: dabdd6a04d6d7755
 Right strip Next: cb1622999d3c16d5
 Right strip Open: b44ca5bf22d845d5
+Right strip Pause: 4296cc0900735175
 Right strip Refuse: 12d6d2176db52e55
 Right strip Under: 4498a47bf5185bf5

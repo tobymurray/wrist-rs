@@ -12,6 +12,7 @@ use fit_encoder::Crc;
 
 use crate::marks::{Area, Kept, Mark};
 use crate::name::{Nonce, WorkoutId};
+use crate::record::LapBy;
 
 /// The bytes the flash programs at once.
 pub const QUAD: usize = wrist_flash::plan::QUADWORD;
@@ -62,6 +63,7 @@ const KIND_LAP: u8 = 0xA2;
 const KIND_STOP: u8 = 0xA3;
 const KIND_CLOSED: u8 = 0xA4;
 const KIND_CLOCK: u8 = 0xA5;
+const KIND_LAP_BY_DISTANCE: u8 = 0xA6;
 // In the places after an activity's header.
 const KIND_KEPT: u8 = 0xB0;
 const KIND_SAVED: u8 = 0xB1;
@@ -204,7 +206,7 @@ pub enum Marker {
     /// The timer resumed.
     Resume,
     /// A lap ended and the next began.
-    Lap,
+    Lap(LapBy),
     /// The activity ended.
     Stop,
     /// Recovery closed the activity at boot, at its last sample: a reset ended it.
@@ -335,7 +337,8 @@ impl Entry {
                 match marker {
                     Marker::Pause => KIND_PAUSE,
                     Marker::Resume => KIND_RESUME,
-                    Marker::Lap => KIND_LAP,
+                    Marker::Lap(LapBy::Wearer) => KIND_LAP,
+                    Marker::Lap(LapBy::Distance) => KIND_LAP_BY_DISTANCE,
                     Marker::Stop => KIND_STOP,
                     Marker::Closed => KIND_CLOSED,
                 }
@@ -410,7 +413,8 @@ impl Quad {
             }
             KIND_PAUSE => marker(Marker::Pause),
             KIND_RESUME => marker(Marker::Resume),
-            KIND_LAP => marker(Marker::Lap),
+            KIND_LAP => marker(Marker::Lap(LapBy::Wearer)),
+            KIND_LAP_BY_DISTANCE => marker(Marker::Lap(LapBy::Distance)),
             KIND_STOP => marker(Marker::Stop),
             KIND_CLOSED => marker(Marker::Closed),
             KIND_CLOCK => Self::Entry(Entry::Clock {
@@ -472,7 +476,13 @@ mod tests {
         for e in every_kind() {
             assert_eq!(Quad::decode(&e.encode(), RING), Quad::Entry(e), "{e:?}");
         }
-        for m in [Marker::Pause, Marker::Resume, Marker::Lap, Marker::Stop] {
+        for m in [
+            Marker::Pause,
+            Marker::Resume,
+            Marker::Lap(LapBy::Wearer),
+            Marker::Lap(LapBy::Distance),
+            Marker::Stop,
+        ] {
             let e = Entry::Marker { marker: m, elapsed: 42 };
             assert_eq!(Quad::decode(&e.encode(), RING), Quad::Entry(e));
         }
@@ -532,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_kind_out_of_range_is_invalid() {
-        for kind in [0x80u8, 0x9F, 0xA6, 0xAF, 0xB3, 0xC1, 0xD1, 0xFE] {
+        for kind in [0x80u8, 0x9F, 0xA7, 0xAF, 0xB3, 0xC1, 0xD1, 0xFE] {
             assert_eq!(
                 Quad::decode(&seal(kind, [0; PAYLOAD], RING), RING),
                 Quad::Invalid,

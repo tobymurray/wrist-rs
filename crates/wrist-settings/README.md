@@ -23,8 +23,7 @@ Integers are little endian.
 | 25 | 1 | Zero |
 | 26 | 4 | The GATT table every bond was last told of, `wrist_bluenrg2::gatt::fingerprint` |
 | 30 | 2 | Zero |
-| 32 | 15 | The settings, `Tuning::encode`: three bytes for every sport's, then three for each sport's, a half-byte a setting: its choice's place, from 1, or 0 where it changes nothing |
-| 47 | 1 | Zero |
+| 32 | 16 | The settings, `Tuning::encode`: every sport's, then each sport's for GPS, a half-byte a setting, the low half first: its choice's place, from 1, or 0 where it changes nothing |
 | 48 | 8 | `SETDONE!` |
 | 56 | 4 | CRC-32/ISO-HDLC over bytes 0–47 (`wrist_flash::plan::crc32`) |
 | 60 | 4 | Complement of the CRC |

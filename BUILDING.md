@@ -139,8 +139,8 @@ build's release zip, `manifest.json` or image. The UNA Dev Tool hears the image'
 
 `workout list` on the console names the newest workouts in the log and the archive, and
 `workout list all` every one, by eight hex digits, as the drive and the FIT files do, and labels
-them cardio, squash, volleyball, or rowing.
-`workout start squash` and `workout start volleyball` start those workouts, as Select on the
+them cardio, running, squash, volleyball, or rowing.
+`workout start running`, `squash` or `volleyball` starts one, as Select on the
 sport's workout page does, opened from the sport list on the face's Select.
 `tools/wrist-fit.py ID` saves one the log still has as a FIT file, ID being its first four digits or more,
 rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
@@ -149,6 +149,11 @@ are; once only a few more fit before one neither archived nor saved goes, Select
 warns first, and `workout list` says how many fit, how many such it dropped, where each is, and
 which of those not archived are saved.
 `workout mark given-up ID` lets one go without a copy.
+
+While one records, Back marks a lap and Select opens a menu: `keep going`, `pause`, `finish`.
+While paused nothing is recorded and the time stands still, and the menu is `resume`, `finish`. A
+menu left open closes by itself. `workout lap`, `pause`, `resume` and `stop` do the same from the
+console.
 
 `disk` names the eMMC and what is on it. `drive usr` shows the host the stock firmware's files as
 a read-only USB drive, to be backed up, and `drive on` the FIT files of wrist-rs's own archive,
@@ -170,23 +175,23 @@ failed and why the last did, which outlasts a restart, and `archive check`, in a
 every record and lists those that are not as they were written.
 
 Indoor rowing, chosen from the sport list, records from a Concept2 PM5. Choose Connect on the
-PM5 and disconnect other apps from it first. With no PM5 chosen its workout page shows
-`Select: connect`:
+PM5 and disconnect other apps from it first. With no PM5 chosen its workout page says `connect`:
 Select opens the PM5 picker, turning Bluetooth on if it was off; there Up and Down move and
-Select chooses. The page then shows
-`Connecting PM5` until the PM5 sends fresh status; Select waits instead of scanning again,
-and Back leaves the page with the connection still being made. Once it shows `PM5 connected`,
-Select starts, laps and stops as on the other workout pages. If the PM5 stops answering, Select
-retries it. The settings' `rower` row opens the picker to choose another PM5, retry it or forget
-it; while a row is recorded it can only be retried. The choice lasts until reset. On the console,
-`ble scan` lists the PM5, `ble pm5 <address> (random)` (or `(public)`, as printed) chooses it,
-`ble pm5 off` lets it go, and `workout start rowing` starts a row.
+Select chooses. The page then says `finding PM5` until the PM5 sends fresh status; Select waits
+instead of scanning again, and Back leaves the page with the connection still being made. Once it
+says `PM5 ready`, Select starts, and the rest is as in the other workouts. If the PM5 stops
+answering, the page says so, and before a start Select retries it. The settings' `rower` row opens
+the picker to choose another PM5, retry it or forget it; while a row is recorded it can only be
+retried. The choice lasts until reset. On the console, `ble scan` lists the PM5,
+`ble pm5 <address> (random)` (or `(public)`, as printed) chooses it, `ble pm5 off` lets it go, and
+`workout start rowing` starts a row.
 
 A row records, each second, the distance since its start, speed, strokes a minute, the last
 stroke's power and heart rate, from the strap or else the PM5. A measurement that did not
 arrive stays missing, and a PM5 at rest reads zero speed, rate and power. The time is the
-watch's, from Select to the stop, rests included; this does not download the PM5's own
-workouts. A row takes more room a second in the same log as the other workouts, so less fits.
+watch's, from the start to the finish, rests included and pauses left out; this does not download
+the PM5's own workouts. A row takes more room a second in the same log as the other workouts, so
+less fits.
 `tools/wrist-fit.py` names its file `...-rowing-ID.fit`; `--dump-out FILE` also saves the raw
 log.
 
@@ -200,10 +205,10 @@ or sets the wear (left wrist, right wrist with the sides swapped, or turned half
 lists the button each role is on, as Select on the system page cycles it. A new wear is saved
 with the settings and kept across restarts. `wear inverted` also turns the picture half a
 turn. A hold resets into the bootloader whatever the wear.
-`set` lists the GPS settings every sport shares, each with its default, its choices and what it
-costs the battery, if measured; `set cardio` lists a sport's own. `set cardio gps on`
-changes one, `set cardio gps default` gives that back, and `set cardio default` all of them. They are
-the rows the watch has under GPS, from the same definitions
+`set` lists the GPS settings every sport shares and your highest heart rate, each with its default,
+its choices and what it costs the battery, if measured; `set cardio` lists a sport's own.
+`set cardio gps on` changes one, `set cardio gps default` gives that back, and `set cardio default`
+all of them. They are the rows the watch has under GPS and `max heart`, from the same definitions
 ([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
 given them as a workout's page or its start powers it on, and one changed while it runs at once,
 recording or not. The console says how it answered, as

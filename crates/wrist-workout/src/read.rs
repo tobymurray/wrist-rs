@@ -12,7 +12,7 @@ use crate::marks::{Mark, Marks, Tally};
 use crate::name::Nonce;
 #[cfg(any(test, feature = "std"))]
 use crate::name::WorkoutId;
-use crate::record::Recent;
+use crate::record::{LapBy, Recent};
 use crate::sample::Sample;
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -393,7 +393,7 @@ pub enum Event {
     /// The timer resumed.
     Resume(u32),
     /// A lap ended.
-    Lap(u32),
+    Lap(u32, LapBy),
     /// The wall clock stepped by `delta` seconds; elapsed time did not.
     ClockStep { elapsed: u32, delta: i32 },
     /// It ended.
@@ -542,9 +542,9 @@ impl Decoder {
                     Marker::Pause | Marker::Resume => {
                         self.damaged = self.damaged.saturating_add(1);
                     }
-                    Marker::Lap => {
+                    Marker::Lap(by) => {
                         self.laps = self.laps.saturating_add(1);
-                        emit(Event::Lap(t))?;
+                        emit(Event::Lap(t, by))?;
                     }
                     Marker::Stop => return Ok(Some(Ending::Stopped)),
                     Marker::Closed => return Ok(Some(Ending::ClosedAfterReset)),
@@ -826,7 +826,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
     each(f, |s| {
         last = Some(*s);
         if s.ending != Ending::Open {
-            recent.push(s.duration, s.at.page);
+            recent.push(s.samples, s.at.page);
         }
     });
     let next = ring.head.map(|(page, _)| {

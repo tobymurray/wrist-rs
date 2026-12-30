@@ -14,7 +14,7 @@ use wrist_workout::format::{
 };
 use wrist_workout::marks::Area;
 use wrist_workout::read::{self, Event};
-use wrist_workout::record::{Kind, Plan, Recent, RECENT};
+use wrist_workout::record::{Kind, LapBy, Plan, Recent, RECENT};
 use wrist_workout::sample::Sample;
 use wrist_workout::{
     Channels, Ending, Error, Flash, Header, Kept, Log, Loss, Mark, Marks, Nonce, Pick, Scanned,
@@ -83,7 +83,7 @@ fn events(f: &mut FakeFlash, s: &Summary) -> Vec<Ev> {
             }
             Event::Pause(t) => Ev::Pause(t),
             Event::Resume(t) => Ev::Resume(t),
-            Event::Lap(t) => Ev::Lap(t),
+            Event::Lap(t, _) => Ev::Lap(t),
             Event::ClockStep { elapsed, delta } => Ev::Clock(elapsed, delta),
             Event::End { elapsed, ending } => Ev::End(elapsed, ending),
         });
@@ -135,7 +135,7 @@ fn try_workout(log: &mut Log<FakeFlash>, seconds: u32) -> Result<Vec<Ev>, Error<
         Ok(())
     };
     run(log, &mut t, seconds / 3, &mut issued)?;
-    log.lap(t)?;
+    log.lap(t, LapBy::Wearer)?;
     issued.push(Ev::Lap(t));
     run(log, &mut t, seconds / 3, &mut issued)?;
     log.pause(t)?;
@@ -218,7 +218,7 @@ fn calls_out_of_turn_are_refused() {
     assert_eq!(log.sample(0, &[1, 2]), Err(Error::Frame));
     log.heart_rate(5, Some(1)).unwrap();
     assert_eq!(log.heart_rate(5, Some(1)), Err(Error::TimeWentBack));
-    assert_eq!(log.lap(3), Err(Error::TimeWentBack));
+    assert_eq!(log.lap(3, LapBy::Wearer), Err(Error::TimeWentBack));
     assert_eq!(log.resume(6), Err(Error::Running));
     log.pause(6).unwrap();
     assert_eq!(log.pause(7), Err(Error::Paused));
@@ -356,7 +356,7 @@ fn a_damaged_quad_word_moves_no_sample() {
     let mut issued = vec![Ev::Start(header(id))];
     record(&mut log, 0..30, &mut issued);
     record(&mut log, 100..105, &mut issued);
-    log.lap(105).unwrap();
+    log.lap(105, LapBy::Wearer).unwrap();
     record(&mut log, 105..200, &mut issued);
     record(&mut log, 600..700, &mut issued);
     log.pause(700).unwrap();
@@ -749,7 +749,7 @@ fn run(acts: &[Act], pages: u16, seed: u64) {
             }
             (Act::Lap(dt), Some(m)) => {
                 m.t += u32::from(dt);
-                let r = log.lap(m.t);
+                let r = log.lap(m.t, LapBy::Wearer);
                 if maybe(&r) {
                     m.issued.push(Ev::Lap(m.t));
                 }
@@ -957,7 +957,7 @@ fn damaged_anywhere(acts: &[Act]) {
             }
             Act::Lap(dt) => {
                 t += u32::from(dt);
-                log.lap(t).unwrap();
+                log.lap(t, LapBy::Wearer).unwrap();
             }
             Act::Clock(d) => log.clock_step(t, d).unwrap(),
             _ => {}
@@ -1243,7 +1243,7 @@ fn mount_reports_where_it_closed() {
 fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
     let mut recent = Recent::new();
     for s in list(log) {
-        recent.push(s.duration, s.at.page);
+        recent.push(s.samples, s.at.page);
     }
     let headroom = log.headroom();
     recent.room_left(headroom, Plan::from(Kind::Cardio))
@@ -1277,6 +1277,23 @@ fn the_room_left_follows_the_newest_workouts_sizes() {
     assert_ne!(left, Some(empty));
     let mut again = mount(log.into_inner());
     assert_eq!(again.room_left(Kind::Cardio.into()), left);
+}
+
+/// Paused, a workout takes no room, however long.
+#[test]
+fn a_pause_leaves_the_room_left_alone() {
+    let left = [0, 10_000].map(|paused| {
+        let mut log = mount(FakeFlash::new(4, 1));
+        log.start(nonce(1), START).unwrap();
+        (0..600).for_each(|t| log.heart_rate(t, Some(90)).unwrap());
+        log.pause(600).unwrap();
+        log.resume(600 + paused).unwrap();
+        log.stop(600 + paused).unwrap();
+        let left = log.room_left(Kind::Cardio.into());
+        assert_eq!(mount(log.into_inner()).room_left(Kind::Cardio.into()), left);
+        left
+    });
+    assert_eq!(left[0], left[1]);
 }
 
 /// A workout the log drops leaves the newest sizes as mounting again finds them.
@@ -1583,7 +1600,7 @@ fn a_second_is_lost_only_once_it_cannot_be_held() {
 /// The samples held go in, and the marker after them does not.
 #[test]
 fn a_lost_marker_is_told_until_a_later_second_is_saved() {
-    let lap = |log: &mut Log<FakeFlash>| log.lap(5);
+    let lap = |log: &mut Log<FakeFlash>| log.lap(5, LapBy::Wearer);
     let step = |log: &mut Log<FakeFlash>| log.clock_step(5, 60);
     for marker in [&lap as &dyn Fn(&mut Log<FakeFlash>) -> _, &step] {
         let mut log = mount(FakeFlash::new(4, 1));
@@ -1612,9 +1629,9 @@ fn a_marker_saved_after_one_lost_ends_the_loss() {
     for n in 1..=3 {
         log.flash().fail_after(n);
     }
-    assert_eq!(log.lap(5), Err(Error::Flash(FakeError::Failed)));
+    assert_eq!(log.lap(5, LapBy::Wearer), Err(Error::Flash(FakeError::Failed)));
     assert_eq!(log.loss(), Some(Loss::Now));
-    log.lap(6).unwrap();
+    log.lap(6, LapBy::Wearer).unwrap();
     assert_eq!(log.loss(), Some(Loss::Earlier));
 }
 
@@ -2272,7 +2289,7 @@ fn headroom_is_one_more_than_a_recording_ending_on_a_marker_gets() {
         let room = log.headroom();
         let id = begin(&mut log, START).unwrap();
         let mut t = 0;
-        while log.lap(t).is_ok() {
+        while log.lap(t, LapBy::Wearer).is_ok() {
             t += 1;
         }
         assert_eq!(log.buffered(), 0);
@@ -2690,7 +2707,7 @@ fn every_entry_but_the_stop_is_refused_once_the_recording_fills_the_log() {
     let held = log.buffered();
     assert!(held > 0);
     assert_eq!(log.flush(), Err(Error::Full));
-    assert_eq!(log.lap(t), Err(Error::Full));
+    assert_eq!(log.lap(t, LapBy::Wearer), Err(Error::Full));
     assert_eq!(log.clock_step(t, 60), Err(Error::Full));
     assert_eq!(log.pause(t), Err(Error::Full));
     assert_eq!(log.buffered(), held);
@@ -3181,7 +3198,7 @@ fn a_scan_leaves_out_what_is_recorded_between_its_steps() {
             log.heart_rate(t, Some(120)).unwrap();
             t += 1;
             if t.is_multiple_of(50) {
-                log.lap(t).unwrap();
+                log.lap(t, LapBy::Wearer).unwrap();
             }
         }
         assert_eq!(got, before, "{steps} at a time");

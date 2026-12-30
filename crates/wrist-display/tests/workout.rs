@@ -1,336 +1,313 @@
-use core::num::NonZeroU8;
+//! Every screen of a workout, for whatever it may have to say.
 
+use std::num::NonZeroU8;
+
+use wrist_display::glass::icons::Icon;
+use wrist_display::glass::pages::{BUILT_IN, EN_GB};
+use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, compose_under_way, Ready, UnderWay};
+use wrist_display::glass::scheme::Scheme;
+use wrist_display::glass::sheet::{Look, Side};
+use wrist_display::glass::text::Glass;
+use wrist_logic::app::{shown as screens_of, MENU_WAITS_MS};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
-use wrist_logic::workout::{Ended, Loss, Refusal, RowerState};
-use wrist_display::glass::pages::{compose_workout, NextRoute, Recording, Workout, ATKINSON, EN_GB, FACES, POPPINS};
-use wrist_display::glass::peers::{Reading, Sensor};
-use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol};
-use wrist_display::glass::text::{Placed, Tint};
-use wrist_display::l10n::Msg;
+use wrist_logic::workout::{Activity, Ended, EndedBy, Far, Laps, Loss, Offer, Refusal, RowerState, route::{Route, Sketch}, CLOCK, HEART, LAP, LAPS, ROUTE, RUN, WHOLE};
 
-fn texts(w: &Workout) -> Vec<String> {
-    let (glass, short) = compose_workout(w, &EN_GB, FACES);
-    assert_eq!(short, 0, "{w:?}: {:?}", glass.lines().map(Placed::text).collect::<Vec<_>>());
-    glass.lines().map(|l: &Placed| l.text().to_owned()).collect()
+mod rules;
+#[path = "shown/workout.rs"]
+mod shown;
+
+use rules::{check, looks, pinned, repaints, SIDES};
+use shown::{on, park, run, NOW, RUNNING};
+
+const RECEIVER: [Gnss; 5] = [Gnss::Starting, Gnss::Searching { s: 83 }, Gnss::Fixed { sats: NonZeroU8::new(9) }, Gnss::Lost { s: 12 }, Gnss::Silent];
+
+/// `r` on every screen it has, and with each row of its menu marked.
+fn screens(r: &UnderWay) -> Vec<UnderWay> {
+    let rows = r.visit.menu(&r.activity, NOW).count();
+    let first = screens_of(&r.activity).next().unwrap();
+    let menus = (0..rows).map(|row| (first, Some(row)));
+    screens_of(&r.activity).map(|id| (id, None)).chain(menus).map(|(screen, row)| UnderWay { visit: on(r.activity, screen, row), ..*r }).collect()
 }
 
-const HEART: Symbol = Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink };
-
-fn live(value: u16, stale_s: Option<u32>) -> Sensor {
-    Sensor { reading: Some(Reading { value, stale_s }), state: None, symbol: Some(HEART), ..Sensor::NONE }
-}
-
-const READY: Recording = Recording::Ready { room_s: Some(6 * 3600 + 7 * 60 + 59), refused: None, route: None };
-
-#[test]
-fn indoor_rowing_is_named_before_start_and_through_lap_and_stop_controls() {
-    for state in [READY, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None }, Recording::Running { elapsed_s: 35, laps: 1, confirm: true, route: None }] {
-        let w = Workout::of(&Sensor::NONE, state).titled(Kind::Rowing).with_rower(Some(RowerState::Unselected));
-        assert_eq!(texts(&w)[0], "INDOOR ROWING");
-        for faces in [&ATKINSON, &POPPINS] {
-            let (_, short) = compose_workout(&w, &EN_GB, faces);
-            assert_eq!(short, 0);
-        }
-    }
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Warning { left: 0 }).titled(Kind::Rowing).with_rower(Some(RowerState::Unselected))), ["INDOOR ROWING", "Log full", "oldest not uploaded", "will be lost", "select: start"]);
-}
-
-#[test]
-fn rowing_ready_shows_the_pm5_instead_of_a_missing_heart_rate_strap() {
-    let looking = Sensor { state: Some(Msg::SensorFinding), symbol: Some(HEART), ..Sensor::NONE };
-    let w = Workout::of(&looking, READY).titled(Kind::Rowing).with_rower(Some(RowerState::Connected));
-    assert_eq!(texts(&w), ["INDOOR ROWING", "PM5 connected", "6 h 7 min left", "Select starts"]);
-    let missing = w.titled(Kind::Rowing).with_rower(Some(RowerState::Unselected));
-    assert_eq!(texts(&missing)[1], "connect rower");
-    assert!(texts(&missing).iter().any(|s| s == "Select: connect"));
-    for faces in [&ATKINSON, &POPPINS] {
-        let (_, short) = compose_workout(&w, &EN_GB, faces);
-        assert_eq!(short, 0);
-    }
-}
-
-#[test]
-fn rowing_connection_progress_and_retry_are_visible_in_both_fonts() {
-    for faces in [&ATKINSON, &POPPINS] {
-        for (state, label, hint) in [
-            (RowerState::Unselected, "connect rower", "Select: connect"),
-            (RowerState::Connecting, "Connecting PM5", "please wait"),
-            (RowerState::Connected, "PM5 connected", "Select starts"),
-            (RowerState::Failed, "PM5 unavailable", "Select: retry"),
-        ] {
-            let w = Workout::of(&Sensor::NONE, READY).titled(Kind::Rowing).with_rower(Some(state));
-            let (glass, short) = compose_workout(&w, &EN_GB, faces);
-            assert_eq!(short, 0, "{}: {state:?}", faces.name);
-            let text = glass.lines().map(Placed::text).collect::<Vec<_>>().join(" ");
-            assert!(text.contains(label) && text.contains(hint), "{text}");
-            assert_eq!(text.contains("Back: keep going"), state == RowerState::Connecting);
-            for confirm in [false, true] {
-                let running = Workout { recording: Recording::Running { elapsed_s: 15, laps: 1, confirm, route: None }, ..w };
-                let (_, short) = compose_workout(&running, &EN_GB, faces);
-                assert_eq!(short, 0, "{}: running {state:?}, confirm {confirm}", faces.name);
-            }
-            let rows: Vec<_> = glass.lines().map(Placed::ink_rows).collect();
-            assert!(rows.windows(2).all(|r| r[0].end <= r[1].start), "{}: {state:?} {rows:?}", faces.name);
-        }
-    }
-}
-
-#[test]
-fn running_rowing_shows_connection_loss_even_with_a_held_heart_rate() {
-    for faces in [&ATKINSON, &POPPINS] {
-        for bpm in [None, Some(150)] {
-            for (state, label) in [
-                (RowerState::Unselected, "connect rower"),
-                (RowerState::Connecting, "Connecting PM5"),
-                (RowerState::Failed, "PM5 unavailable"),
-                (RowerState::Connected, if bpm.is_some() { "150 bpm" } else { "PM5 connected" }),
-            ] {
-                let mut w = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None })
-                    .titled(Kind::Rowing).with_rower(Some(state));
-                w.bpm = bpm;
-                let (glass, short) = compose_workout(&w, &EN_GB, faces);
-                assert_eq!(short, 0, "{}: {state:?}, {bpm:?}", faces.name);
-                let lines: Vec<_> = glass.lines().collect();
-                assert_eq!(lines.iter().map(|l| l.text()).collect::<Vec<_>>(),
-                    ["INDOOR ROWING", "0:00:35", label, "1 lap", "hold to stop"]);
-                let expected_font = if state == RowerState::Connected && bpm.is_some() { faces.words } else { faces.id };
-                assert_eq!(lines[2].font.face.px, expected_font.face.px, "{}: {state:?}, {bpm:?}", faces.name);
-                let rows: Vec<_> = lines.iter().map(|l| l.ink_rows()).collect();
-                assert!(rows.windows(2).all(|r| r[0].end <= r[1].start), "{}: {state:?}, {bpm:?} {rows:?}", faces.name);
+/// Runs from the first second to a day, near and far, with and without each thing there may be.
+fn runs() -> Vec<UnderWay> {
+    let mut all = Vec::new();
+    for (s, m) in [(0, 0), (59, 99), (60, 100), (605, 888), (1_431, 4_278), (3_599, 9_999), (3_600, 10_000), (12_345, 42_195), (36_000, 88_888), (86_399, 188_888)] {
+        for (heart, route, paused) in [(true, true, false), (true, true, true), (false, true, false), (true, false, false), (false, false, false), (false, false, true)] {
+            for (pace, bpm, took_s) in [(Some(335), Some(152), [1; 3]), (Some(1_200), Some(88), [s; 3]), (None, None, [331; 3])] {
+                let laps = Laps { marked: s / 300, began_s: 0, took_s, began_m: 0 };
+                let activity = Activity { heart, far: route, route, paused, laps: laps.marked > 0, ..RUNNING };
+                let far = Far { s, m: route.then_some(m) };
+                let r = UnderWay { activity, far, pace, laps, bpm, gps: route.then_some(RECEIVER[(s % 5) as usize]), charge: bpm.map(|_| 100), clock: bpm.and(run().clock), route: if bpm.is_some() { park() } else { Sketch::EMPTY }, ..run() };
+                all.extend(screens(&r));
             }
         }
     }
+    all.extend(Kind::ALL.into_iter().filter(|&k| k != Kind::Running).flat_map(others));
+    all
 }
 
-/// Before a workout: the strap's symbol over the title, its heart rate, the room left in whole
-/// minutes and what Select does.
-#[test]
-fn ready_shows_the_strap_the_room_and_select() {
-    let heart = symbol(Shape::Heart, Mark::Solid).to_string();
-    assert_eq!(texts(&Workout::of(&live(72, None), READY)), [&heart, "WORKOUT", "72 bpm", "6 h 7 min left", "Select starts"]);
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, READY)), ["WORKOUT", "no strap", "6 h 7 min left", "Select starts"]);
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Ready { room_s: None, refused: None, route: None })), ["WORKOUT", "no strap", "Select starts"]);
-}
+const ROWERS: [RowerState; 5] = [RowerState::Unselected, RowerState::RadioOff, RowerState::Connecting, RowerState::Connected, RowerState::Failed];
 
-/// The sport pages share the workout layout and change its title.
-#[test]
-fn the_sport_pages_share_the_workout_layout() {
-    for recording in [READY, Recording::Warning { left: 4 }, Recording::Running { elapsed_s: 3_725, laps: 2, confirm: false, route: None }, Recording::Running { elapsed_s: 5, laps: 0, confirm: true, route: None }] {
-        let w = Workout::of(&live(72, None), recording);
-        let cardio = texts(&w);
-        for (title, heading) in [(Kind::Squash, "SQUASH"), (Kind::Volleyball, "VOLLEYBALL")] {
-            let mut want = cardio.clone();
-            want[1] = heading.into();
-            let sport = w.titled(title);
-            assert_eq!(texts(&sport), want, "{recording:?}");
-            assert_eq!(texts(&sport.titled(Kind::Cardio)), cardio, "{recording:?}");
-        }
-    }
-}
-
-/// A reading no longer current is not a heart rate: the strap's state, or that there is none.
-#[test]
-fn a_stale_reading_is_no_heart_rate() {
-    let w = Workout::of(&live(72, Some(3)), READY);
-    assert_eq!(w.bpm, None);
-    assert_eq!(texts(&w)[2], "no heart rate");
-    let unstable = Sensor { state: Some(Msg::SensorUnstable), ..live(90, Some(7)) };
-    assert_eq!(texts(&Workout::of(&unstable, READY))[2], "weak signal");
-}
-
-/// A refused start says why in amber where Select's hint was.
-#[test]
-fn a_refused_start_says_why() {
-    for (refused, why) in [(Refusal::Clock, "set the clock"), (Refusal::Log, "log failed"), (Refusal::Rower(RowerState::Unselected), "Select: connect"), (Refusal::Rower(RowerState::RadioOff), "Select: connect"), (Refusal::Rower(RowerState::Connecting), "please wait"), (Refusal::Rower(RowerState::Failed), "Select: retry")] {
-        let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s: Some(540), refused: Some(refused), route: None });
-        let (glass, _) = compose_workout(&w, &EN_GB, FACES);
-        let last = glass.lines().find(|l| l.text() == why).unwrap();
-        assert_eq!(last.text(), why);
-        assert!(last.glyphs().all(|g| g.tint == Tint::Amber), "{why}");
-        assert_eq!(texts(&w)[2], "0 h 9 min left");
-    }
-}
-
-/// During a workout: the time since its start, the heart rate or none (the symbol says why), the
-/// laps and how to stop it.
-#[test]
-fn running_shows_the_time_the_heart_rate_and_the_laps() {
-    let heart = symbol(Shape::Heart, Mark::Solid).to_string();
-    let running = |elapsed_s, laps| Recording::Running { elapsed_s, laps, confirm: false, route: None };
-    assert_eq!(texts(&Workout::of(&live(142, None), running(3_725, 2))), [&heart, "WORKOUT", "1:02:05", "142 bpm", "2 laps", "hold to stop"]);
-    let finding = Sensor { state: Some(Msg::SensorFinding), ..Sensor::NONE };
-    assert_eq!(texts(&Workout::of(&finding, running(59, 1))), ["WORKOUT", "0:00:59", "no heart rate", "1 lap", "hold to stop"]);
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, running(36_000, 0)))[1..3], ["10:00:00", "no heart rate"]);
-}
-
-#[test]
-fn cardio_readings_keep_the_body_font_with_or_without_a_heart_rate() {
-    for faces in [&ATKINSON, &POPPINS] {
-        for (sensor, label) in [(live(142, None), "142 bpm"), (Sensor::NONE, "no heart rate")] {
-            let w = Workout::of(&sensor, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None });
-            let (glass, short) = compose_workout(&w, &EN_GB, faces);
-            assert_eq!(short, 0);
-            let reading = glass.lines().find(|l| l.text() == label).unwrap();
-            assert_eq!(reading.font.face.px, faces.words.face.px, "{}: {label}", faces.name);
-        }
-    }
-}
-
-/// An elapsed time fits whole, in both typefaces, with or without the strap's symbol and the
-/// receiver, whatever its hours and with every digit in each place of its minutes and seconds.
-#[test]
-fn every_elapsed_time_fits() {
-    let times = (0..=100).flat_map(|h| (0..3600).step_by(61).map(move |s| h * 3600 + s)).chain([u32::MAX]);
-    for faces in [&POPPINS, &ATKINSON] {
-        for sensor in [Sensor::NONE, live(255, None)] {
-            for route in [None, Some(Gnss::Fixed { sats: NonZeroU8::new(u8::MAX) }), Some(Gnss::Searching { s: 99 * 3600 + 59 * 60 + 59 })] {
-                for elapsed_s in times.clone() {
-                    let w = Workout::of(&sensor, Recording::Running { elapsed_s, laps: 9_999, confirm: false, route });
-                    let (_, short) = compose_workout(&w, &EN_GB, faces);
-                    assert_eq!(short, 0, "{} {elapsed_s} {route:?}", faces.name);
-                }
+/// A sport that is not a run: a row's machine in each state, the others with and without a strap.
+fn others(kind: Kind) -> Vec<UnderWay> {
+    let rowers: Vec<_> = if kind.records_rower() { ROWERS.map(Some).to_vec() } else { vec![None] };
+    let mut all = Vec::new();
+    for (s, m) in [(0, 0), (1_431, 4_278), (3_599, 9_999), (36_000, 88_888), (86_399, 188_888)] {
+        for (heart, far, paused) in [(true, true, false), (true, false, false), (false, false, false), (true, true, true)] {
+            for (&rower, bpm) in rowers.iter().flat_map(|r| [(r, None), (r, Some(208))]) {
+                let activity = Activity { kind, heart, far, paused, laps: true, route: far && rower.is_none() };
+                let gps = (far && rower.is_none()).then_some(RECEIVER[2]);
+                all.extend(screens(&UnderWay { activity, far: Far { s, m: far.then_some(m) }, pace: bpm.map(|_| 118), bpm, rower, gps, ..run() }));
             }
         }
     }
+    all
 }
 
-/// A start's warning: about how many more fit, that the oldest will go, in amber, and that Select
-/// starts; with none, that the oldest not uploaded will.
-#[test]
-fn a_start_with_little_room_warns() {
-    let w = Workout::of(&live(72, None), Recording::Warning { left: 4 });
-    let heart = symbol(Shape::Heart, Mark::Solid).to_string();
-    assert_eq!(texts(&w), [&heart, "WORKOUT", "About 4 left", "upload or lose the", "oldest", "select: start"]);
-    let (glass, _) = compose_workout(&w, &EN_GB, FACES);
-    let tints: Vec<bool> = glass.lines().map(|l| l.glyphs().all(|g| g.tint == Tint::Amber)).collect();
-    assert_eq!(tints, [false, false, false, true, true, false]);
-    let none = Workout::of(&Sensor::NONE, Recording::Warning { left: 0 });
-    assert_eq!(texts(&none), ["WORKOUT", "Log full", "oldest not uploaded", "will be lost", "select: start"]);
-}
-
-#[test]
-fn a_held_select_asks_to_stop() {
-    let w = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 5, laps: 0, confirm: true, route: None });
-    assert_eq!(texts(&w), ["WORKOUT", "Stop?", "select: stop", "back: keep going"]);
-}
-
-/// The receiver's pin beside the strap's; before a start, whether the next records a route, and
-/// during one, the receiver's state in words under the time, amber until it has a fix.
-#[test]
-fn the_route_and_its_receiver_are_visible_on_the_workout_page() {
-    let ready = |route| texts(&Workout::of(&live(72, None), Recording::Ready { room_s: Some(60), refused: None, route }));
-    assert_eq!(ready(Some(NextRoute::Off))[2..], ["72 bpm", "0 h 1 min left", "GPS off, Down to", "edit", "Select starts"]);
-    assert_eq!(ready(Some(NextRoute::On(None)))[2..], ["72 bpm", "0 h 1 min left", "GPS on, Down to", "edit", "Select starts"]);
-    for (state, mark) in [(Gnss::Searching { s: 83 }, Mark::Hollow), (Gnss::Fixed { sats: None }, Mark::Solid)] {
-        let looking = ready(Some(NextRoute::On(Some(state))));
-        assert_eq!(looking[0], format!("{} {}", symbol(Shape::Heart, Mark::Solid), symbol(Shape::Gps, mark)));
-        assert_eq!(looking[1..], ready(Some(NextRoute::On(None)))[1..], "the pin alone says it");
-    }
-    let none = ready(None);
-    assert!(!none.iter().any(|t| t.contains("GPS")), "{none:?}");
-
-    let heart = symbol(Shape::Heart, Mark::Solid).to_string();
-    for (route, words, mark, pin) in [
-        (Gnss::Starting, "GPS starting", Mark::Hollow, Tint::Ink),
-        (Gnss::Searching { s: 83 }, "GPS searching 1:23", Mark::Hollow, Tint::Ink),
-        (Gnss::Searching { s: 3_599 }, "GPS searching 59:59", Mark::Hollow, Tint::Ink),
-        (Gnss::Searching { s: 3_600 }, "GPS search 1:00:00", Mark::Hollow, Tint::Ink),
-        (Gnss::Searching { s: 36_005 }, "GPS search 10:00:05", Mark::Hollow, Tint::Ink),
-        (Gnss::Fixed { sats: NonZeroU8::new(8) }, "GPS fix, 8 satellites", Mark::Solid, Tint::Ink),
-        (Gnss::Fixed { sats: NonZeroU8::new(1) }, "GPS fix, 1 satellite", Mark::Solid, Tint::Ink),
-        (Gnss::Fixed { sats: None }, "GPS fix", Mark::Solid, Tint::Ink),
-        (Gnss::Lost { s: 12 }, "GPS lost 0:12", Mark::Hollow, Tint::Amber),
-        (Gnss::Lost { s: 3_599 }, "GPS lost 59:59", Mark::Hollow, Tint::Amber),
-        (Gnss::Lost { s: 3_600 }, "GPS lost 1:00:00", Mark::Hollow, Tint::Amber),
-        (Gnss::Lost { s: 360_659 }, "GPS lost 100:10:59", Mark::Hollow, Tint::Amber),
-        (Gnss::Silent, "GPS not answering", Mark::Hollow, Tint::Amber),
-    ] {
-        let w = Workout::of(&live(72, None), Recording::Running { elapsed_s: 3_725, laps: 2, confirm: false, route: Some(route) });
-        let symbols = format!("{heart} {}", symbol(Shape::Gps, mark));
-        assert_eq!(texts(&w), [symbols.as_str(), "WORKOUT", "1:02:05", words, "72 bpm", "2 laps", "hold to stop"], "{route:?}");
-        for faces in [&ATKINSON, &POPPINS] {
-            let (glass, short) = compose_workout(&w, &EN_GB, faces);
-            assert_eq!(short, 0, "{} {route:?}", faces.name);
-            let lines: Vec<&Placed> = glass.lines().collect();
-            assert_eq!(lines[0].glyphs().last().map(|g| g.tint), Some(pin), "{route:?}");
-            let amber = !matches!(route, Gnss::Fixed { .. });
-            assert!(lines[3].glyphs().all(|g| (g.tint == Tint::Amber) == amber), "{route:?}");
-            assert!(lines.iter().skip(1).filter(|l| l.text() != words).all(|l| l.glyphs().all(|g| g.tint == Tint::Ink)), "{route:?}");
+/// A run, a paused one and squash on every screen, their log nearly full or not saving them.
+fn unsaved() -> Vec<UnderWay> {
+    let squash = UnderWay { activity: Activity { kind: Kind::Squash, far: false, route: false, ..RUNNING }, far: Far { m: None, ..run().far }, gps: None, ..run() };
+    let paused = UnderWay { activity: Activity { paused: true, ..RUNNING }, ..run() };
+    let bare = UnderWay { route: Sketch::EMPTY, ..run() };
+    let mut all = Vec::new();
+    for r in [run(), paused, squash, bare] {
+        for (full_in, loss) in [(Some(30), None), (Some(1), Some(Loss::Earlier)), (None, Some(Loss::Now)), (None, Some(Loss::Earlier))] {
+            all.extend(screens(&UnderWay { full_in, loss, ..r }));
         }
     }
-    let stopping = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 5, laps: 0, confirm: true, route: Some(Gnss::Silent) });
-    assert_eq!(texts(&stopping)[1..], ["WORKOUT", "Stop?", "select: stop", "back: keep going"], "the stop's question alone");
+    all
 }
 
-/// A finished workout not archived is said, in amber, where the room for the next was.
-#[test]
-fn a_workout_not_archived_is_said_before_the_next_and_not_during_it() {
-    for (route, gps) in [(None, None), (Some(NextRoute::On(None)), Some("GPS on"))] {
-        for room_s in [Some(540), None] {
-            let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s, refused: None, route }).with_unarchived(true);
-            let shown = texts(&w);
-            assert_eq!(shown[..3], ["WORKOUT", "no strap", "archive failed"]);
-            assert_eq!(shown.last().unwrap(), "Select starts");
-            assert_eq!(gps.is_some(), shown.iter().any(|l| l.contains("GPS on")));
-            let (glass, short) = compose_workout(&w, &EN_GB, FACES);
-            assert_eq!(short, 0);
-            let line = glass.lines().find(|l| l.text() == "archive failed").unwrap();
-            assert!(line.glyphs().all(|g| g.tint == Tint::Amber));
-        }
-    }
-    let running = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 5, laps: 0, confirm: false, route: None });
-    assert_eq!(texts(&running.with_unarchived(true)), texts(&running));
-}
+const REFUSALS: [Refusal; 2] = [Refusal::Clock, Refusal::Log];
 
-#[test]
-fn a_recording_about_to_fill_the_log_says_when() {
-    for faces in [&ATKINSON, &POPPINS] {
-        for route in [None, Some(Gnss::Fixed { sats: NonZeroU8::new(8) })] {
-            for m in 0..=30 {
-                let w = Workout::of(&live(72, None), Recording::Running { elapsed_s: 30_600, laps: 2, confirm: false, route });
-                let (plain, _) = compose_workout(&w, &EN_GB, faces);
-                let (glass, short) = compose_workout(&w.with_full_in(Some(m)), &EN_GB, faces);
-                assert_eq!(short, 0, "{} {m}", faces.name);
-                let lines: Vec<&Placed> = glass.lines().collect();
-                let [rest @ .., full, laps] = lines.as_slice() else { panic!("{lines:?}") };
-                assert_eq!((full.text(), laps.text()), (format!("log full in {m} min").as_str(), "2 laps"));
-                assert!(full.glyphs().all(|g| g.tint == Tint::Amber));
-                assert!(plain.lines().take(rest.len()).eq(rest.iter().copied()));
+fn readies() -> Vec<Ready> {
+    let offers: Vec<_> = [Offer::Start].into_iter()
+        .chain([0, 1, 4].map(Offer::Anyway))
+        .chain(REFUSALS.into_iter().flat_map(|why| [Offer::Again(why), Offer::Not(why)]))
+        .chain(ROWERS.map(|state| Offer::Not(Refusal::Rower(state))))
+        .collect();
+    let mut all = Vec::new();
+    for gps in RECEIVER.map(Some).into_iter().chain([None]) {
+        for &offer in &offers {
+            for (strap, bpm) in [(false, None), (true, None), (true, Some(208))] {
+                all.extend([Kind::Running, Kind::Rowing].map(|kind| Ready { kind, offer, gps, strap, bpm, unarchived: kind == Kind::Rowing }));
             }
         }
     }
+    all
 }
 
 #[test]
-fn a_recording_that_lost_some_says_so_until_it_ends() {
-    for (loss, full_in, words) in [
-        (Loss::Now, None, "not being saved"),
-        (Loss::Now, Some(12), "not being saved"),
-        (Loss::Earlier, None, "part not saved"),
-        (Loss::Earlier, Some(12), "log full in 12 min"),
-    ] {
-        for route in [None, Some(Gnss::Fixed { sats: NonZeroU8::new(8) })] {
-            let w = Workout::of(&live(72, None), Recording::Running { elapsed_s: 30_600, laps: 2, confirm: false, route });
-            let (glass, _) = compose_workout(&w.with_full_in(full_in).with_loss(Some(loss)), &EN_GB, &ATKINSON);
-            let lines: Vec<&Placed> = glass.lines().collect();
-            let [.., lost, laps] = lines.as_slice() else { panic!("{lines:?}") };
-            assert_eq!((lost.text(), laps.text()), (words, "2 laps"));
-            assert!(lost.glyphs().all(|g| g.tint == Tint::Amber));
+fn every_screen_of_a_run_keeps_the_layout() {
+    for l in BUILT_IN {
+        looks(l, &mut |look_name, look| {
+            let whole = |what: String, (glass, short): (Glass, u8)| {
+                assert_eq!(short, 0, "{what}, {look_name} is cut");
+                check(&format!("{what}, {look_name}"), &glass, look);
+            };
+            for r in runs() {
+                whole(format!("{r:?}"), compose_under_way(&r, look));
+                whole(format!("{:?}", r.far), compose_ended(&Ended { kind: r.activity.kind, far: r.far, laps: r.laps.marked }, look));
+            }
+            for r in unsaved() {
+                whole(format!("{r:?}"), compose_under_way(&r, look));
+            }
+            for by in [EndedBy::Full, EndedBy::Lost, EndedBy::Cut] {
+                whole(format!("{by:?}"), compose_told(by, look));
+            }
+            for r in readies() {
+                whole(format!("{r:?}"), compose_ready(&r, look));
+            }
+        });
+    }
+}
+
+/// What a runner reads is large, but for the strip's count and a last lap of an hour.
+#[test]
+fn what_changes_on_the_move_is_large_enough() {
+    let look = Look::new(Side::Right, &EN_GB);
+    for r in runs().iter().filter(|r| r.visit.up(&r.activity, NOW).unwrap().row.is_none() && r.laps.last_s().is_none_or(|s| s < 3_600)) {
+        let (glass, _) = compose_under_way(r, look);
+        for l in glass.lines().filter(|l| l.text().contains(|c: char| c.is_ascii_digit()) && l.font.face.px < 24 && l.text() != "per 500 m") {
+            assert_eq!(l.text(), r.visit.up(&r.activity, NOW).unwrap().place.unwrap().1.to_string(), "{r:?}");
+        }
+    }
+}
+
+fn read(r: &UnderWay) -> Vec<String> {
+    let (glass, _) = compose_under_way(r, Look::new(Side::Right, &EN_GB));
+    glass.lines().map(|l| l.text().to_owned()).filter(|t| !t.starts_with(|c: char| c >= '\u{E000}') && !(1..=7).any(|n| *t == n.to_string())).collect()
+}
+
+#[test]
+fn each_screen_reads_as_it_should() {
+    let on = |screen| read(&UnderWay { visit: shown::on(RUNNING, screen, None), ..run() });
+    assert_eq!(on(RUN), ["4.27 km", "5:35", "min/km", "23:51"]);
+    assert_eq!(on(LAP), ["lap 5", "1:38", "this lap", "last 5:31"]);
+    assert_eq!(on(LAPS), ["4 laps", "4  5:31", "3  5:28", "2  5:40"]);
+    assert_eq!(on(ROUTE), ["4.27 km"]);
+    assert_eq!(read(&UnderWay { visit: shown::on(RUNNING, ROUTE, None), route: Sketch::EMPTY, ..run() }), ["GPS ready"]);
+    assert_eq!(on(HEART), ["zone 4", "152", "bpm"]);
+    assert_eq!(on(WHOLE), ["avg 5:34", "4.27", "km", "23:51"]);
+    assert_eq!(on(CLOCK), ["81 %", "20:48", "time of day", "GPS ready"]);
+}
+
+#[test]
+fn a_run_without_its_receiver_is_led_by_its_time() {
+    let bare = UnderWay { activity: Activity { heart: false, far: false, route: false, ..RUNNING }, far: Far { m: None, ..run().far }, ..run() };
+    assert_eq!(read(&bare), ["4 laps", "23:51", "time", "no GPS"]);
+    let strap = UnderWay { activity: Activity { heart: true, ..bare.activity }, ..bare };
+    assert_eq!(read(&strap), ["4 laps", "23:51", "time", "152 bpm"]);
+}
+
+#[test]
+fn a_paused_run_leads_with_its_stopped_time() {
+    assert_eq!(read(&UnderWay { activity: Activity { paused: true, ..RUNNING }, ..run() }), ["paused", "23:51", "time", "4.27 km"]);
+}
+
+#[test]
+fn a_row_is_led_by_its_split_and_another_sport_by_its_time() {
+    let row = UnderWay { activity: Activity { kind: Kind::Rowing, route: false, ..RUNNING }, far: Far { s: 431, m: Some(1_850) }, pace: Some(236), gps: None, rower: Some(RowerState::Connected), ..run() };
+    assert_eq!(read(&row), ["1850 m", "1:58", "per 500 m", "7:11"]);
+    let squash = UnderWay { activity: Activity { kind: Kind::Squash, far: false, route: false, ..RUNNING }, far: Far { m: None, ..run().far }, gps: None, ..run() };
+    assert_eq!(read(&squash), ["23:51", "152", "bpm"]);
+    assert_eq!(read(&UnderWay { activity: Activity { heart: false, ..squash.activity }, ..squash })[1..3], ["23:51", "time"]);
+}
+
+#[test]
+fn a_pause_is_said_on_every_screen() {
+    for r in runs().into_iter().filter(|r| r.activity.paused) {
+        assert!(read(&r).iter().any(|t| t == "paused"), "{r:?}");
+    }
+}
+
+/// Losing a recording is said on every screen but the menu, and before the log's end, which a pause
+/// puts off.
+#[test]
+fn what_is_wrong_with_the_saving_is_said_on_every_screen() {
+    for r in unsaved().into_iter().filter(|r| r.visit.up(&r.activity, NOW).unwrap().row.is_none()) {
+        let says = match (r.loss, r.full_in) {
+            (Some(Loss::Now), _) => "not saving".to_owned(),
+            (_, Some(m)) if !r.activity.paused => format!("full in {m} min"),
+            (Some(Loss::Earlier), _) => "part lost".to_owned(),
+            (None, _) => "paused".to_owned(),
+        };
+        assert!(read(&r).contains(&says), "{r:?}");
+        let marked = compose_under_way(&r, Look::new(Side::Right, &EN_GB)).0.lines().any(|l| l.text().starts_with(Icon::Pause.char()));
+        assert_eq!(marked, r.activity.paused, "{r:?}");
+    }
+}
+
+/// Each zone not reached is an outline: a step and, on it, its inside.
+#[test]
+fn no_heart_rate_fills_no_zone() {
+    for (bpm, reached) in [(None, 0), (Some(60), 1), (Some(190), 5)] {
+        let (glass, _) = compose_under_way(&UnderWay { visit: on(RUNNING, HEART, None), bpm, ..run() }, Look::new(Side::Right, &EN_GB));
+        assert_eq!(glass.fills().iter().flatten().filter(|f| f.rows.0 > 180).count(), 10 - reached, "{bpm:?}");
+    }
+}
+
+#[test]
+fn a_recording_the_wearer_did_not_stop_says_how_it_ended() {
+    let says = |by| compose_told(by, Look::new(Side::Right, &EN_GB)).0.lines().skip(1).map(|l| l.text().to_owned()).collect::<Vec<_>>();
+    assert_eq!(says(EndedBy::Full), ["log full", "recording ended", "workout saved"]);
+    assert_eq!(says(EndedBy::Lost), ["save failed", "recording ended", "incomplete"]);
+    assert_eq!(says(EndedBy::Cut), ["restarted", "recording ended", "saved part kept"]);
+}
+
+#[test]
+fn repainting_a_run_leaves_what_a_whole_render_draws() {
+    let mut frames = Vec::new();
+    for (scheme, side) in [(Scheme::ALL[0], SIDES[0]), (&Scheme::ALL[0].white(), SIDES[1])] {
+        let look = Look { scheme, side, locale: &EN_GB, under: false };
+        frames.extend(runs().iter().step_by(7).map(|r| compose_under_way(r, look).0));
+        frames.extend(readies().iter().step_by(9).map(|r| compose_ready(r, look).0));
+    }
+    repaints(&frames);
+}
+
+/// The route's picture stays off the strip, the words under it and the round edge, wherever it
+/// goes.
+#[test]
+fn a_route_keeps_clear_of_what_is_around_it() {
+    let corner = |east: i32, north: i32| {
+        let mut route = Route::default();
+        for (e, n) in [(0, 0), (east, 0), (east, north), (0, north)] {
+            route.record((450_000_000 + n * 1_000, -750_000_000 + e * 1_400));
+        }
+        route.sketch()
+    };
+    for (side, sketch) in SIDES.into_iter().flat_map(|side| [(9, 9), (90, 9), (9, 90), (-90, 90), (90, -80)].map(|(e, n)| (side, corner(e, n)))) {
+        let look = Look::new(side, &EN_GB);
+        let (glass, _) = compose_under_way(&UnderWay { visit: on(RUNNING, ROUTE, None), route: sketch, ..run() }, look);
+        let trace = glass.trace().expect("a route");
+        for (x, y) in trace.sketch.points().iter().map(|&(x, y)| (trace.at.0 + i32::from(x), trace.at.1 + i32::from(y))) {
+            let strip = if side == Side::Right { 188 - x } else { x - 52 };
+            assert!(strip >= 8, "{side:?} {x},{y} is on the strip");
+            assert!(y + 7 < 184, "{side:?} {x},{y} is in the words");
+            assert!((x - 120).pow(2) + (y - 120).pow(2) <= 124_i32.pow(2), "{side:?} {x},{y} is off the glass");
         }
     }
 }
 
 #[test]
-fn a_recording_that_ended_by_itself_says_why() {
-    for (why, words, kept) in [
-        (Ended::Full, "Log full", "workout saved"),
-        (Ended::Lost, "Save failed", "incomplete"),
-        (Ended::Cut, "Restarted", "saved part kept"),
-    ] {
-        for (kind, rower) in [(Kind::Cardio, None), (Kind::Rowing, Some(RowerState::Unselected))] {
-            let w = Workout::of(&Sensor::NONE, Recording::Ended(why)).titled(kind).with_rower(rower);
-            assert_eq!(texts(&w), ["WORKOUT", words, "recording ended,", kept, "select: ok"]);
-        }
+fn the_menu_opens_over_the_screen_and_closes_by_itself() {
+    let open = UnderWay { visit: on(RUNNING, HEART, Some(1)), ..run() };
+    assert_eq!(read(&open), ["running", "pause", "23:51  4.27 km", "keep going", "finish"]);
+    assert_eq!(read(&UnderWay { now_ms: NOW + MENU_WAITS_MS, ..open }), ["zone 4", "152", "bpm"]);
+    let paused = Activity { paused: true, ..RUNNING };
+    assert_eq!(read(&UnderWay { activity: paused, visit: on(paused, RUN, Some(0)), ..run() }), ["paused", "resume", "23:51  4.27 km", "finish"]);
+}
+
+/// Beside Select and Back is what they do now.
+#[test]
+fn the_strip_says_what_the_buttons_do() {
+    let icons = |r: &UnderWay| -> Vec<char> { compose_under_way(r, Look::new(Side::Right, &EN_GB)).0.lines().filter_map(|l| l.text().chars().next()).filter(|c| *c >= '\u{E000}').collect() };
+    assert_eq!(icons(&run()), [Icon::Menu.char(), Icon::Lap.char()]);
+    assert_eq!(icons(&UnderWay { visit: on(RUNNING, RUN, Some(0)), ..run() }), [Icon::Accept.char(), Icon::Under.char()], "and Back closes the menu");
+}
+
+#[test]
+fn the_usual_screens_are_as_last_looked_at() {
+    pinned("workout", shown::shown());
+}
+
+/// The first screen says that what it measures by is not there, in place of a distance and a pace
+/// that stand still.
+#[test]
+fn the_first_screen_says_the_receiver_or_the_machine_is_lost() {
+    let gps = |gps| read(&UnderWay { gps: Some(gps), ..run() });
+    assert_eq!(gps(Gnss::Lost { s: 12 }), ["GPS lost", "-:--", "min/km", "23:51"]);
+    assert_eq!(gps(Gnss::Silent)[0], "GPS failed");
+    assert_eq!(gps(Gnss::Searching { s: 9 })[0], "finding GPS");
+    let cardio = UnderWay { activity: Activity { kind: Kind::Cardio, ..RUNNING }, ..run() };
+    assert_eq!(read(&cardio), ["23:51", "152", "bpm"]);
+    assert_eq!(read(&UnderWay { gps: Some(Gnss::Lost { s: 12 }), ..cardio }), ["23:51", "152", "bpm", "GPS lost"]);
+    let row = UnderWay { activity: Activity { kind: Kind::Rowing, route: false, ..RUNNING }, rower: Some(RowerState::Failed), gps: None, ..run() };
+    assert_eq!(read(&row)[..2], ["PM5 lost", "-:--"]);
+}
+
+/// The start page's strip has an icon beside Select where Select does something.
+#[test]
+fn the_start_page_shows_what_select_does() {
+    for r in readies() {
+        let (glass, _) = compose_ready(&r, Look::new(Side::Right, &EN_GB));
+        let icons = [Icon::Go, Icon::Accept, Icon::Open].iter().filter(|i| glass.lines().any(|l| l.text().starts_with(i.char()))).count();
+        assert_eq!(icons, usize::from(r.offer.select().is_some()), "{r:?}");
+    }
+}
+
+/// A finished workout not archived is said before the next, where the way to its settings was, and
+/// leaves the rest as it is.
+#[test]
+fn a_workout_not_archived_is_said_before_the_next() {
+    for offer in [Offer::Start, Offer::Not(Refusal::Clock)] {
+        let ready = Ready { kind: Kind::Running, offer, gps: None, strap: true, bpm: Some(72), unarchived: false };
+        let says = |ready| compose_ready(&ready, Look::new(Side::Right, &EN_GB)).0.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>();
+        let (usual, told) = (says(ready), says(Ready { unarchived: true, ..ready }));
+        assert_eq!(told.last().unwrap(), "archive failed");
+        assert_eq!(told[..told.len() - 1], usual[..usual.len() - 1]);
     }
 }

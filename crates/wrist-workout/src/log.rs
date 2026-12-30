@@ -15,7 +15,7 @@ use crate::read::{
     self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
     Walker,
 };
-use crate::record::{Plan, Recent};
+use crate::record::{LapBy, Plan, Recent};
 use crate::sample::Sample;
 
 /// The most pages a log may have: it keeps a count for each.
@@ -275,7 +275,7 @@ impl<F: Flash> Log<F> {
                 }
                 _ => None,
             };
-            log.ended(open.duration);
+            log.ended(open.samples);
         }
         Ok((log, recovery))
     }
@@ -810,17 +810,17 @@ impl<F: Flash> Log<F> {
         Ok(())
     }
 
-    /// Ends a lap at `elapsed`, running or paused.
+    /// Ends a lap at `elapsed`, running or paused, `by` the wearer or its distance.
     ///
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
     /// [`Error::Full`], or the flash's.
-    pub fn lap(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
+    pub fn lap(&mut self, elapsed: u32, by: LapBy) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.laps >= LAPS_MAX.saturating_sub(1) {
             return Err(Error::Unsupported);
         }
-        self.marker(Marker::Lap, elapsed)?;
+        self.marker(Marker::Lap(by), elapsed)?;
         if let Some(r) = self.rec.as_mut() {
             r.laps = r.laps.saturating_add(1);
         }
@@ -863,7 +863,7 @@ impl<F: Flash> Log<F> {
             }
         }
         let placed = self.place(Entry::Marker { marker: Marker::Stop, elapsed }, false, 1);
-        self.ended(elapsed);
+        self.ended(self.rec.map_or(0, |r| r.durable.samples));
         let stopped = flushed.and(placed.map(|_| ()));
         if self.loss.is_some() || stopped.is_err() {
             self.loss = Some(Loss::Earlier);
@@ -871,10 +871,10 @@ impl<F: Flash> Log<F> {
         stopped
     }
 
-    /// The recording over at `elapsed`, its length the newest of [`Log::room_left`]'s.
-    fn ended(&mut self, elapsed: u32) {
+    /// The recording over, the `seconds` of it sampled the newest of [`Log::room_left`]'s.
+    fn ended(&mut self, seconds: u32) {
         if let Some(r) = self.rec.take() {
-            self.recent.push(elapsed, r.first_page);
+            self.recent.push(seconds, r.first_page);
         }
     }
 

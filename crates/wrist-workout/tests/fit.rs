@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{software_version, write_fit, Anchor, Creator, FitOptions, RenderError};
-use wrist_workout::record::{Kind, Plan};
+use wrist_workout::record::{Kind, LapBy, Plan};
 use wrist_workout::{Channels, Error, Flash, Log, Nonce, Start, Summary, WorkoutId};
 
 const START_UTC: u32 = 1_764_590_400;
@@ -97,7 +97,7 @@ fn record(log: &mut Log<FakeFlash>, zone: Option<i8>) -> (WorkoutId, Want) {
         }
     };
     run(log, &mut t, 300, &mut w);
-    log.lap(t).unwrap();
+    log.lap(t, LapBy::Wearer).unwrap();
     w.lap_ends.push(t);
     run(log, &mut t, 200, &mut w);
     log.pause(t).unwrap();
@@ -111,7 +111,7 @@ fn record(log: &mut Log<FakeFlash>, zone: Option<i8>) -> (WorkoutId, Want) {
     run(log, &mut t, 100, &mut w);
     t += 20;
     run(log, &mut t, 50, &mut w);
-    log.lap(t).unwrap();
+    log.lap(t, LapBy::Wearer).unwrap();
     w.lap_ends.push(t);
     run(log, &mut t, 10, &mut w);
     log.stop(t).unwrap();
@@ -266,6 +266,25 @@ fn a_stored_workout_renders_and_reads_back() {
     check(&render(&mut log, id, &o), &w, &s, i64::from(START_UTC));
 }
 
+/// The file says what the log does of each lap, whatever the track comes to: a position may be lost
+/// to a quad-word that does not read.
+#[test]
+fn a_lap_is_by_what_ended_it() {
+    let ended = [LapBy::Distance, LapBy::Wearer, LapBy::Distance];
+    let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
+    let id = log.begin(Plan::new(Kind::Running, true).start(START_UTC, None)).unwrap();
+    for (n, by) in (1..).zip(ended) {
+        log.lap(n * 100, by).unwrap();
+    }
+    log.stop(360).unwrap();
+    let bytes = render(&mut log, id, &FitOptions::new(CREATOR));
+    let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+    let laps = fit.messages.iter().filter(|m| m.num == typedef::MesgNum::LAP);
+    let by: Vec<_> = laps.map(|m| mesgdef::Lap::from(m).lap_trigger).collect();
+    let (distance, manual) = (typedef::LapTrigger::DISTANCE, typedef::LapTrigger::MANUAL);
+    assert_eq!(by[..3], [distance, manual, distance]);
+}
+
 #[test]
 fn a_workout_closed_after_a_reset_renders() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
@@ -329,9 +348,9 @@ fn laps_stop_where_one_session_can_hold_them() {
     let id = log.begin(start(None)).unwrap();
     let last = u32::from(LAPS_MAX - 1);
     for t in 1..=last {
-        log.lap(t).unwrap();
+        log.lap(t, LapBy::Wearer).unwrap();
     }
-    assert_eq!(log.lap(last + 1), Err(Error::Unsupported));
+    assert_eq!(log.lap(last + 1, LapBy::Wearer), Err(Error::Unsupported));
     log.stop(last + 1).unwrap();
     let bytes = render(&mut log, id, &FitOptions::new(CREATOR));
     let recs = fitparser::from_bytes(&bytes).unwrap();
@@ -348,10 +367,10 @@ fn times_stop_where_fit_durations_do() {
     let o = FitOptions::new(CREATOR);
     let id = log.begin(start(None)).unwrap();
     log.heart_rate(0, Some(90)).unwrap();
-    log.lap(DURATION_SECONDS_MAX).unwrap();
+    log.lap(DURATION_SECONDS_MAX, LapBy::Wearer).unwrap();
     assert_eq!(log.pause(DURATION_SECONDS_MAX + 1), Err(Error::Unsupported));
     assert_eq!(log.clock_step(DURATION_SECONDS_MAX + 1, 1), Err(Error::Unsupported));
-    assert_eq!(log.lap(DURATION_SECONDS_MAX + 1), Err(Error::Unsupported));
+    assert_eq!(log.lap(DURATION_SECONDS_MAX + 1, LapBy::Wearer), Err(Error::Unsupported));
     log.stop(DURATION_SECONDS_MAX + 1).unwrap();
     assert_eq!(
         log.find(id).unwrap().duration,
@@ -395,7 +414,7 @@ proptest! {
                 }
                 2 if running => { t += u32::from(n % 50); log.pause(t).unwrap(); running = false; }
                 3 if !running => { t += u32::from(n % 50); log.resume(t).unwrap(); running = true; }
-                4 => { t += u32::from(n % 5); log.lap(t).unwrap(); }
+                4 => { t += u32::from(n % 5); log.lap(t, LapBy::Wearer).unwrap(); }
                 5 => { t += u32::from(n % 3); log.clock_step(t, i32::from(n) - 200).unwrap(); }
                 _ => t += u32::from(n % 7),
             }

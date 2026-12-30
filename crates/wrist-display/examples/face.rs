@@ -12,125 +12,30 @@
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth on - 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth secure - pairing:14:32 bt.raw
-//!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
-//!     cargo run -p wrist-display --example face -- workout ready 72 540 clock workout.raw
-//!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:on workout.raw
-//!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:fix:9 workout.raw
-//!     cargo run -p wrist-display --example face -- workout warning 72 3 workout.raw
-//!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
-//!     cargo run -p wrist-display --example face -- workout running 72 125 2 gps:searching:83 workout.raw
-//!     cargo run -p wrist-display --example face -- workout stop 72 workout.raw
 //!     cargo run -p wrist-display --example face -- restart 3 restart.raw
 //!     cargo run -p wrist-display --example face -- restart now restart.raw
 //!     cargo run -p wrist-display --example face -- restart turned restart.raw
 //!     cargo run -p wrist-display --example face -- stress churn 7 stress.raw
 //!
-//! `-` for any reading draws it unset; a workout's strap is `none` chosen, `off` with the radio,
-//! or a current heart rate; the receiver is `gps:starting`, `gps:searching:SECONDS`,
-//! `gps:fix:SATELLITES` (0 for unsaid), `gps:lost:SECONDS` or `gps:silent`.
+//! `-` for any reading draws it unset. A workout's screens are `examples/workouts.rs`'s.
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::bluetooth::compose_bluetooth;
 use wrist_display::glass::face::{compose_face, compose_ringing};
 use wrist_display::glass::pages::{
-    compose_battery, compose_workout, render, About, Admission, Bluetooth, Clock, Date, KeyNotice, NextRoute, Recording, Restart, Status, WindowEnd, Workout, EN_GB, FACES,
+    compose_battery, render, About, Admission, Bluetooth, Clock, Date, KeyNotice, Restart, Status, WindowEnd, EN_GB,
 };
 use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
-use wrist_display::glass::peers::Sensor;
-use wrist_display::glass::symbols::{Mark, Shape, Symbol};
-use wrist_display::glass::text::Tint;
-use wrist_display::l10n::Msg;
 use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
-use wrist_logic::gnss::State as Gnss;
-use wrist_logic::pages::{Kind, OnBluetooth};
+use wrist_logic::pages::OnBluetooth;
 use wrist_logic::power::ChargeNow;
 use wrist_logic::wear::WearOrientation;
-use wrist_logic::workout::{Ended, Loss, Refusal};
 use wrist_display::glass::sheet::{Look, Side};
 
 fn arg(s: &str) -> Option<&str> {
     (s != "-").then_some(s)
-}
-
-/// The receiver from `gps:STATE`.
-fn gnss(arg: &str) -> Option<Gnss> {
-    let state = arg.strip_prefix("gps:")?;
-    let (what, n) = state.split_once(':').map_or((state, None), |(w, n)| (w, Some(n.parse().expect("a number"))));
-    Some(match (what, n) {
-        ("starting", None) => Gnss::Starting,
-        ("searching", Some(s)) => Gnss::Searching { s },
-        ("fix", Some(sats)) => Gnss::Fixed { sats: core::num::NonZeroU8::new(u8::try_from(sats).expect("satellites")) },
-        ("lost", Some(s)) => Gnss::Lost { s },
-        ("silent", None) => Gnss::Silent,
-        _ => panic!("gps:starting, gps:searching:S, gps:fix:SATS, gps:lost:S or gps:silent"),
-    })
-}
-
-/// The strap as the workout page shows it.
-fn strap(s: &str, recording: Recording) -> Workout {
-    match s {
-        "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { title: Kind::Cardio, rower: None, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording, unarchived: false, full_in: None, loss: None },
-        bpm => Workout {
-            title: Kind::Cardio,
-            rower: None,
-            symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }),
-            bpm: Some(bpm.parse().expect("none, off or a heart rate")),
-            state: None,
-            recording,
-            unarchived: false,
-            full_in: None,
-            loss: None,
-        },
-    }
-}
-
-/// The workout page's arguments, before the output path.
-fn workout(form: &[String]) -> Workout {
-    match form {
-        [ready, s, room, refused, route @ ..] if ready == "ready" && route.len() <= 1 => {
-            let refused = arg(refused).map(|r| match r {
-                "clock" => Refusal::Clock,
-                "log" => Refusal::Log,
-                _ => panic!("clock or log"),
-            });
-            let unarchived = room == "unarchived";
-            let room_s = arg(room).filter(|_| !unarchived).map(|r| r.parse().expect("seconds"));
-            let route = route.first().map(|r| match r.as_str() {
-                "gps:off" => NextRoute::Off,
-                "gps:on" => NextRoute::On(None),
-                looking => NextRoute::On(gnss(looking)),
-            });
-            strap(s, Recording::Ready { room_s, refused, route }).with_unarchived(unarchived)
-        }
-        [running, s, elapsed, laps, route @ .., full] if running == "running" && route.len() <= 1 && full.starts_with("full:") => {
-            let full_in = full[5..].parse().expect("minutes");
-            workout(&[&[running.clone(), s.clone(), elapsed.clone(), laps.clone()], route].concat()).with_full_in(Some(full_in))
-        }
-        [running, s, elapsed, laps, route @ .., saving] if running == "running" && route.len() <= 1 && ["not-saving", "part-saved"].contains(&saving.as_str()) => {
-            let loss = if saving == "not-saving" { Loss::Now } else { Loss::Earlier };
-            workout(&[&[running.clone(), s.clone(), elapsed.clone(), laps.clone()], route].concat()).with_loss(Some(loss))
-        }
-        [running, s, elapsed, laps, route @ ..] if running == "running" && route.len() <= 1 => {
-            let route = route.first().map(|r| gnss(r).expect("gps:STATE"));
-            let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false, route };
-            strap(s, running)
-        }
-        [warning, s, left] if warning == "warning" => strap(s, Recording::Warning { left: left.parse().expect("workouts") }),
-        [stop, s] if stop == "stop" => strap(s, Recording::Running { elapsed_s: 0, laps: 0, confirm: true, route: None }),
-        [ended, s, why] if ended == "ended" => {
-            let why = match why.as_str() {
-                "full" => Ended::Full,
-                "lost" => Ended::Lost,
-                "cut" => Ended::Cut,
-                _ => panic!("full, lost or cut"),
-            };
-            strap(s, Recording::Ended(why))
-        }
-        _ => panic!("ready, warning, running, stop or ended, and its values"),
-    }
 }
 
 fn usage() -> ! {
@@ -203,14 +108,12 @@ fn main() {
         [page, kind, step, _] if page == "stress" => compose_stress(
             Stress::parse(kind).expect("glyphs, churn, edge, full or pages"),
             step.parse().expect("a step"),
-            FACES,
         ),
         [page, soc, input, look @ .., _] if page == "battery" => {
             let soc_pct = arg(soc).map(|s| s.parse().expect("a percentage"));
             let side = if look.iter().any(|l| l == "left") { Side::Left } else { Side::Right };
             compose_battery(ChargeNow { pct: soc_pct, unanswered_s: None }, arg(input).map(|s| s == "usb"), Some((2, 3)), Look::new(side, &EN_GB))
         }
-        [page, form @ .., _] if page == "workout" => compose_workout(&workout(form), &EN_GB, FACES),
         [page, when, _] if page == "restart" => {
             let (r, rotation) = match when.as_str() {
                 "now" => (Restart::Now, Rotation::Upright),

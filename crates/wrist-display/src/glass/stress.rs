@@ -1,13 +1,16 @@
 //! Screens that work the drawing hard, chosen from the console, each a function of its step.
 
+use inscribed_disc::Abgr2222;
 use wrist_logic::power::ChargeNow;
+
 use crate::l10n::Sink;
 
-use crate::glass::sheet::{Look, Side};
 use crate::glass::face::compose_face;
-use crate::glass::pages::{compose_battery, About, Clock, Date, Faces, Short, Status, EN_GB};
+use crate::glass::pages::{compose_battery, About, Clock, Date, Short, Status, EN_GB};
+use crate::glass::scheme::Paint;
+use crate::glass::sheet::{Look, Side, CLOCK, FONTS, LARGE, MARGIN, SMALL, TITLE};
 use crate::glass::system::compose_about;
-use crate::glass::text::{Font, Glass, Line, LINE_BYTES};
+use crate::glass::text::{Across, Font, Glass, Line, LINE_BYTES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stress {
@@ -43,6 +46,8 @@ impl Stress {
     }
 }
 
+const PAINT: Paint = Paint { ink: Abgr2222::WHITE, ground: Abgr2222::BLACK };
+
 struct Lines {
     glass: Glass,
     short: Short,
@@ -51,13 +56,13 @@ struct Lines {
 
 impl Lines {
     fn new() -> Self {
-        Self { glass: Glass::new(), short: 0, n: 0 }
+        Self { glass: Glass::plain(PAINT.ground), short: 0, n: 0 }
     }
 
     fn put(&mut self, font: Font, baseline: i32, f: impl FnOnce(&mut Line) -> Result<(), crate::glass::text::Overflow>) {
         let mut line = Line::new();
         let pushed = f(&mut line);
-        if pushed.and(self.glass.put(font, baseline, &line)).is_err() {
+        if pushed.and(self.glass.place(font, baseline, (Across::Middle(120), PAINT), &line, (0..240, MARGIN))).is_err() {
             self.short |= 1 << self.n;
         }
         self.n += 1;
@@ -93,52 +98,47 @@ fn rotated(line: &mut Line, step: u32, take: usize) -> Result<(), crate::glass::
     Ok(())
 }
 
-/// Step `step` of `kind`, in `faces`.
+/// Step `step` of `kind`.
 #[must_use]
-pub fn compose_stress(kind: Stress, step: u32, faces: &Faces) -> (Glass, Short) {
+pub fn compose_stress(kind: Stress, step: u32) -> (Glass, Short) {
     let mut l = Lines::new();
     match kind {
         Stress::Glyphs => {
-            l.put(faces.time, 82, |line| window(line, &faces.time, step));
-            l.put(faces.charge, 132, |line| window(line, &faces.charge, step));
-            l.put(faces.words, 162, |line| window(line, &faces.words, step));
-            l.put(faces.id, 184, |line| window(line, &faces.id, step));
-            l.put(Font::new(faces.words.figures), 206, |line| window(line, &Font::new(faces.words.figures), step));
+            for (font, baseline) in FONTS.into_iter().zip([78, 130, 34, 158, 184, 206, 226]) {
+                l.put(font, baseline, |line| window(line, &font, step));
+            }
+            l.put(Font::new(TITLE.figures), 226, |line| window(line, &Font::new(TITLE.figures), step));
         }
         Stress::Churn => {
             let d = u8::try_from(step % 10).unwrap_or(0);
-            l.put(faces.words, 84, |line| {
+            l.put(TITLE, 84, |line| {
                 line.number(u32::from(d) * 1111)?;
                 line.text(" mV")
             });
-            l.put(faces.time, 143, |line| {
+            l.put(LARGE, 143, |line| {
                 line.two_digits(d * 11)?;
                 line.text(":")?;
                 line.two_digits(d * 11)
             });
-            l.put(faces.words, 175, |line| {
+            l.put(TITLE, 175, |line| {
                 line.number(u32::from(d) * 111)?;
                 line.text(" %")
             });
         }
         Stress::Edge => {
-            l.put(faces.id, 24, |line| rotated(line, step, 30));
-            l.put(faces.words, 52, |line| rotated(line, step + 7, 30));
-            l.put(faces.words, 128, |line| rotated(line, step + 13, 30));
-            l.put(faces.words, 204, |line| rotated(line, step + 19, 30));
-            l.put(faces.id, 228, |line| rotated(line, step + 23, 30));
+            l.put(SMALL, 24, |line| rotated(line, step, 30));
+            l.put(TITLE, 52, |line| rotated(line, step + 7, 30));
+            l.put(TITLE, 128, |line| rotated(line, step + 13, 30));
+            l.put(TITLE, 204, |line| rotated(line, step + 19, 30));
+            l.put(SMALL, 228, |line| rotated(line, step + 23, 30));
         }
         Stress::Full if step.is_multiple_of(2) => {
-            l.put(faces.charge, 100, |line| line.number(888_888));
-            l.put(faces.time, 185, |line| {
-                line.two_digits(88)?;
-                line.text(":")?;
-                line.two_digits(88)
-            });
+            l.put(CLOCK, 100, |line| line.number(888_888));
+            l.put(LARGE, 185, |line| line.number(8_888));
         }
         Stress::Full => {
             for (i, baseline) in [60, 90, 120, 150, 180, 205].into_iter().enumerate() {
-                l.put(faces.words, baseline, |line| rotated(line, step + 5 * u32::try_from(i).unwrap_or(0), 18));
+                l.put(TITLE, baseline, |line| rotated(line, step + 5 * u32::try_from(i).unwrap_or(0), 18));
             }
         }
         Stress::Pages => {

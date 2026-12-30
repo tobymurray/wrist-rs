@@ -11,11 +11,11 @@ use wrist_logic::wear::WearOrientation;
 
 use crate::journal::{Frame, Journal, Writing};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const RECORD_QUADS: u16 = 4;
 pub const SLOTS: u16 = QUADS_PER_PAGE / RECORD_QUADS;
 const PAYLOAD: usize = 32;
-/// Where in the payload [`Tuning::encode`]'s bytes are; those after are zeros.
+/// Where in the payload [`Tuning::encode`]'s bytes are.
 const TUNING: core::ops::Range<usize> = 16..16 + tuning::BYTES;
 const _: () = assert!(TUNING.end <= PAYLOAD && PAYLOAD == 16 * (RECORD_QUADS as usize - 2));
 const MAGIC: &[u8; 4] = b"WRST";

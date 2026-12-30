@@ -33,6 +33,11 @@ impl<T: Copy> Path<T> {
         self.0.iter_mut().rev().find(|o| o.is_some()).and_then(Option::take)
     }
 
+    #[must_use]
+    pub fn top(&self) -> Option<T> {
+        self.latest_first().next()
+    }
+
     pub fn latest_first(&self) -> impl Iterator<Item = T> + '_ {
         self.0.iter().rev().flatten().copied()
     }
@@ -47,7 +52,7 @@ mod tests {
         let mut path = Path::new();
         for step in 0..=MOST_DEEP {
             path.push(step);
-            assert_eq!(path.latest_first().next(), Some(step));
+            assert_eq!(path.top(), Some(step));
         }
         assert!(path.latest_first().eq((1..=MOST_DEEP).rev()));
         assert_eq!(path.pop(), Some(MOST_DEEP));

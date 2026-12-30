@@ -16,7 +16,7 @@ use crate::glass::text::{Glass, Line, Overflow};
 use crate::l10n::{Clock, Locale, Msg};
 
 /// The band of the row chosen, in the middle of the glass.
-const BAND: core::ops::Range<i32> = 84..156;
+pub(super) const BAND: core::ops::Range<i32> = 84..156;
 /// The heading's ground, at the top of the glass.
 const CAP: core::ops::Range<i32> = 0..46;
 /// The baselines, one for each line whatever its letters, so that nothing jumps as the rows go by.
@@ -25,7 +25,7 @@ pub(super) const BEFORE: i32 = 71;
 pub(super) const AFTER: i32 = 186;
 /// The row chosen, alone in its band or with something under it, and that.
 const ALONE: i32 = 130;
-const NAME: i32 = 116;
+pub(super) const NAME: i32 = 116;
 pub(super) const VALUE: i32 = 143;
 /// Under an editor's band.
 const BATTERY: i32 = 178;
@@ -45,9 +45,10 @@ pub struct Values {
     pub gps: bool,
 }
 
-const fn sport(kind: Kind) -> Msg {
+pub(super) const fn sport(kind: Kind) -> Msg {
     match kind {
         Kind::Cardio => Msg::SportCardio,
+        Kind::Running => Msg::SportRunning,
         Kind::Squash => Msg::SportSquash,
         Kind::Volleyball => Msg::SportVolleyball,
         Kind::Rowing => Msg::SportRowing,
@@ -61,6 +62,7 @@ const fn setting(s: Setting) -> Msg {
         Setting::Band => Msg::TuningBand,
         Setting::Horizon => Msg::TuningHorizon,
         Setting::Signal => Msg::TuningSignal,
+        Setting::MaxHeart => Msg::TuningMaxHeart,
     }
 }
 
@@ -78,6 +80,7 @@ fn choice(s: Setting, at: u8) -> Msg {
         },
         Setting::Horizon => Msg::TuningDegrees { n: value.into() },
         Setting::Signal => Msg::TuningDecibels { n: value.into() },
+        Setting::MaxHeart => Msg::RecordInBpm { n: value.into() },
     }
 }
 
@@ -154,6 +157,7 @@ fn value(l: &mut Line, locale: &Locale, row: Item, v: &Values) -> Result<bool, O
         }
         Item::Setting(scope, s) => choice(s, v.tuning.choice(scope, s)),
         Item::UseDefault(Scope::Every) => Msg::ListAsSupplied,
+        Item::UseDefault(Scope::Sport(kind)) if kind.wants_gps() => Msg::TuningTheDefault,
         Item::UseDefault(Scope::Sport(_)) => Msg::ListAsEverySport,
         Item::Open(_) | Item::Sport(_) | Item::Choice(..) | Item::Radio | Item::Pairing => return Ok(false),
     };
@@ -276,6 +280,9 @@ pub fn compose_edit(scope: Scope, s: Setting, on: usize, tuning: &Tuning, look: 
             locale.message(l, choice(s, default)).map(|()| true)
         },
     }, look);
+    if d.free() {
+        return sheet.done();
+    }
     let how = (sheet.edge(), sheet.base());
     sheet.line(SMALL, BATTERY, how, |l| locale.message(l, Msg::TuningBattery));
     sheet.line(SMALL, COST, how, |l| match d.choice(draft).cost_ua {

@@ -1,12 +1,10 @@
-//! What the sensor and workout pages show of Bluetooth: the core's status
-//! (`wrist_ble::policy::status`) as a reading, a symbol and messages.
+//! What the sensor page shows of Bluetooth: the core's status
+//! (`wrist_ble::policy::status`) as a reading and messages.
 
 use wrist_ble::policy::peripheral::StopReason;
 use wrist_ble::policy::profile::Kind;
-use wrist_ble::policy::status::{PeerState, PeerStatus, RadioStatus, Status as Core};
+use wrist_ble::policy::status::{PeerState, RadioStatus, Status as Core};
 
-use crate::glass::symbols::{Mark, Shape, Symbol};
-use crate::glass::text::Tint;
 use crate::l10n::Msg;
 
 /// A reading to show as a value.
@@ -17,30 +15,7 @@ pub struct Reading {
     pub stale_s: Option<u32>,
 }
 
-/// A wanted peripheral's symbol, for the workout page.
-const fn peer_symbol(p: &PeerStatus) -> Option<Symbol> {
-    // A PM5's stroke rate is no heart rate, so it shows no heart.
-    if matches!(p.kind, Kind::Concept2) { return None; }
-    match peer_mark(p.state) {
-        Some(mark) => Some(Symbol { shape: Shape::Heart, mark, tint: Tint::Ink }),
-        None => None,
-    }
-}
-
-/// A peripheral's glyph: none when not wanted.
-#[must_use]
-pub const fn peer_mark(s: PeerState) -> Option<Mark> {
-    Some(match s {
-        PeerState::Off => return None,
-        s if s.connected() => Mark::Solid,
-        PeerState::Finding { .. } | PeerState::Reconnecting { .. } => Mark::Hollow,
-        PeerState::Connecting | PeerState::Rechecking { .. } => Mark::Half,
-        _ => Mark::Struck,
-    })
-}
-
-/// The value to show, if any: current, or with its age once it is not. The status holds no
-/// value for a reading without skin contact or one past `HIDE_AFTER`.
+/// The value to show, if any: current, or with its age once it is not.
 #[must_use]
 pub const fn reading(s: PeerState) -> Option<Reading> {
     let (value, age, current) = match s {
@@ -59,13 +34,11 @@ pub struct Sensor {
     pub state: Option<Msg>,
     /// What the wearer can do, or what it does next; none beside a reading, which has no room.
     pub hint: Option<Msg>,
-    /// The peripheral's symbol; none with none chosen, or the radio off.
-    pub symbol: Option<Symbol>,
 }
 
 impl Sensor {
     /// No sensor chosen.
-    pub const NONE: Self = Self { reading: None, state: Some(Msg::SensorNone), hint: Some(Msg::SensorSelectChooses), symbol: None };
+    pub const NONE: Self = Self { reading: None, state: Some(Msg::SensorNone), hint: Some(Msg::SensorSelectChooses) };
 
     /// The page for `core`'s first wanted peripheral, or that the radio is off or held.
     #[must_use]
@@ -81,7 +54,7 @@ impl Sensor {
         let (state, hint) = words(p.state);
         let reading = reading(p.state);
         let hint = if reading.is_some() { None } else { hint.or(Some(Msg::SensorSelectChanges)) };
-        Self { reading, state, hint, symbol: peer_symbol(p) }
+        Self { reading, state, hint }
     }
 }
 
@@ -154,7 +127,7 @@ mod tests {
             (PeerState::Incompatible, None, Some(Msg::SensorIncompatible), None),
         ];
         for (state, reading, words, hint) in rows {
-            assert_eq!(page(state), Sensor { reading, state: words, hint: hint.or(Some(Msg::SensorSelectChanges)).filter(|_| reading.is_none()), symbol: page(state).symbol }, "{state:?}");
+            assert_eq!(page(state), Sensor { reading, state: words, hint: hint.or(Some(Msg::SensorSelectChanges)).filter(|_| reading.is_none()) }, "{state:?}");
         }
         assert_eq!(page(PeerState::Off), Sensor::NONE);
     }
@@ -165,8 +138,8 @@ mod tests {
         let fault = RadioStatus::Fault(FaultCause::KeptResetting);
         for state in [PeerState::Reconnecting { since: Millis(0), attempts: 2 }, PeerState::Live { value: 72, age: Millis(0), current: true }] {
             let of = |radio| Sensor::of(&core(radio, [Some(state), None, None]));
-            assert_eq!(of(RadioStatus::Off), Sensor { reading: None, state: Some(Msg::SensorRadioOff), hint: None, symbol: None });
-            assert_eq!(of(fault), Sensor { reading: None, state: Some(Msg::SensorRadioHeld), hint: Some(Msg::BluetoothSeePage), symbol: None });
+            assert_eq!(of(RadioStatus::Off), Sensor { reading: None, state: Some(Msg::SensorRadioOff), hint: None });
+            assert_eq!(of(fault), Sensor { reading: None, state: Some(Msg::SensorRadioHeld), hint: Some(Msg::BluetoothSeePage) });
         }
         assert_eq!(Sensor::of(&core(RadioStatus::Off, [None; MAX_PERIPHERALS])), Sensor::NONE);
     }
@@ -183,15 +156,5 @@ mod tests {
         let age = |ms| reading(PeerState::Live { value: 1, age: Millis(ms), current: false }).unwrap().stale_s;
         assert_eq!([age(2_000), age(2_999), age(3_000), age(29_999)], [Some(2), Some(2), Some(3), Some(29)]);
         assert_eq!(reading(PeerState::Live { value: 1, age: Millis(29_999), current: true }).unwrap().stale_s, None);
-    }
-
-    #[test]
-    fn a_heart_says_how_far_the_link_is() {
-        let mark = |state| page(state).symbol.map(|s| s.mark);
-        assert_eq!(mark(PeerState::Connecting), Some(Mark::Half));
-        assert_eq!(mark(PeerState::Finding { slow: false, since: Millis(0) }), Some(Mark::Hollow));
-        assert_eq!(mark(PeerState::NoContact), Some(Mark::Solid));
-        assert_eq!(mark(PeerState::Incompatible), Some(Mark::Struck));
-        assert_eq!(mark(PeerState::Off), None);
     }
 }

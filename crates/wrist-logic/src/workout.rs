@@ -1,22 +1,316 @@
 //! The workout page's state: what a press on it does, why a start would be refused, the warning
-//! a start gives once the log has room for only a few more, and the stop it asks the wearer to
-//! confirm, each tied to the recording it was asked of.
+//! a start gives once the log has room for only a few more, a recording's screens and menu
+//! ([`Activity`]), and what it came to.
 
 use wrist_workout::Ending;
 pub use wrist_workout::Loss;
 
-use crate::pages::{LogicalButton, Press, Target, READ_MS};
+use crate::app::{App, Came, Does, Go, Key, ScreenId, Visit, MENU_WAITS_MS};
+use crate::pages::{Kind, LogicalButton, Press, Target, READ_MS};
+pub use wrist_workout::route;
+use wrist_workout::record::{LapBy, Plan};
+pub use wrist_workout::track::{average_s_km, AUTO_LAP_M};
 
-/// How long the stop's confirmation or a start's warning waits for Select, once the Select that
-/// asked is let go, before it is taken as no.
-pub const CONFIRM_MS: u64 = 10_000;
+/// How long a start's warning waits for a press before it is taken as no.
+pub const CONFIRM_MS: u64 = MENU_WAITS_MS;
+
+/// What a recording's screens can ask for of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Lap,
+    Pause,
+    Resume,
+    Finish,
+}
+
+pub const OVERVIEW: ScreenId = ScreenId(1);
+pub const LAP: ScreenId = ScreenId(2);
+
+pub const RUN: ScreenId = ScreenId(3);
+pub const HEART: ScreenId = ScreenId(4);
+pub const WHOLE: ScreenId = ScreenId(5);
+pub const CLOCK: ScreenId = ScreenId(6);
+pub const LAPS: ScreenId = ScreenId(7);
+pub const ROUTE: ScreenId = ScreenId(8);
+
+/// A recording as its screens and menu go by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each is its own screen, there or not")]
+pub struct Activity {
+    pub kind: Kind,
+    pub paused: bool,
+    /// Something may give a heart rate.
+    pub heart: bool,
+    /// It measures a distance.
+    pub far: bool,
+    /// A lap has been marked.
+    pub laps: bool,
+    /// It records a route.
+    pub route: bool,
+}
+
+impl Activity {
+    /// One of `kind` with nothing measured yet.
+    #[must_use]
+    pub const fn new(kind: Kind) -> Self {
+        Self { kind, paused: false, heart: false, far: false, laps: false, route: false }
+    }
+
+    /// The screens Up and Down go round for `kind`, those there is nothing for now included.
+    const fn screens(kind: Kind) -> &'static [ScreenId] {
+        match kind {
+            Kind::Running | Kind::Rowing => &[RUN, LAP, LAPS, HEART, WHOLE, ROUTE, CLOCK],
+            Kind::Cardio | Kind::Squash | Kind::Volleyball => &[OVERVIEW, LAP, LAPS, WHOLE, ROUTE, CLOCK],
+        }
+    }
+}
+
+impl App for Activity {
+    type Command = Command;
+
+    fn has(&self, screen: ScreenId) -> bool {
+        Self::screens(self.kind).contains(&screen)
+            && match screen {
+                HEART => self.heart,
+                WHOLE => self.far,
+                LAPS => self.laps,
+                ROUTE => self.route,
+                _ => true,
+            }
+    }
+
+    fn order(&self, at: usize) -> Option<ScreenId> {
+        Self::screens(self.kind).get(at).copied()
+    }
+
+    fn key(&self, _: ScreenId, key: Key) -> Option<Does<Command>> {
+        (key == Key::Back).then_some(Does::Do(Command::Lap))
+    }
+
+    fn row(&self, _: ScreenId, at: usize) -> Option<Does<Command>> {
+        let rows: &[Does<Command>] = if self.paused {
+            &[Does::Do(Command::Resume), Does::Do(Command::Finish)]
+        } else {
+            &[Does::Go(Go::Nowhere), Does::Do(Command::Pause), Does::Do(Command::Finish)]
+        };
+        rows.get(at).copied()
+    }
+}
+
+/// The heart rate's zone from 1 to 5, by tenths of the highest.
+#[must_use]
+pub const fn zone(bpm: u16, highest: u8) -> u8 {
+    match (bpm as u32 * 10).checked_div(highest as u32) {
+        Some(0..=5) | None => 1,
+        Some(6) => 2,
+        Some(7) => 3,
+        Some(8) => 4,
+        Some(_) => 5,
+    }
+}
+
+/// How long a recording has run, its pauses left out, by the seconds since its start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timer {
+    paused_at: Option<u32>,
+    paused_s: u32,
+}
+
+impl Timer {
+    #[must_use]
+    pub const fn paused(self) -> bool {
+        self.paused_at.is_some()
+    }
+
+    #[must_use]
+    pub const fn runs_s(self, elapsed_s: u32) -> u32 {
+        let until = match self.paused_at {
+            Some(at) => at,
+            None => elapsed_s,
+        };
+        until.saturating_sub(self.paused_s)
+    }
+
+    pub fn pause(&mut self, elapsed_s: u32) {
+        self.paused_at = self.paused_at.or(Some(elapsed_s));
+    }
+
+    pub fn resume(&mut self, elapsed_s: u32) {
+        if let Some(at) = self.paused_at.take() {
+            self.paused_s = self.paused_s.saturating_add(elapsed_s.saturating_sub(at));
+        }
+    }
+}
+
+/// Laps whose times are kept, for the screen that lists them.
+pub const LAPS_KEPT: usize = 3;
+
+/// The laps of a recording, by the seconds it has run ([`Timer::runs_s`]) and the metres so far, 0
+/// where none are known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Laps {
+    /// Marked so far.
+    pub marked: u32,
+    /// When the one under way began.
+    pub began_s: u32,
+    /// How long the latest took, the last one first.
+    pub took_s: [u32; LAPS_KEPT],
+    /// Where the one under way began.
+    pub began_m: u32,
+}
+
+impl Laps {
+    /// Those a run marks by itself are each a whole kilometre: what came past it before this was
+    /// asked is the next one's.
+    pub fn mark(&mut self, elapsed_s: u32, metres: u32, by: LapBy) {
+        self.took_s.rotate_right(1);
+        self.took_s[0] = self.under_way_s(elapsed_s);
+        self.began_s = elapsed_s;
+        self.began_m = match by {
+            LapBy::Wearer => metres,
+            LapBy::Distance => metres - self.under_way_m(metres) % AUTO_LAP_M,
+        };
+        self.marked = self.marked.saturating_add(1);
+    }
+
+    /// The latest laps, the last one first: each one's number and how long it took.
+    pub fn latest(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (1..=self.marked).rev().zip(self.took_s)
+    }
+
+    /// How long the last one took.
+    #[must_use]
+    pub fn last_s(&self) -> Option<u32> {
+        self.latest().next().map(|(_, took)| took)
+    }
+
+    /// The number of the lap under way, from 1.
+    #[must_use]
+    pub const fn number(self) -> u32 {
+        self.marked.saturating_add(1)
+    }
+
+    /// How far the lap under way has come.
+    #[must_use]
+    pub const fn under_way_m(self, metres: u32) -> u32 {
+        metres.saturating_sub(self.began_m)
+    }
+
+    /// The lap under way ends by itself, `kind` marking its own.
+    #[must_use]
+    pub const fn ends_itself(self, kind: Kind, metres: u32) -> bool {
+        matches!(kind, Kind::Running) && self.under_way_m(metres) >= AUTO_LAP_M
+    }
+
+    /// How long the lap under way has taken.
+    #[must_use]
+    pub const fn under_way_s(self, elapsed_s: u32) -> u32 {
+        elapsed_s.saturating_sub(self.began_s)
+    }
+}
+
+/// How far a recording has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Far {
+    /// Its time, the pauses left out.
+    pub s: u32,
+    /// Its distance in metres, if it measures one, or once it has ended, measured any.
+    pub m: Option<u32>,
+}
+
+/// What a recording came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub kind: Kind,
+    pub far: Far,
+    /// Laps marked.
+    pub laps: u32,
+}
+
+/// A recording's time and laps, by the seconds since its start and the metres its recorder has
+/// measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    plan: Plan,
+    timer: Timer,
+    laps: Laps,
+}
+
+impl Progress {
+    #[must_use]
+    pub fn new(plan: Plan) -> Self {
+        Self { plan, timer: Timer::default(), laps: Laps::default() }
+    }
+
+    #[must_use]
+    pub const fn plan(&self) -> Plan {
+        self.plan
+    }
+
+    #[must_use]
+    pub const fn laps(&self) -> Laps {
+        self.laps
+    }
+
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        self.timer.paused()
+    }
+
+    pub fn pause(&mut self, elapsed_s: u32) {
+        self.timer.pause(elapsed_s);
+    }
+
+    pub fn resume(&mut self, elapsed_s: u32) {
+        self.timer.resume(elapsed_s);
+    }
+
+    #[must_use]
+    pub fn far(&self, elapsed_s: u32, metres: u32) -> Far {
+        Far { s: self.timer.runs_s(elapsed_s), m: self.measures().then_some(metres) }
+    }
+
+    const fn measures(&self) -> bool {
+        self.plan.gps() || self.plan.kind().records_rower()
+    }
+
+    /// The lap under way ends by itself at `metres`.
+    #[must_use]
+    pub const fn laps_itself(&self, metres: u32) -> bool {
+        self.measures() && self.laps.ends_itself(self.plan.kind(), metres)
+    }
+
+    /// The lap under way has taken no time yet, so there is none to mark.
+    #[must_use]
+    pub const fn lap_just_began(&self, elapsed_s: u32) -> bool {
+        self.laps.under_way_s(self.timer.runs_s(elapsed_s)) == 0
+    }
+
+    pub fn lap(&mut self, elapsed_s: u32, metres: u32, by: LapBy) {
+        self.laps.mark(self.timer.runs_s(elapsed_s), metres, by);
+    }
+
+    /// As its screens go by it, a `strap` chosen or not.
+    #[must_use]
+    pub const fn activity(&self, strap: bool) -> Activity {
+        let kind = self.plan.kind();
+        Activity { kind, paused: self.paused(), heart: strap || kind.records_rower(), far: self.measures(), laps: self.laps.marked > 0, route: self.plan.gps() }
+    }
+
+    /// `metres` is `None` if none were measured.
+    #[must_use]
+    pub fn ended(&self, elapsed_s: u32, metres: Option<u32>) -> Ended {
+        let far = Far { s: self.timer.runs_s(elapsed_s), m: metres.filter(|_| self.measures()) };
+        Ended { kind: self.plan.kind(), far, laps: self.laps.marked }
+    }
+}
 
 /// With room for fewer workouts than this, a start warns first.
 pub const WARN_BELOW: u32 = 5;
 
 /// Whether a start with room for `left` more warns first.
 #[must_use]
-pub const fn warns(left: u32) -> bool {
+const fn warns(left: u32) -> bool {
     left < WARN_BELOW
 }
 
@@ -32,7 +326,7 @@ pub const fn full_in(left_s: u32) -> Option<u32> {
 
 /// An end of a recording that the wearer is told of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ended {
+pub enum EndedBy {
     /// It filled the log.
     Full,
     /// The log could not keep all of it.
@@ -47,7 +341,7 @@ pub enum Notice {
     /// It has not ended, as far as is known.
     #[default]
     Open,
-    Unseen(Ended),
+    Unseen(EndedBy),
     Seen,
 }
 
@@ -55,9 +349,9 @@ impl Notice {
     /// After a recording ended by `why`, or by the wearer's stop, the log having `lost` some of it
     /// or not.
     #[must_use]
-    pub const fn ended(why: Option<Ended>, lost: bool) -> Self {
+    pub const fn ended(why: Option<EndedBy>, lost: bool) -> Self {
         match why {
-            _ if lost => Self::Unseen(Ended::Lost),
+            _ if lost => Self::Unseen(EndedBy::Lost),
             Some(why) => Self::Unseen(why),
             None => Self::Seen,
         }
@@ -68,7 +362,7 @@ impl Notice {
     #[must_use]
     pub const fn at_boot(self, last: Option<Ending>) -> Self {
         match (self, last) {
-            (Self::Open, Some(Ending::Open | Ending::ClosedAfterReset)) => Self::Unseen(Ended::Cut),
+            (Self::Open, Some(Ending::Open | Ending::ClosedAfterReset)) => Self::Unseen(EndedBy::Cut),
             (known, _) => known,
         }
     }
@@ -84,7 +378,7 @@ impl Notice {
     }
 
     #[must_use]
-    pub const fn unseen(self) -> Option<Ended> {
+    pub const fn unseen(self) -> Option<EndedBy> {
         match self {
             Self::Unseen(why) => Some(why),
             Self::Open | Self::Seen => None,
@@ -98,7 +392,10 @@ pub enum Act {
     /// Retry the PM5 already selected, without opening another scan.
     RetryRower,
     Start,
-    Lap,
+    /// The lap under way ended at this uptime in ms, as the button went down.
+    Lap(u64),
+    Pause,
+    Resume,
     /// Stop the recording with this id.
     Stop(u32),
     /// Turn the sport's GPS on or off.
@@ -112,6 +409,8 @@ pub enum Pressed {
     Pages,
     /// Kept by the page, the pages staying put, and the act it asks for, if any.
     Kept(Option<Act>),
+    /// Done with: back out of the page, whichever button it was.
+    Leaves,
     /// Left for the picker of this target, to choose the sensor a start needs.
     Opens(Target),
 }
@@ -201,45 +500,76 @@ pub const fn start_check(left: Option<u32>, clock_set: bool, rower: Option<Rower
     }
 }
 
-/// A start tried while the page was up, and what it ran into.
+/// What the page has said of a start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tried {
+pub enum Start {
     #[default]
-    No,
-    /// Refused for a reason [`refusal`] gives while it holds.
-    Refused,
-    /// The log failed it.
+    Untried,
+    /// The log failed one.
     LogFailed,
+    /// Asked for at `at_ms`, with room for only `left` more.
+    Warned { at_ms: u64, left: u32 },
 }
 
-/// The stop's confirmation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Asked {
-    #[default]
-    No,
-    /// Asked by a Select still held: it waits for as long as that is.
-    Held,
-    /// The Select that asked was let go at this time.
-    Since(u64),
+/// What the page has to say of a start now, and what a short Select there does
+/// ([`Offer::select`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    Start,
+    /// Though the log has room for only this many more.
+    Anyway(u32),
+    /// Though one was refused for this.
+    Again(Refusal),
+    /// None can start until this is seen to.
+    Not(Refusal),
 }
 
-impl Asked {
-    const fn showing(self, now_ms: u64) -> bool {
+/// What a short Select does before a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Select {
+    /// Starts one, or warns first ([`WARN_BELOW`]).
+    Start,
+    RetryRower,
+    ChooseRower,
+}
+
+impl Offer {
+    /// `None` for nothing.
+    #[must_use]
+    pub const fn select(self) -> Option<Select> {
         match self {
-            Self::No => false,
-            Self::Held => true,
-            Self::Since(at) => now_ms < at.saturating_add(CONFIRM_MS),
+            Self::Start | Self::Anyway(_) | Self::Again(_) => Some(Select::Start),
+            Self::Not(Refusal::Rower(RowerState::Failed)) => Some(Select::RetryRower),
+            Self::Not(Refusal::Rower(RowerState::Unselected | RowerState::RadioOff)) => Some(Select::ChooseRower),
+            Self::Not(Refusal::Rower(RowerState::Connecting | RowerState::Connected) | Refusal::Clock | Refusal::Log) => None,
         }
     }
+}
+
+/// Asked at `at_ms`, still waiting at `now_ms`.
+const fn waiting(at_ms: u64, now_ms: u64) -> bool {
+    now_ms < at_ms.saturating_add(CONFIRM_MS)
+}
+
+/// What the page follows: a recording, by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// None since boot, or the log is gone.
+    None,
+    Now(u32),
+    /// None now: this was the last, and came to this.
+    Over(u32, Ended),
 }
 
 /// The workout page's own state, following the recording by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// None recording, and the warning a start gave: when, and of how many more.
-    Ready { tried: Tried, warned: Option<(u64, u32)> },
-    /// Recording `id`, and the stop asked of it.
-    Running { id: u32, asked: Asked },
+    /// None recording.
+    Ready(Start),
+    /// Recording `id`, and where the wearer is in it.
+    Running { id: u32, visit: Visit<Command> },
+    /// The recording ended: what it came to shows until the page is left.
+    Ended(Ended),
 }
 
 impl Default for Page {
@@ -251,137 +581,161 @@ impl Default for Page {
 impl Page {
     #[must_use]
     pub const fn new() -> Self {
-        Self::Ready { tried: Tried::No, warned: None }
+        Self::Ready(Start::Untried)
     }
 
-    /// The page as it is with `recording` the id being recorded, if any: a stop asked of another
-    /// recording, or a start tried or warned of before one began, goes.
+    /// The page as it is with `recorded`: a menu open over another recording, or a start tried or
+    /// warned of before one began, is dropped, and a recording that ended shows what it came to.
     #[must_use]
-    pub const fn following(self, recording: Option<u32>) -> Self {
-        match (self, recording) {
-            (Self::Running { id, asked }, Some(now)) if id == now => Self::Running { id, asked },
-            (_, Some(id)) => Self::Running { id, asked: Asked::No },
-            (Self::Ready { tried, warned }, None) => Self::Ready { tried, warned },
-            (Self::Running { .. }, None) => Self::new(),
+    pub const fn following(self, recorded: Recorded) -> Self {
+        match (self, recorded) {
+            (Self::Running { id, visit }, Recorded::Now(now)) if id == now => Self::Running { id, visit },
+            (_, Recorded::Now(id)) => Self::Running { id, visit: Visit::new() },
+            (Self::Running { id, .. }, Recorded::Over(over, came)) if id == over => Self::Ended(came),
+            (Self::Running { .. }, Recorded::Over(..) | Recorded::None) => Self::new(),
+            (page, Recorded::Over(..) | Recorded::None) => page,
         }
     }
 
-    /// The refusal the page shows, `now` what [`refusal`] gives at this draw.
+    /// What the page offers at `now_ms` while none is recorded, `start` what a start would meet
+    /// ([`start_check`]).
     #[must_use]
-    pub const fn shown(self, now: Option<Refusal>) -> Option<Refusal> {
-        match self {
-            Self::Ready { tried: Tried::Refused, .. } => now,
-            Self::Ready { tried: Tried::LogFailed, .. } => match now {
-                Some(r) => Some(r),
-                None => Some(Refusal::Log),
-            },
-            Self::Ready { tried: Tried::No, .. } | Self::Running { .. } => None,
+    pub const fn offer(self, now_ms: u64, start: Result<u32, Refusal>) -> Offer {
+        match (self, start) {
+            (_, Err(why)) => Offer::Not(why),
+            (Self::Ready(Start::Warned { at_ms, left }), _) if waiting(at_ms, now_ms) => Offer::Anyway(left),
+            (Self::Ready(Start::LogFailed), _) => Offer::Again(Refusal::Log),
+            _ => Offer::Start,
         }
     }
 
-    /// A start tried while recording is still `recording`, refused for `why`, if it was.
-    pub fn tried(&mut self, recording: Option<u32>, why: Option<Refusal>) {
-        *self = match (self.following(recording), why) {
-            (Self::Ready { .. }, Some(Refusal::Log)) => Self::Ready { tried: Tried::LogFailed, warned: None },
-            (Self::Ready { .. }, Some(Refusal::Clock | Refusal::Rower(_))) => {
-                Self::Ready { tried: Tried::Refused, warned: None }
-            }
+    /// The page would start a recording.
+    #[must_use]
+    pub const fn ready(self, recorded: Recorded) -> bool {
+        matches!(self.following(recorded), Self::Ready(_))
+    }
+
+    /// A start tried with `recorded` as it still is, refused for `why`, if it was. What
+    /// [`start_check`] sees by itself needs no remembering.
+    pub fn tried(&mut self, recorded: Recorded, why: Option<Refusal>) {
+        *self = match (self.following(recorded), why) {
+            (Self::Ready(_), Some(Refusal::Log)) => Self::Ready(Start::LogFailed),
+            (Self::Ready(_), Some(Refusal::Clock | Refusal::Rower(_))) => Self::new(),
             (page, _) => page,
         };
     }
 
-    /// "Stop?" shown at `now_ms`, `recording` the id being recorded.
-    #[must_use]
-    pub const fn asking(self, now_ms: u64, recording: Option<u32>) -> bool {
-        match self.following(recording) {
-            Self::Running { asked, .. } => asked.showing(now_ms),
-            Self::Ready { .. } => false,
-        }
-    }
-
-    /// The room for more that a start's warning shown at `now_ms` gives, `recording` the id
-    /// being recorded.
-    #[must_use]
-    pub const fn warning(self, now_ms: u64, recording: Option<u32>) -> Option<u32> {
-        match self.following(recording) {
-            Self::Ready { warned: Some((at, left)), .. } if Asked::Since(at).showing(now_ms) => Some(left),
-            _ => None,
-        }
-    }
-
-    /// When "Stop?" or a start's warning stops waiting, once its Select is let go.
-    #[must_use]
-    pub const fn ends_ms(self) -> Option<u64> {
+    /// The page left: a recording's screen is remembered, its menu closed; before one, what it
+    /// held goes.
+    pub fn left(&mut self) {
         match self {
-            Self::Running { asked: Asked::Since(at), .. } | Self::Ready { warned: Some((at, _)), .. } => {
-                Some(at.saturating_add(CONFIRM_MS))
-            }
-            _ => None,
+            Self::Running { visit, .. } => visit.away(),
+            Self::Ready(_) | Self::Ended(_) => *self = Self::new(),
         }
     }
 
-    /// Until when, at `now_ms`, "Stop?" or a start's warning keeps the face lit: its end, or
-    /// while its Select is held, at least as long as the wait it would start being let go now.
+    /// Another page over this one, which comes back: as [`Page::left`], but what a recording came
+    /// to stays.
+    pub fn covered(&mut self) {
+        if !matches!(self, Self::Ended(_)) {
+            self.left();
+        }
+    }
+
+    /// The wearer on the page afresh. What the last recording came to was seen, if the page
+    /// was covered and left from there.
+    pub fn opened(&mut self) {
+        if matches!(self, Self::Ended(_)) {
+            *self = Self::new();
+        }
+    }
+
+    /// A warning gives way to what stands in the way of a start, whose outcome would be `start`
+    /// ([`start_check`]).
+    pub fn meets(&mut self, start: Result<u32, Refusal>) {
+        if start.is_err() && matches!(self, Self::Ready(Start::Warned { .. })) {
+            *self = Self::new();
+        }
+    }
+
+    /// Where the wearer is in the recording, if there is one.
     #[must_use]
-    pub const fn lit_until_ms(self, now_ms: u64, recording: Option<u32>) -> Option<u64> {
-        if !self.asking(now_ms, recording) && self.warning(now_ms, recording).is_none() {
-            return None;
-        }
-        match self.ends_ms() {
-            Some(ends) => Some(ends),
-            None => Some(now_ms.saturating_add(CONFIRM_MS)),
+    pub const fn visit(self, recorded: Recorded) -> Option<Visit<Command>> {
+        match self.following(recorded) {
+            Self::Running { visit, .. } => Some(visit),
+            Self::Ready(_) | Self::Ended(_) => None,
         }
     }
 
-    /// Every button let go at `now_ms`: a "Stop?" asked by a held Select starts waiting.
-    pub fn released(&mut self, now_ms: u64) {
-        if let Self::Running { asked: asked @ Asked::Held, .. } = self {
-            *asked = Asked::Since(now_ms);
+    /// What a recording came to, while the page shows it.
+    #[must_use]
+    pub const fn ended(self, recorded: Recorded) -> Option<Ended> {
+        match self.following(recorded) {
+            Self::Ended(came) => Some(came),
+            Self::Ready(_) | Self::Running { .. } => None,
         }
     }
 
-    /// `press`, made at `now_ms`, on the page with `recording` the id being recorded and `start`
-    /// what a start would meet ([`start_check`]): while "Stop?" or a start's warning shows Select
-    /// stops or starts and any other press only takes it away, else a long Select asks for the
-    /// stop, held, and a short one marks a lap, or starts a workout, warning first with room for
-    /// fewer than [`WARN_BELOW`]. A start refused for its rower asks to connect, retry or wait
-    /// instead; any other refused start is asked for all the same, for the recorder to say why.
-    /// With none recording and `route` offered, a long Select turns the route on or off.
-    pub fn press(&mut self, press: Press, recording: Option<u32>, now_ms: u64, start: Result<u32, Refusal>, route: bool) -> Pressed {
+    /// When, after `now_ms`, the menu of a recording, an `activity`, or a start's warning stops
+    /// waiting: the face stays lit until then.
+    #[must_use]
+    pub fn waits_until_ms(self, now_ms: u64, recorded: Recorded, activity: &Activity) -> Option<u64> {
+        match self.following(recorded) {
+            Self::Running { visit, .. } => visit.closes_ms(activity, now_ms),
+            Self::Ready(Start::Warned { at_ms, .. }) if waiting(at_ms, now_ms) => Some(at_ms.saturating_add(CONFIRM_MS)),
+            Self::Ready(_) | Self::Ended(_) => None,
+        }
+    }
+
+    /// `press`, made at `now_ms`, on the page for `activity`'s sport, with `start` what a start
+    /// would meet ([`start_check`]). While one is recorded it goes to its screens and menu
+    /// ([`Activity`]), and once it ended any press leaves. Before one a short Select does as
+    /// [`Page::offer`] says, and while a warning shows any other press only takes it away. With
+    /// `route` offered, a long Select turns the route on or off.
+    pub fn press(&mut self, press: Press, recorded: Recorded, activity: &Activity, now_ms: u64, start: Result<u32, Refusal>, route: bool) -> Pressed {
         let select = press.button == LogicalButton::Select;
-        *self = self.following(recording);
+        *self = self.following(recorded);
+        self.meets(start);
         match self {
-            Self::Running { id, asked } => {
-                let id = *id;
-                let was = core::mem::take(asked);
-                if was.showing(now_ms) {
-                    return Pressed::Kept((select && !press.long).then_some(Act::Stop(id)));
-                }
-                match (select, press.long) {
-                    (true, false) => Pressed::Kept(Some(Act::Lap)),
-                    (true, true) => {
-                        *asked = Asked::Held;
-                        Pressed::Kept(None)
-                    }
-                    (false, _) => Pressed::Pages,
+            Self::Running { id, visit } => {
+                let Some(key) = Key::of(press) else { return if press.button == LogicalButton::Back { Pressed::Pages } else { Pressed::Kept(None) } };
+                match visit.press(activity, key, now_ms) {
+                    Came::Do(Command::Lap) => Pressed::Kept(Some(Act::Lap(now_ms))),
+                    Came::Do(Command::Pause) => Pressed::Kept(Some(Act::Pause)),
+                    Came::Do(Command::Resume) => Pressed::Kept(Some(Act::Resume)),
+                    Came::Do(Command::Finish) => Pressed::Kept(Some(Act::Stop(*id))),
+                    Came::Nothing | Came::Moved => Pressed::Kept(None),
+                    Came::Left => Pressed::Pages,
                 }
             }
-            Self::Ready { warned, .. } => {
-                if warned.take().is_some_and(|(at, _)| Asked::Since(at).showing(now_ms)) {
-                    return Pressed::Kept((select && !press.long).then_some(Act::Start));
+            // Out of the page by any button, so that a press too many does not start another.
+            Self::Ended(_) => {
+                *self = Self::new();
+                if press.button == LogicalButton::Back && press.long { Pressed::Pages } else { Pressed::Leaves }
+            }
+            Self::Ready(_) => {
+                let offer = self.offer(now_ms, start);
+                let warned = self.waits_until_ms(now_ms, Recorded::None, activity).is_some();
+                if select && !press.long {
+                    return match (offer.select(), offer, start) {
+                        (Some(Select::Start), Offer::Start | Offer::Again(_), Ok(left)) if warns(left) => {
+                            *self = Self::Ready(Start::Warned { at_ms: now_ms, left });
+                            Pressed::Kept(None)
+                        }
+                        (Some(Select::Start), ..) => {
+                            *self = Self::new();
+                            Pressed::Kept(Some(Act::Start))
+                        }
+                        (Some(Select::RetryRower), ..) => Pressed::Kept(Some(Act::RetryRower)),
+                        (Some(Select::ChooseRower), ..) => Pressed::Opens(Target::Rower),
+                        (None, ..) => Pressed::Kept(None),
+                    };
                 }
-                match (select, press.long, start) {
-                    (true, false, Err(Refusal::Rower(RowerState::Connecting))) => Pressed::Kept(None),
-                    (true, false, Err(Refusal::Rower(RowerState::Failed))) => Pressed::Kept(Some(Act::RetryRower)),
-                    (true, false, Err(Refusal::Rower(_))) => Pressed::Opens(Target::Rower),
-                    (true, false, Ok(left)) if warns(left) => {
-                        *warned = Some((now_ms, left));
-                        Pressed::Kept(None)
-                    }
-                    (true, false, _) => Pressed::Kept(Some(Act::Start)),
-                    (true, true, _) if route => Pressed::Kept(Some(Act::Route)),
-                    _ => Pressed::Pages,
+                if warned {
+                    *self = Self::new();
+                    return Pressed::Kept(None);
                 }
+                if select && route { Pressed::Kept(Some(Act::Route)) } else { Pressed::Pages }
             }
         }
     }
@@ -391,7 +745,11 @@ impl Page {
 mod tests {
     use super::*;
 
-    const ID: Option<u32> = Some(7);
+    const ID: Recorded = Recorded::Now(7);
+    const NONE: Recorded = Recorded::None;
+    const CAME: Ended = Ended { kind: Kind::Cardio, far: Far { s: 66, m: None }, laps: 2 };
+    /// [`ID`] once it ended.
+    const OVER: Recorded = Recorded::Over(7, CAME);
 
     /// Room enough to start at once.
     const ROOM: Result<u32, Refusal> = Ok(WARN_BELOW);
@@ -407,25 +765,144 @@ mod tests {
         Press { button, long: true }
     }
 
-    fn asked_at(at: u64) -> Page {
+    /// The menu opened at `at` on Finish.
+    fn finishing(at: u64) -> Page {
         let mut p = Page::new();
-        assert_eq!(p.press(long(LogicalButton::Select), ID, at, ROOM, false), Pressed::Kept(None));
+        for button in [LogicalButton::Select, LogicalButton::Up] {
+            assert_eq!(p.press(short(button), ID, KIND, at, ROOM, false), Pressed::Kept(None));
+        }
+        assert_eq!(row(p, at), Some(2));
         p
     }
 
+    const KIND: &Activity = &of(Kind::Cardio);
+
+    const fn of(kind: Kind) -> Activity {
+        Activity { kind, paused: false, heart: true, far: true, laps: true, route: true }
+    }
+
+    /// The room a warning showing at `now` gives.
+    fn warning(p: Page, now: u64) -> Option<u32> {
+        match p.offer(now, ROOM) {
+            Offer::Anyway(left) => Some(left),
+            _ => None,
+        }
+    }
+
+    fn row(p: Page, now: u64) -> Option<usize> {
+        p.visit(ID)?.up(KIND, now)?.row
+    }
+
+    fn screen(p: Page, now: u64) -> ScreenId {
+        p.visit(ID).unwrap().up(KIND, now).unwrap().screen
+    }
+
     #[test]
-    fn select_starts_or_laps_and_other_buttons_move_between_pages() {
-        let mut p = Page::new();
-        assert_eq!(p.press(short(LogicalButton::Select), None, 0, ROOM, false), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(p.press(short(LogicalButton::Select), ID, 0, ROOM, false), Pressed::Kept(Some(Act::Lap)));
-        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
-            for recording in [None, ID] {
-                assert_eq!(p.press(short(button), recording, 0, ROOM, false), Pressed::Pages, "{button:?}");
-                assert_eq!(p.press(long(button), recording, 0, ROOM, false), Pressed::Pages, "{button:?}");
+    fn back_laps_on_every_screen_and_up_and_down_go_round_them() {
+        for kind in Kind::ALL.map(of) {
+            let (kind, mut p) = (&kind, Page::new());
+            let shown = Activity::screens(kind.kind);
+            assert!(!shown.is_empty() && shown.iter().all(|id| kind.has(*id)), "{kind:?}");
+            for (i, &id) in shown.iter().chain(shown).enumerate() {
+                let up = p.visit(ID).unwrap().up(kind, 0).unwrap();
+                assert_eq!((up.screen, up.place), (id, Some((i % shown.len(), shown.len()))), "{kind:?}");
+                assert_eq!(p.press(short(LogicalButton::Back), ID, kind, 0, ROOM, false), Pressed::Kept(Some(Act::Lap(0))));
+                assert_eq!(p.press(short(LogicalButton::Down), ID, kind, 0, ROOM, false), Pressed::Kept(None));
             }
         }
-        assert_eq!(p.press(long(LogicalButton::Select), None, 0, ROOM, false), Pressed::Pages, "nothing to stop");
-        assert!(!p.asking(0, None));
+    }
+
+    #[test]
+    fn the_menu_keeps_going_first_and_finishes_last() {
+        let mut p = Page::new();
+        assert_eq!(p.press(short(LogicalButton::Select), ID, KIND, 0, ROOM, false), Pressed::Kept(None));
+        assert_eq!(row(p, 0), Some(0));
+        assert_eq!(p.press(short(LogicalButton::Select), ID, KIND, 0, ROOM, false), Pressed::Kept(None), "keep going");
+        assert_eq!(row(p, 0), None);
+        let mut p = finishing(0);
+        assert_eq!(p.press(short(LogicalButton::Back), ID, KIND, 0, ROOM, false), Pressed::Kept(None), "closes it, no lap");
+        assert_eq!(row(p, 0), None);
+        let mut p = finishing(0);
+        assert_eq!(p.press(short(LogicalButton::Select), ID, KIND, 0, ROOM, false), Pressed::Kept(Some(Act::Stop(7))));
+        assert_eq!(row(p, 0), None);
+    }
+
+    #[test]
+    fn no_hold_finishes_or_laps() {
+        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Select] {
+            let mut p = Page::new().following(ID);
+            assert_eq!(p.press(long(button), ID, KIND, 0, ROOM, false), Pressed::Kept(None), "{button:?}");
+            assert_eq!(row(p, 0), None);
+        }
+        assert_eq!(Page::new().press(long(LogicalButton::Back), ID, KIND, 0, ROOM, false), Pressed::Pages);
+    }
+
+    /// Left open, the menu closes [`MENU_WAITS_MS`] after the last press, so that a Select made
+    /// later opens it afresh rather than finishing, and the face is lit for as long.
+    #[test]
+    fn a_menu_left_open_closes_and_finishes_nothing() {
+        let mut p = finishing(1_000);
+        let ends = 1_000 + CONFIRM_MS;
+        assert_eq!(CONFIRM_MS, 10_000);
+        assert_eq!((row(p, ends - 1), row(p, ends)), (Some(2), None));
+        assert_eq!((p.waits_until_ms(ends - 1, ID, KIND), p.waits_until_ms(ends, ID, KIND)), (Some(ends), None));
+        let mut late = p;
+        assert_eq!(late.press(short(LogicalButton::Select), ID, KIND, ends, ROOM, false), Pressed::Kept(None));
+        assert_eq!(row(late, ends), Some(0), "opened afresh");
+        let mut lap = p;
+        assert_eq!(lap.press(short(LogicalButton::Back), ID, KIND, ends, ROOM, false), Pressed::Kept(Some(Act::Lap(ends))));
+        assert_eq!(p.press(short(LogicalButton::Down), ID, KIND, ends - 1, ROOM, false), Pressed::Kept(None));
+        assert_eq!(p.waits_until_ms(ends, ID, KIND), Some(ends - 1 + CONFIRM_MS), "each press starts it again");
+    }
+
+    /// Ended by the console or a full log, or another begun since: its menu is gone, and the
+    /// next has its own first screen.
+    #[test]
+    fn a_menu_does_not_outlive_its_recording() {
+        let p = finishing(0);
+        assert_eq!((p.visit(NONE), p.waits_until_ms(1, NONE, KIND)), (None, None));
+        let mut ended = p;
+        assert_eq!(ended.press(short(LogicalButton::Select), OVER, KIND, 1, ROOM, false), Pressed::Leaves);
+        let mut next = p;
+        assert_eq!(next.visit(Recorded::Now(8)).unwrap().up(KIND, 1).unwrap().row, None);
+        assert_eq!(next.press(short(LogicalButton::Back), Recorded::Now(8), KIND, 1, ROOM, false), Pressed::Kept(Some(Act::Lap(1))));
+    }
+
+    #[test]
+    fn a_page_left_keeps_the_screen_and_not_the_menu() {
+        let mut p = Page::new();
+        p.press(short(LogicalButton::Down), ID, KIND, 0, ROOM, false);
+        p.press(short(LogicalButton::Select), ID, KIND, 0, ROOM, false);
+        p.left();
+        assert_eq!((screen(p, 1), row(p, 1), p.waits_until_ms(1, ID, KIND)), (LAP, None, None));
+        let mut warned = warned_at(0);
+        warned.left();
+        assert_eq!(warned, Page::new());
+    }
+
+    #[test]
+    fn laps_time_themselves() {
+        let mut laps = Laps::default();
+        assert_eq!((laps.number(), laps.under_way_s(35), laps.last_s()), (1, 35, None));
+        laps.mark(40, 0, LapBy::Wearer);
+        laps.mark(100, 0, LapBy::Wearer);
+        assert_eq!((laps.marked, laps.number(), laps.under_way_s(130), laps.last_s()), (2, 3, 30, Some(60)));
+        laps.mark(100, 0, LapBy::Wearer);
+        assert_eq!((laps.last_s(), laps.under_way_s(99)), (Some(0), 0));
+        assert!(laps.latest().eq([(3, 0), (2, 60), (1, 40)]));
+        (0..5).for_each(|at| laps.mark(200 + at, 0, LapBy::Wearer));
+        assert!(laps.latest().eq([(8, 1), (7, 1), (6, 1)]), "the latest that are kept");
+    }
+
+    #[test]
+    fn select_starts_and_other_buttons_move_between_pages() {
+        let mut p = Page::new();
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Kept(Some(Act::Start)));
+        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
+            assert_eq!(p.press(short(button), NONE, KIND, 0, ROOM, false), Pressed::Pages, "{button:?}");
+            assert_eq!(p.press(long(button), NONE, KIND, 0, ROOM, false), Pressed::Pages, "{button:?}");
+        }
+        assert_eq!(p.press(long(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Pages, "no route offered");
     }
 
     /// A page that offers a route turns it on or off with a long Select while none is recorded,
@@ -434,40 +911,41 @@ mod tests {
     fn a_long_select_turns_the_route_on_or_off_before_a_start() {
         let mut p = Page::new();
         let select = long(LogicalButton::Select);
-        assert_eq!(p.press(select, None, 0, ROOM, true), Pressed::Kept(Some(Act::Route)));
-        assert_eq!(p.press(select, None, 0, ROOM, true), Pressed::Kept(Some(Act::Route)));
-        assert_eq!(p.press(long(LogicalButton::Back), None, 0, ROOM, true), Pressed::Pages);
-        assert_eq!(p.press(select, ID, 0, ROOM, true), Pressed::Kept(None), "asks for the stop");
+        assert_eq!(p.press(select, NONE, KIND, 0, ROOM, true), Pressed::Kept(Some(Act::Route)));
+        assert_eq!(p.press(select, NONE, KIND, 0, ROOM, true), Pressed::Kept(Some(Act::Route)));
+        assert_eq!(p.press(long(LogicalButton::Back), NONE, KIND, 0, ROOM, true), Pressed::Pages);
+        assert_eq!(p.press(select, ID, KIND, 0, ROOM, true), Pressed::Kept(None), "not while recording");
         let mut p = Page::new();
-        assert_eq!(p.press(short(LogicalButton::Select), None, 0, LITTLE, true), Pressed::Kept(None));
-        assert_eq!(p.press(select, None, 1, LITTLE, true), Pressed::Kept(None), "the warning taken as no");
-        assert_eq!(p.press(select, None, 2, LITTLE, true), Pressed::Kept(Some(Act::Route)));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, LITTLE, true), Pressed::Kept(None));
+        assert_eq!(p.press(select, NONE, KIND, 1, LITTLE, true), Pressed::Kept(None), "the warning taken as no");
+        assert_eq!(p.press(select, NONE, KIND, 2, LITTLE, true), Pressed::Kept(Some(Act::Route)));
     }
 
     #[test]
     fn missing_rower_opens_connection_picker_but_a_running_row_keeps_its_controls() {
         let mut page = Page::new();
         for state in [RowerState::Unselected, RowerState::RadioOff] {
-            assert_eq!(page.press(short(LogicalButton::Select), None, 0, Err(Refusal::Rower(state)), false), Pressed::Opens(Target::Rower));
+            assert_eq!(page.press(short(LogicalButton::Select), NONE, KIND, 0, Err(Refusal::Rower(state)), false), Pressed::Opens(Target::Rower));
         }
-        assert_eq!(page.warning(0, None), None);
-        assert_eq!(page.press(short(LogicalButton::Select), ID, 1, Err(Refusal::Rower(RowerState::Unselected)), false), Pressed::Kept(Some(Act::Lap)));
-        assert_eq!(page.press(long(LogicalButton::Select), ID, 2, Err(Refusal::Rower(RowerState::Unselected)), false), Pressed::Kept(None));
-        assert!(page.asking(2, ID));
+        assert_eq!(warning(page, 0), None);
+        assert_eq!(page.press(short(LogicalButton::Back), ID, KIND, 1, Err(Refusal::Rower(RowerState::Unselected)), false), Pressed::Kept(Some(Act::Lap(1))));
+        assert_eq!(page.press(long(LogicalButton::Select), ID, KIND, 2, Err(Refusal::Rower(RowerState::Unselected)), false), Pressed::Kept(None));
     }
 
     #[test]
     fn pending_connection_does_not_start_or_rescan_and_failure_retries_the_selection() {
         let mut page = Page::new();
         for now in [0, 100, 1_000, 10_000] {
-            assert_eq!(page.press(short(LogicalButton::Select), None, now, Err(Refusal::Rower(RowerState::Connecting)), false), Pressed::Kept(None));
+            assert_eq!(page.press(short(LogicalButton::Select), NONE, KIND, now, Err(Refusal::Rower(RowerState::Connecting)), false), Pressed::Kept(None));
         }
-        assert_eq!(page.press(short(LogicalButton::Select), None, 11_000, Err(Refusal::Rower(RowerState::Failed)), false), Pressed::Kept(Some(Act::RetryRower)));
-        assert_eq!(page.press(short(LogicalButton::Select), None, 12_000, ROOM, false), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(page.press(short(LogicalButton::Select), NONE, KIND, 11_000, Err(Refusal::Rower(RowerState::Failed)), false), Pressed::Kept(Some(Act::RetryRower)));
+        assert_eq!(page.press(short(LogicalButton::Select), NONE, KIND, 12_000, ROOM, false), Pressed::Kept(Some(Act::Start)));
         for why in [Refusal::Rower(RowerState::Connecting), Refusal::Rower(RowerState::Failed)] {
-            assert_eq!(page.press(short(LogicalButton::Select), ID, 13_000, Err(why), false), Pressed::Kept(Some(Act::Lap)));
-            assert_eq!(page.press(long(LogicalButton::Select), ID, 14_000, Err(why), false), Pressed::Kept(None));
-            assert_eq!(page.press(short(LogicalButton::Select), ID, 15_000, Err(why), false), Pressed::Kept(Some(Act::Stop(7))));
+            assert_eq!(page.press(short(LogicalButton::Back), ID, KIND, 13_000, Err(why), false), Pressed::Kept(Some(Act::Lap(13_000))));
+            for button in [LogicalButton::Select, LogicalButton::Up] {
+                assert_eq!(page.press(short(button), ID, KIND, 14_000, Err(why), false), Pressed::Kept(None));
+            }
+            assert_eq!(page.press(short(LogicalButton::Select), ID, KIND, 15_000, Err(why), false), Pressed::Kept(Some(Act::Stop(7))));
         }
     }
 
@@ -504,114 +982,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_select_asks_and_select_confirms_the_stop() {
-        let mut p = asked_at(1_000);
-        assert!(p.asking(1_000, ID));
-        assert!(p.asking(u64::MAX, ID), "while held");
-        assert_eq!(p.ends_ms(), None, "no time out while held");
-        p.released(3_000);
-        assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS));
-        p.released(5_000);
-        assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS), "only the first release starts the wait");
-        assert_eq!(p.press(short(LogicalButton::Select), ID, 3_000 + 9_000, ROOM, false), Pressed::Kept(Some(Act::Stop(7))));
-        assert!(!p.asking(3_000 + 9_000, ID));
-        assert_eq!(p.ends_ms(), None);
-    }
-
-    /// Held 3 s, let go, then Select made 9 s later stops, and 10 s later laps.
-    #[test]
-    fn the_wait_is_ten_seconds_from_the_release() {
-        assert_eq!(CONFIRM_MS, 10_000);
-        for (after, act) in [(CONFIRM_MS - 1_000, Act::Stop(7)), (CONFIRM_MS - 1, Act::Stop(7)), (CONFIRM_MS, Act::Lap)] {
-            let mut p = asked_at(1_000);
-            p.released(3_000);
-            assert_eq!(p.asking(3_000 + after, ID), act == Act::Stop(7), "{after}");
-            assert_eq!(p.press(short(LogicalButton::Select), ID, 3_000 + after, ROOM, false), Pressed::Kept(Some(act)), "{after}");
-        }
-    }
-
-    #[test]
-    fn the_light_follows_the_confirmation() {
-        let mut p = Page::new();
-        assert_eq!(p.lit_until_ms(0, ID), None, "nothing asked");
-        p = asked_at(1_000);
-        assert_eq!(p.lit_until_ms(1_000, ID), Some(1_000 + CONFIRM_MS));
-        assert_eq!(p.lit_until_ms(60_000, ID), Some(60_000 + CONFIRM_MS), "still held");
-        assert_eq!(p.lit_until_ms(60_000, None), None, "the recording ended");
-        p.released(61_000);
-        assert_eq!(p.lit_until_ms(61_000, ID), Some(61_000 + CONFIRM_MS));
-        assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS - 1, ID), Some(61_000 + CONFIRM_MS));
-        assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS, ID), None, "timed out");
-        p.press(long(LogicalButton::Select), ID, 62_000, ROOM, false);
-        p.press(short(LogicalButton::Back), ID, 62_500, ROOM, false);
-        assert_eq!(p.lit_until_ms(62_500, ID), None, "cancelled");
-        p.press(long(LogicalButton::Select), ID, 63_000, ROOM, false);
-        p.press(short(LogicalButton::Select), ID, 63_500, ROOM, false);
-        assert_eq!(p.lit_until_ms(63_500, ID), None, "confirmed");
-    }
-
-    #[test]
-    fn a_release_alone_asks_nothing() {
-        let mut p = Page::new().following(ID);
-        p.released(0);
-        assert!(!p.asking(0, ID));
-        assert_eq!(p.ends_ms(), None);
-        assert_eq!(p.press(short(LogicalButton::Select), ID, 1, ROOM, false), Pressed::Kept(Some(Act::Lap)));
-    }
-
-    /// Back, any other button, or Select held past a long press takes "Stop?" away and does
-    /// nothing else, the page staying.
-    #[test]
-    fn any_other_press_cancels_and_stays() {
-        for press in [short(LogicalButton::Back), short(LogicalButton::Up), short(LogicalButton::Down), long(LogicalButton::Back), long(LogicalButton::Up), long(LogicalButton::Down), long(LogicalButton::Select)] {
-            for released in [false, true] {
-                let mut p = asked_at(0);
-                if released {
-                    p.released(5);
-                }
-                assert_eq!(p.press(press, ID, 10, ROOM, false), Pressed::Kept(None), "{press:?}");
-                assert!(!p.asking(10, ID), "{press:?}");
-                assert_eq!(p.press(short(LogicalButton::Select), ID, 20, ROOM, false), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
-            }
-        }
-    }
-
-    #[test]
-    fn an_unanswered_confirmation_times_out_as_no() {
-        let mut p = asked_at(0);
-        p.released(500);
-        assert!(p.asking(500 + CONFIRM_MS - 1, ID));
-        assert!(!p.asking(500 + CONFIRM_MS, ID));
-        assert_eq!(p.press(short(LogicalButton::Select), ID, 500 + CONFIRM_MS, ROOM, false), Pressed::Kept(Some(Act::Lap)));
-    }
-
-    /// A recording that ended while asked, by the console or a full log, leaves nothing to confirm.
-    #[test]
-    fn a_recording_ended_meanwhile_takes_the_confirmation_away() {
-        for released in [false, true] {
-            let mut p = asked_at(0);
-            if released {
-                p.released(1);
-            }
-            assert!(!p.asking(1, None));
-            assert_eq!(p.press(short(LogicalButton::Select), None, 1, ROOM, false), Pressed::Kept(Some(Act::Start)));
-        }
-    }
-
-    /// Stopped from the console while "Stop?" waits, and a new recording started within its
-    /// wait: the new one is not asked, and Select laps it.
-    #[test]
-    fn a_stop_question_does_not_outlive_its_recording() {
-        let mut p = asked_at(1_000);
-        p.released(1_500);
-        assert!(!p.asking(2_000, None), "stopped at 2 s");
-        let next = Some(8);
-        assert!(!p.asking(4_000, next), "started again at 3.5 s");
-        assert_eq!(p.lit_until_ms(4_000, next), None);
-        assert_eq!(p.press(short(LogicalButton::Select), next, 5_000, ROOM, false), Pressed::Kept(Some(Act::Lap)));
-    }
-
-    #[test]
     fn a_start_is_refused_for_the_log_then_the_clock() {
         assert_eq!(refusal(false, true, None), Some(Refusal::Log));
         assert_eq!(refusal(false, false, None), Some(Refusal::Log));
@@ -619,38 +989,106 @@ mod tests {
         assert_eq!(refusal(true, true, None), None);
     }
 
-    /// A refusal shows only once a start was tried, and only while it still holds: the clock is
-    /// set, and the page says Select starts again.
+    /// What stands in a start's way shows as soon as it does, and goes once it is seen to. What
+    /// only the log could say stays until another start.
     #[test]
-    fn a_refusal_shown_follows_what_holds_now() {
+    fn the_page_offers_what_select_does() {
         let mut p = Page::new();
-        assert_eq!(p.shown(Some(Refusal::Clock)), None, "nothing tried");
-        p.tried(None, Some(Refusal::Clock));
-        assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
-        assert_eq!(p.shown(None), None, "the clock set since");
-        p.tried(None, Some(Refusal::Log));
-        assert_eq!(p.shown(None), Some(Refusal::Log), "a failed write is not seen again");
-        assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
-        p.tried(None, None);
-        assert_eq!(p.shown(None), Some(Refusal::Log), "a start refused for being already recording changes nothing");
+        for why in [Refusal::Clock, Refusal::Log] {
+            assert_eq!((p.offer(0, Err(why)), p.offer(0, Err(why)).select()), (Offer::Not(why), None));
+            assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, Err(why), false), Pressed::Kept(None));
+        }
+        assert_eq!(p.offer(0, ROOM), Offer::Start);
+        p.tried(NONE, Some(Refusal::Log));
+        assert_eq!((p.offer(0, ROOM), p.offer(0, Err(Refusal::Clock))), (Offer::Again(Refusal::Log), Offer::Not(Refusal::Clock)));
+        p.tried(NONE, None);
+        assert_eq!(p.offer(0, ROOM), Offer::Again(Refusal::Log), "a start refused for being already recording changes nothing");
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.offer(0, ROOM), Offer::Start);
+        p.tried(NONE, Some(Refusal::Clock));
+        assert_eq!(p.offer(0, ROOM), Offer::Start, "the clock set since");
+    }
+
+    /// Tried again after a refusal, a start with little room warns, and shows it.
+    #[test]
+    fn a_warning_takes_the_place_of_a_refusal() {
+        let mut p = Page::new();
+        p.tried(NONE, Some(Refusal::Log));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, LITTLE, false), Pressed::Kept(None));
+        assert_eq!(p.offer(0, LITTLE), Offer::Anyway(4));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 1, LITTLE, false), Pressed::Kept(Some(Act::Start)));
+    }
+
+    /// The rower lost while the page warns: Select sees to it, as the page says.
+    #[test]
+    fn a_warning_gives_way_to_what_stands_in_the_way() {
+        let mut p = warned_at(0);
+        let gone = Err(Refusal::Rower(RowerState::Unselected));
+        assert_eq!(p.offer(1, gone), Offer::Not(Refusal::Rower(RowerState::Unselected)));
+        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
+            let mut p = p;
+            assert_eq!(p.press(short(button), NONE, KIND, 1, gone, false), Pressed::Pages, "{button:?} has no warning to take away");
+        }
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 1, gone, false), Pressed::Opens(Target::Rower));
+        assert_eq!(p.offer(1, ROOM), Offer::Start, "and it does not come back");
+    }
+
+    /// An alarm over what a recording came to gives it back, and Select there starts no other. Once
+    /// the wearer has gone elsewhere from under it, the page is a start's again.
+    #[test]
+    fn what_a_recording_came_to_outlasts_being_covered() {
+        let mut p = finishing(0).following(OVER);
+        p.covered();
+        assert!(p.ended(NONE) == Some(CAME) && !p.ready(NONE));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Leaves);
+        let mut p = finishing(0).following(OVER);
+        p.covered();
+        p.opened();
+        assert!(p.ready(NONE));
+        let mut p = finishing(0);
+        p.covered();
+        p.opened();
+        assert_eq!(p.ended(OVER), Some(CAME), "one that ended elsewhere was not seen yet");
+        let mut p = warned_at(0);
+        p.covered();
+        assert_eq!(warning(p, 1), None);
     }
 
     /// A start that succeeded, from the page or the console, leaves no refusal behind.
     #[test]
     fn a_recording_begun_clears_the_refusal() {
         let mut p = Page::new();
-        p.tried(None, Some(Refusal::Clock));
+        p.tried(NONE, Some(Refusal::Log));
         p.tried(ID, None);
-        assert_eq!(p, Page::Running { id: 7, asked: Asked::No });
-        assert_eq!(p.following(None).shown(Some(Refusal::Clock)), None, "stopped again: nothing tried");
-        let mut q = Page::new();
-        q.tried(None, Some(Refusal::Log));
-        assert_eq!(q.following(ID).following(None), Page::new());
+        assert_eq!(p, Page::Running { id: 7, visit: Visit::new() });
+        assert_eq!((p.ready(ID), p.ready(OVER), Page::new().ready(NONE), Page::new().ready(ID)), (false, false, true, false));
+        p.left();
+        assert_eq!(p.following(OVER), Page::Ended(CAME));
+        assert_eq!(p.following(NONE), Page::new(), "the log gone with it");
+        assert_eq!(p.following(Recorded::Over(6, CAME)), Page::new(), "not another's");
+    }
+
+    #[test]
+    fn a_recording_comes_to_its_time_distance_and_laps() {
+        let mut run = Progress::new(Plan::new(Kind::Running, true));
+        assert_eq!(run.activity(false), Activity { far: true, route: true, ..Activity::new(Kind::Running) });
+        assert!(!run.laps_itself(999) && run.laps_itself(1_000));
+        assert!(!Progress::new(Plan::new(Kind::Running, false)).laps_itself(1_000), "without GPS");
+        run.lap(300, 1_000, LapBy::Distance);
+        run.pause(400);
+        assert_eq!(run.activity(true), Activity { paused: true, ..of(Kind::Running) });
+        run.resume(460);
+        assert_eq!(run.ended(500, Some(1_300)), Ended { kind: Kind::Running, far: Far { s: 440, m: Some(1_300) }, laps: 1 });
+        assert_eq!(run.ended(500, None).far, Far { s: 440, m: None }, "it never had a fix");
+        assert_eq!((run.laps().last_s(), run.plan().gps(), run.paused()), (Some(300), true, false));
+        let row = Progress::new(Kind::Rowing.into());
+        assert_eq!(row.activity(false), Activity { heart: true, far: true, ..Activity::new(Kind::Rowing) }, "the machine may have a belt");
+        assert_eq!(Progress::new(Kind::Cardio.into()).far(9, 0), Far { s: 9, m: None });
     }
 
     fn warned_at(at: u64) -> Page {
         let mut p = Page::new();
-        assert_eq!(p.press(short(LogicalButton::Select), None, at, LITTLE, false), Pressed::Kept(None));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, at, LITTLE, false), Pressed::Kept(None));
         p
     }
 
@@ -659,27 +1097,26 @@ mod tests {
     #[test]
     fn a_select_with_little_room_warns_and_another_starts() {
         let mut p = warned_at(1_000);
-        assert_eq!(p.warning(1_000, None), Some(4));
-        assert!(!p.asking(1_000, None));
-        assert_eq!(p.ends_ms(), Some(1_000 + CONFIRM_MS));
-        assert_eq!(p.press(short(LogicalButton::Select), None, 1_000 + CONFIRM_MS - 1, LITTLE, false), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(p.warning(1_000 + CONFIRM_MS - 1, None), None, "answered");
-        assert_eq!(p.ends_ms(), None);
+        assert_eq!(warning(p, 1_000), Some(4));
+        assert_eq!(p.waits_until_ms(1_000, NONE, KIND), Some(1_000 + CONFIRM_MS));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 1_000 + CONFIRM_MS - 1, LITTLE, false), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(warning(p, 1_000 + CONFIRM_MS - 1), None, "answered");
+        assert_eq!(p.waits_until_ms(1_000 + CONFIRM_MS - 1, NONE, KIND), None);
         let mut q = Page::new();
-        assert_eq!(q.press(short(LogicalButton::Select), None, 0, ROOM, false), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(q.warning(0, None), None);
+        assert_eq!(q.press(short(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(warning(q, 0), None);
     }
 
     /// Unanswered, the warning is taken as no, and the next Select warns again.
     #[test]
     fn an_unanswered_warning_times_out_and_warns_again() {
         let mut p = warned_at(0);
-        assert_eq!(p.warning(CONFIRM_MS - 1, None), Some(4));
-        assert_eq!(p.warning(CONFIRM_MS, None), None);
-        assert_eq!(p.lit_until_ms(CONFIRM_MS, None), None);
-        assert_eq!(p.press(short(LogicalButton::Select), None, CONFIRM_MS, LITTLE, false), Pressed::Kept(None));
-        assert_eq!(p.warning(CONFIRM_MS, None), Some(4), "warned afresh");
-        assert_eq!(p.ends_ms(), Some(2 * CONFIRM_MS));
+        assert_eq!(warning(p, CONFIRM_MS - 1), Some(4));
+        assert_eq!(warning(p, CONFIRM_MS), None);
+        assert_eq!(p.waits_until_ms(CONFIRM_MS, NONE, KIND), None);
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, CONFIRM_MS, LITTLE, false), Pressed::Kept(None));
+        assert_eq!(warning(p, CONFIRM_MS), Some(4), "warned afresh");
+        assert_eq!(p.waits_until_ms(CONFIRM_MS, NONE, KIND), Some(2 * CONFIRM_MS));
     }
 
     /// Any other press takes the warning away and stays; the next Select warns again.
@@ -687,21 +1124,19 @@ mod tests {
     fn any_other_press_cancels_the_warning_and_stays() {
         for press in [short(LogicalButton::Back), short(LogicalButton::Up), short(LogicalButton::Down), long(LogicalButton::Back), long(LogicalButton::Up), long(LogicalButton::Down), long(LogicalButton::Select)] {
             let mut p = warned_at(0);
-            assert_eq!(p.press(press, None, 10, LITTLE, false), Pressed::Kept(None), "{press:?}");
-            assert_eq!(p.warning(10, None), None, "{press:?}");
-            assert_eq!(p.press(short(LogicalButton::Select), None, 20, LITTLE, false), Pressed::Kept(None), "{press:?}: warned afresh");
+            assert_eq!(p.press(press, NONE, KIND, 10, LITTLE, false), Pressed::Kept(None), "{press:?}");
+            assert_eq!(warning(p, 10), None, "{press:?}");
+            assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 20, LITTLE, false), Pressed::Kept(None), "{press:?}: warned afresh");
         }
     }
 
-    /// The warning keeps the face lit to its end; a release, as Stop?'s held Select has, changes
-    /// nothing.
+    /// The warning keeps the face lit to its end.
     #[test]
     fn the_light_follows_the_warning() {
-        let mut p = warned_at(2_000);
-        assert_eq!(p.lit_until_ms(2_000, None), Some(2_000 + CONFIRM_MS));
-        p.released(3_000);
-        assert_eq!(p.lit_until_ms(3_000, None), Some(2_000 + CONFIRM_MS));
-        assert_eq!(p.lit_until_ms(2_000 + CONFIRM_MS, None), None);
+        let p = warned_at(2_000);
+        assert_eq!(p.waits_until_ms(2_000, NONE, KIND), Some(2_000 + CONFIRM_MS));
+        assert_eq!(p.waits_until_ms(3_000, NONE, KIND), Some(2_000 + CONFIRM_MS));
+        assert_eq!(p.waits_until_ms(2_000 + CONFIRM_MS, NONE, KIND), None);
     }
 
     /// A start from the console while the page warns, or a refusal shown since, takes the warning
@@ -709,18 +1144,17 @@ mod tests {
     #[test]
     fn a_warning_does_not_outlive_its_start() {
         let p = warned_at(0);
-        assert_eq!(p.warning(1, ID), None);
-        assert_eq!(p.lit_until_ms(1, ID), None);
-        assert_eq!(p.following(ID).following(None), Page::new());
+        assert_eq!(p.waits_until_ms(1, ID, KIND), None);
+        assert_eq!(warning(p.following(ID).following(NONE), 1), None);
         let mut q = warned_at(0);
-        q.tried(None, Some(Refusal::Clock));
-        assert_eq!(q.warning(1, None), None);
+        q.tried(NONE, Some(Refusal::Clock));
+        assert_eq!(warning(q, 1), None);
         let mut r = warned_at(0);
-        r.tried(None, Some(Refusal::Log));
-        assert_eq!(r.warning(1, None), None);
+        r.tried(NONE, Some(Refusal::Log));
+        assert_eq!(warning(r, 1), None);
         let mut kept = warned_at(0);
-        kept.tried(None, None);
-        assert_eq!(kept.warning(1, None), Some(4), "a start refused for being already recording changes nothing");
+        kept.tried(NONE, None);
+        assert_eq!(warning(kept, 1), Some(4), "a start refused for being already recording changes nothing");
     }
 
     /// The warning shows the room it warned of: room freed while it shows, by an archive or a
@@ -729,25 +1163,23 @@ mod tests {
     fn a_warning_keeps_the_room_it_warned_of() {
         let mut p = warned_at(0);
         let roomier = Ok(WARN_BELOW + 2);
-        assert_eq!(p.warning(5_000, None), Some(4));
-        assert_eq!(p.press(short(LogicalButton::Select), None, 5_000, roomier, false), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(p.warning(5_000, None), None);
+        assert_eq!(warning(p, 5_000), Some(4));
+        assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 5_000, roomier, false), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(warning(p, 5_000), None);
     }
 
-    /// With room for at least [`WARN_BELOW`], or a start that will be refused, Select starts at
-    /// once and the page never warns; a refused start is the recorder's to explain.
+    /// With room for at least [`WARN_BELOW`] Select starts at once.
     #[test]
-    fn a_page_never_warns_with_room_or_a_refusal() {
-        for start in [Ok(WARN_BELOW), Ok(WARN_BELOW + 1), Ok(u32::MAX), Err(Refusal::Clock), Err(Refusal::Log)] {
+    fn a_page_warns_only_with_little_room() {
+        for start in [Ok(WARN_BELOW), Ok(WARN_BELOW + 1), Ok(u32::MAX)] {
             let mut p = Page::new();
-            assert_eq!(p.press(short(LogicalButton::Select), None, 0, start, false), Pressed::Kept(Some(Act::Start)), "{start:?}");
-            assert_eq!(p.warning(0, None), None, "{start:?}");
-            assert_eq!(p.lit_until_ms(0, None), None, "{start:?}");
+            assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, start, false), Pressed::Kept(Some(Act::Start)), "{start:?}");
+            assert_eq!(p, Page::new(), "{start:?}");
         }
         for left in 0..WARN_BELOW {
             let mut p = Page::new();
-            assert_eq!(p.press(short(LogicalButton::Select), None, 0, Ok(left), false), Pressed::Kept(None), "{left}");
-            assert_eq!(p.warning(0, None), Some(left));
+            assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, Ok(left), false), Pressed::Kept(None), "{left}");
+            assert_eq!(warning(p, 0), Some(left));
         }
     }
 
@@ -768,9 +1200,9 @@ mod tests {
 
     #[test]
     fn a_press_in_the_dark_leaves_an_end_to_be_seen() {
-        let unseen = Notice::Unseen(Ended::Cut);
+        let unseen = Notice::Unseen(EndedBy::Cut);
         assert_eq!([false, true].map(|lit| unseen.pressed(lit, 9_000, Some(1_000))), [unseen, Notice::Seen]);
-        assert_eq!([Notice::Open, unseen, Notice::Seen].map(Notice::unseen), [None, Some(Ended::Cut), None]);
+        assert_eq!([Notice::Open, unseen, Notice::Seen].map(Notice::unseen), [None, Some(EndedBy::Cut), None]);
         for other in [Notice::Open, Notice::Seen] {
             assert_eq!(other.pressed(true, 9_000, Some(1_000)), other);
         }
@@ -778,7 +1210,7 @@ mod tests {
 
     #[test]
     fn a_press_made_before_an_end_could_be_read_leaves_it_to_be_seen() {
-        let unseen = Notice::Unseen(Ended::Full);
+        let unseen = Notice::Unseen(EndedBy::Full);
         assert_eq!(unseen.pressed(true, 9_000, None), unseen, "not up yet");
         assert_eq!(unseen.pressed(true, 900, Some(1_000)), unseen, "made before it");
         assert_eq!(unseen.pressed(true, 999 + READ_MS, Some(1_000)), unseen);
@@ -788,8 +1220,8 @@ mod tests {
     #[test]
     fn a_recording_open_at_boot_was_cut_unless_its_end_is_known() {
         for cut in [Ending::Open, Ending::ClosedAfterReset] {
-            assert_eq!(Notice::default().at_boot(Some(cut)), Notice::Unseen(Ended::Cut));
-            for known in [Notice::Unseen(Ended::Full), Notice::Unseen(Ended::Cut), Notice::Seen] {
+            assert_eq!(Notice::default().at_boot(Some(cut)), Notice::Unseen(EndedBy::Cut));
+            for known in [Notice::Unseen(EndedBy::Full), Notice::Unseen(EndedBy::Cut), Notice::Seen] {
                 assert_eq!(known.at_boot(Some(cut)), known);
             }
         }
@@ -800,10 +1232,10 @@ mod tests {
 
     #[test]
     fn an_end_that_lost_some_says_so_whatever_ended_it() {
-        for why in [None, Some(Ended::Full), Some(Ended::Lost)] {
-            assert_eq!(Notice::ended(why, true), Notice::Unseen(Ended::Lost));
+        for why in [None, Some(EndedBy::Full), Some(EndedBy::Lost)] {
+            assert_eq!(Notice::ended(why, true), Notice::Unseen(EndedBy::Lost));
         }
-        assert_eq!(Notice::ended(Some(Ended::Full), false), Notice::Unseen(Ended::Full));
+        assert_eq!(Notice::ended(Some(EndedBy::Full), false), Notice::Unseen(EndedBy::Full));
         assert_eq!(Notice::ended(None, false), Notice::Seen);
     }
 
@@ -813,5 +1245,122 @@ mod tests {
         assert!(warns(0));
         assert!(warns(4));
         assert!(!warns(5));
+    }
+
+    #[test]
+    fn a_pause_is_resumed_from_the_menu_and_changes_its_rows() {
+        let mut p = Page::new();
+        let select = short(LogicalButton::Select);
+        p.press(select, ID, KIND, 0, ROOM, false);
+        p.press(short(LogicalButton::Down), ID, KIND, 0, ROOM, false);
+        assert_eq!(p.press(select, ID, KIND, 0, ROOM, false), Pressed::Kept(Some(Act::Pause)));
+        let paused = &Activity { paused: true, ..*KIND };
+        p.press(select, ID, paused, 0, ROOM, false);
+        assert_eq!(p.press(select, ID, paused, 0, ROOM, false), Pressed::Kept(Some(Act::Resume)), "first, to be quick");
+    }
+
+    #[test]
+    fn a_run_has_no_screen_there_is_nothing_for() {
+        let run = Activity { laps: false, route: false, ..of(Kind::Running) };
+        let shown = |a: &Activity| crate::app::shown(a).map(|id| id.0).collect::<std::vec::Vec<_>>();
+        assert_eq!(shown(&run), [RUN, LAP, HEART, WHOLE, CLOCK].map(|id| id.0));
+        assert_eq!(shown(&Activity { heart: false, ..run }), [RUN, LAP, WHOLE, CLOCK].map(|id| id.0));
+        assert_eq!(shown(&Activity { heart: false, far: false, ..run }), [RUN, LAP, CLOCK].map(|id| id.0));
+        assert_eq!(shown(&Activity { laps: true, ..run }), [RUN, LAP, LAPS, HEART, WHOLE, CLOCK].map(|id| id.0));
+        assert_eq!(shown(&Activity { route: true, ..run }), [RUN, LAP, HEART, WHOLE, ROUTE, CLOCK].map(|id| id.0));
+    }
+
+    #[test]
+    fn a_timer_leaves_its_pauses_out() {
+        let mut t = Timer::default();
+        assert_eq!(t.runs_s(60), 60);
+        t.pause(60);
+        t.pause(70);
+        assert_eq!((t.paused(), t.runs_s(500)), (true, 60));
+        t.resume(500);
+        t.resume(600);
+        assert_eq!((t.paused(), t.runs_s(510)), (false, 70));
+    }
+
+    #[test]
+    fn a_run_laps_itself_each_kilometre_from_the_last_lap() {
+        let mut laps = Laps::default();
+        assert!(!laps.ends_itself(Kind::Running, 999) && laps.ends_itself(Kind::Running, 1_002));
+        assert!(!laps.ends_itself(Kind::Cardio, 5_000));
+        laps.mark(330, 1_002, LapBy::Distance);
+        assert_eq!((laps.last_s(), laps.under_way_m(1_100)), (Some(330), 100));
+        laps.mark(400, 1_200, LapBy::Wearer);
+        assert!(!laps.ends_itself(Kind::Running, 2_199) && laps.ends_itself(Kind::Running, 2_200));
+        laps.mark(900, 4_250, LapBy::Distance);
+        assert_eq!(laps.under_way_m(4_250), 50, "one lap for a gap of more than one kilometre");
+    }
+
+    #[test]
+    fn a_run_of_ten_kilometres_has_ten_laps() {
+        for m_s in 2..=7 {
+            let mut laps = Laps::default();
+            for s in 0..=10_000_u32.div_ceil(m_s) {
+                if laps.ends_itself(Kind::Running, s * m_s) {
+                    laps.mark(s, s * m_s, LapBy::Distance);
+                }
+            }
+            assert_eq!(laps.marked, 10, "{m_s} m/s");
+        }
+    }
+
+    #[test]
+    fn zones_are_tenths_of_the_highest() {
+        assert_eq!([0, 113, 114, 133, 152, 170, 171, 250].map(|bpm| zone(bpm, 190)), [1, 1, 2, 3, 4, 4, 5, 5]);
+    }
+
+    /// What a finished workout came to shows until a press, which leaves the page: Select pressed
+    /// again does not start another.
+    #[test]
+    fn a_workout_that_ends_with_its_page_up_says_what_it_came_to() {
+        let ended = finishing(0).following(OVER);
+        assert_eq!((ended.ended(NONE), ended.ended(Recorded::Now(8)), Page::new().ended(NONE)), (Some(CAME), None, None));
+        for button in LogicalButton::ALL {
+            for long in [false, true] {
+                let mut p = ended;
+                let came = if (button, long) == (LogicalButton::Back, true) { Pressed::Pages } else { Pressed::Leaves };
+                assert_eq!(p.press(Press { button, long }, NONE, KIND, 1, ROOM, false), came, "{button:?} {long}");
+                assert_eq!(p, Page::new());
+            }
+        }
+        let mut left = finishing(0);
+        left.left();
+        assert_eq!(left.following(ID).ended(OVER), Some(CAME), "even from the face, once back on the page");
+    }
+
+    /// Paused from the console with the menu open on Pause, a Select opens the menu again and does
+    /// not finish, though Finish now has Pause's place.
+    #[test]
+    fn a_menu_changed_under_the_wearer_finishes_nothing() {
+        let mut p = Page::new();
+        let select = short(LogicalButton::Select);
+        p.press(select, ID, KIND, 0, ROOM, false);
+        p.press(short(LogicalButton::Down), ID, KIND, 0, ROOM, false);
+        let paused = &Activity { paused: true, ..*KIND };
+        assert_eq!(p.press(select, ID, paused, 1, ROOM, false), Pressed::Kept(None));
+        assert_eq!(p.visit(ID).unwrap().up(paused, 1).unwrap().row, Some(0));
+    }
+
+    /// Back as the kilometre turns, or twice in one second or one pause, marks one lap.
+    #[test]
+    fn a_lap_of_no_time_is_not_marked() {
+        let mut p = Progress::new(Plan::new(Kind::Running, true));
+        assert!(p.lap_just_began(0) && !p.lap_just_began(1));
+        p.lap(300, 1_000, LapBy::Distance);
+        assert!(p.lap_just_began(300) && !p.lap_just_began(301));
+        p.pause(310);
+        assert!(!p.lap_just_began(400));
+        p.lap(400, 1_020, LapBy::Wearer);
+        assert!(p.lap_just_began(500));
+    }
+
+    #[test]
+    fn a_lap_is_timed_as_its_button_went_down() {
+        let mut p = Page::new();
+        assert_eq!(p.press(short(LogicalButton::Back), ID, KIND, 5_400, ROOM, false), Pressed::Kept(Some(Act::Lap(5_400))));
     }
 }

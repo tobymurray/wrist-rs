@@ -38,8 +38,8 @@
 //!     header's channels; heart rate alone is one byte, [`NO_READING`] for a second without
 //!     one. A channel added later widens the frame, and an activity with a channel a reader
 //!     does not know is listed but not decoded;
-//!   - markers: pause, resume, lap, stop, and closed after a reset, each with its time in
-//!     seconds since the start;
+//!   - markers: pause, resume, a lap the wearer marked or one that ended by its distance, stop,
+//!     and closed after a reset, each with its time in seconds since the start;
 //!   - a clock step: the wall clock moved by a signed number of seconds.
 //!
 //! Time is elapsed seconds from a clock that does not step. Every marker, clock step and
@@ -92,12 +92,15 @@ pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
 pub mod marks;
+pub mod measured;
 mod name;
 pub mod raw;
 pub mod read;
 pub mod record;
+pub mod route;
 pub mod rowing;
 pub mod sample;
+pub mod track;
 
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};

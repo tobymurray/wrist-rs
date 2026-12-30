@@ -67,6 +67,7 @@ list-none-chosen = none chosen
 
 # The sports, as rows and as the headings of their settings.
 sport-cardio = cardio
+sport-running = running
 sport-squash = squash
 sport-volleyball = volleyball
 sport-rowing = rowing
@@ -88,6 +89,8 @@ tuning-horizon = min height
 tuning-degrees = { $n } deg
 tuning-signal = min signal
 tuning-decibels = { $n } dB
+# The wearer's highest heart rate, which the zones are parts of.
+tuning-max-heart = max heart
 # Under a choice: its cost to the battery, over two lines; and before the default, or on it.
 tuning-battery = battery
 tuning-cost = { $ua } uA
@@ -211,37 +214,56 @@ picker-held = not during a row
 
 ## A workout
 
-# The page's title for a cardio workout.
-workout-title = WORKOUT
-# The page's title for a game of squash.
-workout-squash-title = SQUASH
-# The page's title for volleyball.
-workout-volleyball-title = VOLLEYBALL
-workout-rowing-title = INDOOR ROWING
-workout-connect-rower = connect rower
-workout-rower-connected = PM5 connected
-workout-rower-connecting = Connecting PM5
+workout-km = km
+# Under the pace.
+workout-min-km = min/km
+# A rowing machine's.
+workout-metres = m
+workout-split = per 500 m
+# Before the average pace, and before the last lap's time.
+workout-average = avg
+workout-last = last
+workout-zone = zone { $n }
+# No heart rate from the strap now.
+workout-no-reading = no reading
+workout-paused = paused
+workout-pause = pause
+workout-resume = resume
+# Under a time: what it is of.
+workout-lap-time = this lap
+workout-time = time
+workout-time-of-day = time of day
+# Over the time of a workout that ended.
+workout-done = done
+# The start page: what Select does, or that it cannot yet; what the receiver and the strap are
+# doing; and that Down opens the sport's settings.
+workout-start = start
+workout-start-anyway = start anyway
+workout-not-yet = not yet
+# Under "start anyway", with the log full.
+workout-loses-oldest = loses the oldest
+workout-gps-looking = finding GPS
+workout-gps-ready = GPS ready
+workout-gps-lost = GPS lost
+workout-gps-silent = GPS failed
+workout-gps-off = no GPS
+workout-strap-looking = looking
+workout-no-strap = no strap
+workout-down-set-up = set up
+# The rowing machine: Select connects it, there is none, it is sought, it is ready, it
+# was not found.
+workout-connect = connect
+workout-no-rower = no rower
+workout-rower-looking = finding PM5
+workout-rower-ready = PM5 ready
+workout-rower-failed = PM5 not found
+# While rowing.
+workout-rower-lost = PM5 lost
+# On the start page: a machine being looked for.
 workout-rower-wait = please wait
-workout-rower-back = Back: keep going
-workout-rower-failed = PM5 unavailable
-workout-rower-retry = Select: retry
-# The strap's heart rate, in beats per minute.
-workout-bpm = { $bpm } bpm
-# No heart rate from the strap now, and nothing to say about the strap.
-workout-no-heart-rate = no heart rate
-# Before a workout: how long one records before the log drops one not yet copied off the
-# watch, in hours and minutes.
-workout-room = { $h } h { $m } min left
-# In its place, a finished workout that could not be put in the watch's archive.
+# On the start page, a finished workout that could not be put in the watch's archive.
 workout-archive-failed = archive failed
-# Before a workout: what Select does.
-workout-select-starts = Select starts
-# Before a workout that can record a route: whether the next will, and that Down
-# changes it; broken over two lines at a space.
-workout-gps-off = GPS off, Down to edit
-workout-gps-on = GPS on, Down to edit
-workout-select-connects = Select: connect
-# In its place after a start was refused: the clock not set, or the log not working.
+# On the start page after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
 workout-log-failed = log failed
 # During a workout: the laps marked so far.
@@ -249,52 +271,31 @@ workout-laps = { $n ->
     [one] { $n } lap
    *[other] { $n } laps
 }
-# During a workout: how to stop it.
-workout-hold-to-stop = hold to stop
-# In place of that, above the laps, once the recording nears the end of the log.
-workout-full-in = log full in { $m } min
-# In place of either while the watch cannot save what it records, and keeps trying.
-workout-not-saving = not being saved
+# During a workout, over the figure, once the recording nears the end of the log.
+workout-full-in = full in { $m } min
+# While the watch cannot save what it records, and keeps trying.
+workout-not-saving = not saving
 # Once it saves again, until the recording ends.
-workout-part-not-saved = part not saved
-# During a workout that records a route, under its time: the receiver powered and not yet heard.
-workout-gps-starting = GPS starting
-# Heard, and no fix yet: the minutes and seconds since it was powered; past an hour, the hours
-# too, as the time above it has them, in a shorter word so that the line fits.
-workout-gps-searching = GPS searching { $m }:{ NUMBER($s, minimumIntegerDigits: 2) }
-workout-gps-searching-hours = GPS search { $h }:{ NUMBER($m, minimumIntegerDigits: 2) }:{ NUMBER($s, minimumIntegerDigits: 2) }
-# A current fix, and the satellites it used; or a fix whose satellites the receiver did not say.
-workout-gps-fix = GPS fix, { $sats ->
-    [one] { $sats } satellite
-   *[other] { $sats } satellites
-}
-workout-gps-fix-uncounted = GPS fix
-# A fix lost: the minutes and seconds since its last position; past an hour, the hours too.
-workout-gps-lost = GPS lost { $m }:{ NUMBER($s, minimumIntegerDigits: 2) }
-workout-gps-lost-hours = GPS lost { $h }:{ NUMBER($m, minimumIntegerDigits: 2) }:{ NUMBER($s, minimumIntegerDigits: 2) }
-# Powered for a while and nothing heard from it.
-workout-gps-not-answering = GPS not answering
-# After Select is held: the question, and what Select and Back answer.
-workout-stop = Stop?
-workout-select-stops = select: stop
-workout-back-keeps-going = back: keep going
+workout-part-not-saved = part lost
+# The lap under way, over its own time.
+workout-lap = lap { $n }
+# The menu Select opens during a workout.
+workout-keep-going = keep going
+workout-finish = finish
+workout-mark-lap = mark a lap
+workout-next-screen = next screen
 # After Select, with room left in the log for only a few more workouts, each the mean size of the
-# newest few: about how many, or none; that the log will drop the oldest, or one not yet copied
-# off the watch, to make room; and what Select does now.
-workout-room-for = About { $n } left
-workout-room-none = Log full
-workout-oldest-lost = upload or lose the oldest
-workout-oldest-not-uploaded-lost = oldest not uploaded will be lost
-workout-select-starts-anyway = select: start
-# After a recording that ended by itself or was not all saved, until that is seen: "Log full" above,
-# that the watch could not save it all, or that it restarted during it; what is kept; and how to
-# close this.
-workout-save-failed = Save failed
-workout-cut = Restarted
-workout-ended = recording ended, workout saved
-workout-ended-lost = recording ended, incomplete
-workout-ended-cut = recording ended, saved part kept
-workout-select-closes = select: ok
+# newest few: about how many.
+workout-room-for = about { $n } left
+# After a recording that ended by itself or was not all saved, until that is seen: that the log is
+# full, that the watch could not save it all, or that it restarted during it; and what is kept.
+workout-log-full = log full
+workout-save-failed = save failed
+workout-cut = restarted
+workout-recording-ended = recording ended
+workout-saved = workout saved
+workout-incomplete = incomplete
+workout-part-kept = saved part kept
 # The whole screen while a held button counts down to resetting the watch into its bootloader,
 # the seconds left drawn large below it; letting go stops it.
 restarting-in = restart in

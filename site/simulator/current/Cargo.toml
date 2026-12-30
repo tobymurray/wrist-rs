@@ -10,6 +10,7 @@ description = "This tree's pages, for the simulator"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+libm = "0.2"
 sim = { path = "../sim" }
 wrist-ble = { path = "../../../crates/wrist-ble" }
 wrist-display = { path = "../../../crates/wrist-display" }

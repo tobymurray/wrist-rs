@@ -1,6 +1,6 @@
 //! Which `TAMP_BKPnR` holds what, clear of the registers stock firmware uses (`HARDWARE.md`).
 
-use crate::workout::{Ended, Notice};
+use crate::workout::{EndedBy, Notice};
 
 /// The registers stock firmware reads or writes.
 pub const STOCK: [u32; 23] = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
@@ -46,9 +46,9 @@ impl Flags {
     pub fn encode(self) -> u32 {
         let notice = match self.notice {
             Notice::Open => 0,
-            Notice::Unseen(Ended::Full) => FULL,
-            Notice::Unseen(Ended::Lost) => LOST,
-            Notice::Unseen(Ended::Cut) => CUT,
+            Notice::Unseen(EndedBy::Full) => FULL,
+            Notice::Unseen(EndedBy::Lost) => LOST,
+            Notice::Unseen(EndedBy::Cut) => CUT,
             Notice::Seen => SEEN,
         };
         FLAGS_TAG | ((u32::from(self.source) << SOURCE_SHIFT) & SOURCE_MASK) | if self.radio { RADIO } else { 0 } | notice
@@ -61,9 +61,9 @@ impl Flags {
             source: u8::try_from((w & SOURCE_MASK) >> SOURCE_SHIFT).unwrap_or(0),
             radio: w & RADIO != 0,
             notice: match w & NOTICE_MASK {
-                FULL => Notice::Unseen(Ended::Full),
-                LOST => Notice::Unseen(Ended::Lost),
-                CUT => Notice::Unseen(Ended::Cut),
+                FULL => Notice::Unseen(EndedBy::Full),
+                LOST => Notice::Unseen(EndedBy::Lost),
+                CUT => Notice::Unseen(EndedBy::Cut),
                 SEEN => Notice::Seen,
                 _ => Notice::Open,
             },

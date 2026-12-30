@@ -6,15 +6,20 @@
 
 use core::ops::Range;
 
+use incised_text::faces as shared;
 use wrist_logic::pages::LogicalButton;
+use wrist_logic::workout::route::{Sketch, WIDE};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 
 use crate::glass::icons::{self, Icon};
-use crate::glass::pages::{Short, ATKINSON};
+use crate::glass::pages::Short;
 use crate::glass::scheme::{self, Paint, Place, Scheme};
-use crate::glass::text::{ink_width, ink_rows, within, Across, Fill, Font, Glass, Line, Overflow};
+use crate::glass::text::{ink_width, ink_rows, within, Across, Fill, Font, Glass, Line, Overflow, Trace};
 use crate::glass::{faces, HEIGHT, WIDTH};
 use crate::l10n::{Locale, Msg, Sink};
+
+/// The line over a figure's band, by its baseline.
+pub const OVER: i32 = 60;
 
 #[allow(clippy::cast_possible_wrap)]
 const W: i32 = WIDTH as i32;
@@ -46,12 +51,16 @@ pub const HUGE: Font = Font::new(&faces::ATKINSON_EXTRABOLD_104_FIGURES);
 pub const LARGE: Font = Font::new(&faces::ATKINSON_EXTRABOLD_76_FIGURES);
 /// A time.
 pub const CLOCK: Font = Font::new(&faces::ATKINSON_EXTRABOLD_54_CLOCK);
+/// A second figure, in the narrower rows over and under the first.
+pub const SECOND: Font = Font::new(&faces::ATKINSON_EXTRABOLD_40_CLOCK);
 /// Words, and the least for anything read while moving.
-pub const TITLE: Font = ATKINSON.words;
+pub const TITLE: Font = Font { face: &shared::ATKINSON_BOLD_28_LATIN, figures: &shared::ATKINSON_BOLD_28_FIGURES };
 /// Words beside a larger line, and those too long for [`TITLE`].
-pub const NEAR: Font = Font::new(&incised_text::faces::ATKINSON_BOLD_23_LATIN);
+pub const NEAR: Font = Font::new(&shared::ATKINSON_BOLD_23_LATIN);
 /// The least for anything.
-pub const SMALL: Font = ATKINSON.id;
+pub const SMALL: Font = Font::new(&shared::ATKINSON_BOLD_20_ASCII);
+/// Every size, the largest first.
+pub const FONTS: [Font; 7] = [HUGE, LARGE, CLOCK, SECOND, TITLE, NEAR, SMALL];
 
 /// The side Select and Back are on, as the wearer sees the watch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -263,13 +272,18 @@ impl<'a> Sheet<'a> {
 
     /// The line `f` pushes, on the text's edge, in the first of `fonts` it fits in, else the last.
     pub fn fitted(&mut self, fonts: &[Font], baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-        self.put_fitted(fonts, baseline, paint, &pushed(f));
+        self.put_fitted(fonts, &|_| baseline, paint, &pushed(f));
     }
 
-    fn put_fitted(&mut self, fonts: &[Font], baseline: i32, paint: Paint, line: &Pushed) {
+    /// [`Sheet::fitted`], its baseline by the font it is in.
+    pub fn fitted_on(&mut self, fonts: &[Font], baseline: fn(Font) -> i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        self.put_fitted(fonts, &baseline, paint, &pushed(f));
+    }
+
+    fn put_fitted(&mut self, fonts: &[Font], baseline: &dyn Fn(Font) -> i32, paint: Paint, line: &Pushed) {
         let edge = self.edge();
-        let font = fonts.iter().find(|&&font| self.takes(font, baseline, edge, line)).or(fonts.last());
-        self.put(font.copied().unwrap_or(SMALL), baseline, (edge, paint), line);
+        let font = fonts.iter().find(|&&font| self.takes(font, baseline(font), edge, line)).or(fonts.last()).copied().unwrap_or(SMALL);
+        self.put(font, baseline(font), (edge, paint), line);
     }
 
     /// The heading `f` pushes, on the text's edge, after an arrow where a page is under this one
@@ -288,7 +302,7 @@ impl<'a> Sheet<'a> {
             let x = match across {
                 Across::From(x) => x - BESIDE + 2,
                 Across::To(x) => x - wide - BESIDE,
-                Across::Middle(_) | Across::Panel => 0,
+                Across::Middle(_) => 0,
             };
             self.icon(Icon::Under, (x, baseline - OVER), paint);
         }
@@ -298,15 +312,39 @@ impl<'a> Sheet<'a> {
     /// The line `over` pushes, and under it the figure `f` pushes, large on a band with what it
     /// counts.
     pub fn figure(&mut self, over: impl FnOnce(&mut Line) -> Result<(), Overflow>, f: impl FnOnce(&mut Line) -> Result<(), Overflow>, caption: Msg) {
-        const OVER: i32 = 60;
+        self.fitted(&[TITLE, NEAR, SMALL], OVER, self.paint, over);
+        self.figure_band(&[LARGE], f, caption);
+    }
+
+    /// The figure `f` pushes in the first of `fonts` it fits in, on a band with what it counts.
+    pub fn figure_band(&mut self, fonts: &[Font], f: impl FnOnce(&mut Line) -> Result<(), Overflow>, caption: Msg) {
         const BAND: Range<i32> = 74..166;
-        const FIGURE: i32 = 134;
         const CAPTION: i32 = 156;
-        let (paint, locale) = (self.paint, self.look.locale);
-        self.fitted(&[TITLE, NEAR, SMALL], OVER, paint, over);
-        self.band(self.free(), BAND, paint.reversed());
-        self.fitted(&[LARGE], FIGURE, paint.reversed(), f);
-        self.fitted(&[SMALL], CAPTION, paint.reversed(), |l| locale.message(l, caption));
+        /// A smaller figure stands as far from the band's edge above as the largest does.
+        fn baseline(font: Font) -> i32 {
+            const FIGURE: i32 = 134;
+            FIGURE - (tall(LARGE) - tall(font)) / 2
+        }
+        let (paint, locale) = (self.paint.reversed(), self.look.locale);
+        self.band(self.free(), BAND, paint);
+        self.fitted_on(fonts, baseline, paint, f);
+        self.fitted(&[SMALL], CAPTION, paint, |l| locale.message(l, caption));
+    }
+
+    /// `sketch` from row `top` down, on the text's edge, over the bands and under the lines.
+    pub fn trace(&mut self, sketch: Sketch, top: i32, paint: Paint) {
+        let left = self.beside_edge(WIDE.into());
+        self.glass.draw_trace(Trace { sketch, at: (left, top), colour: paint.ink });
+    }
+
+    /// The first column of something `wide` that starts or ends at the text's edge.
+    #[must_use]
+    pub const fn beside_edge(&self, wide: i32) -> i32 {
+        match self.edge() {
+            Across::From(x) => x,
+            Across::To(x) => x - wide,
+            Across::Middle(_) => self.measure().start,
+        }
     }
 
     /// The strip in `place`'s colour: what Select does, the screen's place among how many, and what

@@ -144,8 +144,8 @@ def copy(src, dest):
     shutil.copy2(src, dest)
 
 
-# The face draws IncisedText's glyphs, rendered from these fonts under the SIL OFL 1.1.
-FONT_LICENSES = ['OFL-Poppins.txt', 'OFL-AtkinsonHyperlegibleNext.txt']
+# The face draws IncisedText's glyphs, rendered from this font under the SIL OFL 1.1.
+FONT_LICENSES = ['OFL-AtkinsonHyperlegibleNext.txt']
 
 
 # The docs in release/ as the zip holds them, under these names; the tools beside them.

@@ -353,7 +353,7 @@ fn tune(tx: &mut UartTx<'_, Async>) {
         let value = tuning.value(scope, setting);
         let command = match setting {
             // The band is the start-up's to send.
-            Setting::Route | Setting::Band => continue,
+            Setting::Route | Setting::Band | Setting::MaxHeart => continue,
             Setting::Movement => Command::movement(value),
             Setting::Horizon => Command::horizon(value),
             Setting::Signal => Command::signal(value),

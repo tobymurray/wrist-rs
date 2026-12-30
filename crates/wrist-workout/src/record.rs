@@ -13,9 +13,18 @@ pub enum Kind {
     /// The first of [`Kind::ALL`].
     #[default]
     Cardio,
+    Running,
     Squash,
     Volleyball,
     Rowing,
+}
+
+/// What ended a lap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LapBy {
+    Wearer,
+    /// It came to [`crate::track::AUTO_LAP_M`].
+    Distance,
 }
 
 struct Profile {
@@ -27,7 +36,8 @@ struct Profile {
 
 impl Kind {
     /// Every kind the watch records, in console help order.
-    pub const ALL: [Self; 4] = [Self::Cardio, Self::Squash, Self::Volleyball, Self::Rowing];
+    pub const ALL: [Self; 5] =
+        [Self::Cardio, Self::Running, Self::Squash, Self::Volleyball, Self::Rowing];
 
     const fn profile(self) -> Profile {
         match self {
@@ -36,6 +46,12 @@ impl Kind {
                 sub_sport: SubSport::CARDIO_TRAINING,
                 channels: Channels::HEART_RATE,
                 word: "cardio",
+            },
+            Self::Running => Profile {
+                sport: Sport::RUNNING,
+                sub_sport: SubSport::GENERIC,
+                channels: Channels::HEART_RATE,
+                word: "running",
             },
             Self::Squash => Profile {
                 sport: Sport::RACKET,
@@ -64,15 +80,20 @@ impl Kind {
         self.profile().word
     }
 
+    /// The kind a stored sport is, `None` for one the watch does not record.
+    #[must_use]
+    pub fn stored(sport: u8, sub_sport: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| {
+            let p = kind.profile();
+            (p.sport.get(), p.sub_sport.get()) == (sport, sub_sport)
+        })
+    }
+
     /// The word for a stored sport, wherever people see it: `workout` for one the watch does not
     /// record.
     #[must_use]
     pub fn name_of(sport: u8, sub_sport: u8) -> &'static str {
-        let is = |kind: &Self| {
-            let p = kind.profile();
-            (p.sport.get(), p.sub_sport.get()) == (sport, sub_sport)
-        };
-        Self::ALL.into_iter().find(is).map_or("workout", Self::word)
+        Self::stored(sport, sub_sport).map_or("workout", Self::word)
     }
 
     /// Whether this kind records a rower ([`Channels::ROWER`]).
@@ -87,10 +108,16 @@ impl Kind {
         Self::ALL.into_iter().find(|kind| kind.word().as_bytes() == word)
     }
 
+    /// Whether a workout of this kind is of little use without its route.
+    #[must_use]
+    pub const fn wants_gps(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
     /// Whether this kind can record a route from the GPS receiver: those that move about.
     #[must_use]
     pub const fn takes_gps(self) -> bool {
-        matches!(self, Self::Cardio)
+        matches!(self, Self::Cardio | Self::Running)
     }
 }
 
@@ -181,7 +208,7 @@ const TYPICAL_SECONDS: u32 = 3600;
 /// The newest workouts whose sizes judge the room left.
 pub const RECENT: usize = 4;
 
-/// The lengths in seconds of the newest workouts, and the page each starts on.
+/// The seconds sampled of the newest workouts, and the page each starts on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Recent {
     sizes: [(u32, u16); RECENT],
@@ -194,7 +221,7 @@ impl Recent {
         Self { sizes: [(0, 0); RECENT], kept: 0 }
     }
 
-    /// A workout newer than those kept, `seconds` long and starting on `page`: the oldest kept
+    /// A workout newer than those kept, `seconds` of it sampled and starting on `page`: the oldest kept
     /// goes once there are [`RECENT`].
     pub fn push(&mut self, seconds: u32, page: u16) {
         self.sizes.rotate_left(1);
@@ -270,6 +297,13 @@ impl Cadence {
         }
         self.next = ended;
         ended.checked_sub(1)
+    }
+
+    /// The second a mark made at `at_ms` goes at: the one it was made in, or the next to sample if
+    /// that one already was, as the log takes nothing before what it holds.
+    #[must_use]
+    pub fn marked(&self, at_ms: u64) -> u32 {
+        self.elapsed(at_ms).max(self.next)
     }
 
     /// When the next second to sample ends.
@@ -368,6 +402,7 @@ mod tests {
     fn each_kind_round_trips_through_its_word_and_sport() {
         for (kind, word, sport, sub_sport, channels) in [
             (Kind::Cardio, "cardio", 10, 26, Channels::HEART_RATE),
+            (Kind::Running, "running", 1, 0, Channels::HEART_RATE),
             (Kind::Squash, "squash", 64, 94, Channels::HEART_RATE),
             (Kind::Volleyball, "volleyball", 75, 0, Channels::HEART_RATE),
             (Kind::Rowing, "rowing", 15, 14, Channels::HEART_RATE.and(Channels::ROWER)),
@@ -405,12 +440,13 @@ mod tests {
         assert_eq!(kind.entries(u32::MAX), u32::MAX.div_ceil(11) + 7);
     }
 
-    /// Only cardio records a route, whose seconds take more room.
+    /// Only cardio and running record a route, whose seconds take more room.
     #[test]
-    fn a_route_is_cardio_only() {
+    fn a_route_is_cardio_or_running() {
         for kind in Kind::ALL {
             let plan = Plan::new(kind, true);
-            assert_eq!(plan.gps(), kind == Kind::Cardio, "{kind:?}");
+            assert_eq!(plan.gps(), matches!(kind, Kind::Cardio | Kind::Running), "{kind:?}");
+            assert_eq!(kind.wants_gps(), kind == Kind::Running, "{kind:?}");
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
         }
@@ -534,6 +570,14 @@ mod tests {
         assert_eq!(c.due(4_200), Some(3));
         assert_eq!(c.deadline_ms(), 5_000);
         assert_eq!(c.due(5_000), Some(4));
+    }
+
+    #[test]
+    fn a_mark_goes_at_its_second_or_the_next_to_sample() {
+        let mut c = Cadence::new(5_000);
+        assert_eq!((c.marked(5_900), c.marked(8_100)), (0, 3));
+        assert_eq!(c.due(9_000), Some(3));
+        assert_eq!((c.marked(8_100), c.marked(9_000), c.marked(10_500)), (4, 4, 5));
     }
 
     #[test]
