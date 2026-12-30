@@ -2,7 +2,7 @@
 
 pub mod wrist_ {
     pub mod sync_ {
-        pub mod v1_ {
+        pub mod v2_ {
             /// Phone to watch, one per message on the control characteristic.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct ToWatch {
@@ -947,7 +947,7 @@ pub mod wrist_ {
                     Error(super::Error),
                 }
             }
-            /// Something the watch says unasked.
+            /// Something the watch says unasked. One may be lost with its connection.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct Event {
                 pub r#body: ::core::option::Option<Event_::Body>,
@@ -965,6 +965,26 @@ pub mod wrist_ {
                         let tag = decoder.decode_tag()?;
                         match tag.field_num() {
                             0 => return Err(::micropb::DecodeError::ZeroField),
+                            1u32 => {
+                                if tag.wire_type() != 2u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = loop {
+                                    if let ::core::option::Option::Some(variant) = &mut self
+                                        .r#body
+                                    {
+                                        if let Event_::Body::FilesChanged(variant) = &mut *variant {
+                                            break &mut *variant;
+                                        }
+                                    }
+                                    self.r#body = ::core::option::Option::Some(
+                                        Event_::Body::FilesChanged(
+                                            ::core::default::Default::default(),
+                                        ),
+                                    );
+                                };
+                                decoder.decode_submessage_delimited(mut_ref)?;
+                            }
                             15u32 => {
                                 if tag.wire_type() != 2u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
@@ -996,6 +1016,21 @@ pub mod wrist_ {
                     let mut max_size = 0;
                     match 'oneof: {
                         let mut max_size = 0;
+                        match ::micropb::const_map!(
+                            ::micropb::const_map!(< FilesChanged as
+                            ::micropb::MessageEncode > ::MAX_SIZE, | size |
+                            ::micropb::size::sizeof_len_record(size)), | size | size +
+                            1usize
+                        ) {
+                            ::core::result::Result::Ok(size) => {
+                                if size > max_size {
+                                    max_size = size;
+                                }
+                            }
+                            ::core::result::Result::Err(err) => {
+                                break 'oneof (::core::result::Result::<usize, _>::Err(err));
+                            }
+                        }
                         match ::micropb::const_map!(
                             ::micropb::const_map!(< Malformed as ::micropb::MessageEncode
                             > ::MAX_SIZE, | size |
@@ -1029,6 +1064,11 @@ pub mod wrist_ {
                     use ::micropb::{PbMap, FieldEncode};
                     if let Some(oneof) = &self.r#body {
                         match &*oneof {
+                            Event_::Body::FilesChanged(val_ref) => {
+                                let val_ref = &*val_ref;
+                                encoder.encode_varint32(10u32)?;
+                                val_ref.encode_len_delimited(encoder)?;
+                            }
                             Event_::Body::Malformed(val_ref) => {
                                 let val_ref = &*val_ref;
                                 encoder.encode_varint32(122u32)?;
@@ -1043,6 +1083,14 @@ pub mod wrist_ {
                     let mut size = 0;
                     if let Some(oneof) = &self.r#body {
                         match &*oneof {
+                            Event_::Body::FilesChanged(val_ref) => {
+                                let val_ref = &*val_ref;
+                                size
+                                    += 1usize
+                                        + ::micropb::size::sizeof_len_record(
+                                            val_ref.compute_size(),
+                                        );
+                            }
                             Event_::Body::Malformed(val_ref) => {
                                 let val_ref = &*val_ref;
                                 size
@@ -1060,6 +1108,7 @@ pub mod wrist_ {
             pub mod Event_ {
                 #[derive(Debug, PartialEq, Clone, Copy)]
                 pub enum Body {
+                    FilesChanged(super::FilesChanged),
                     Malformed(super::Malformed),
                 }
             }
@@ -1713,33 +1762,38 @@ pub mod wrist_ {
                     size
                 }
             }
-            /// The files on the watch in order of `id`, a page at a time; a page with none is the last.
-            #[derive(Debug, Default, PartialEq, Clone, Copy)]
+            /// The files on the watch, a page at a time, in no order to rely on.
+            #[derive(Debug, Default, PartialEq, Clone)]
             pub struct ListFiles {
-                /// Only files whose `id` is greater; 0 for the first page.
-                pub r#after: u32,
+                /// Empty for all of them, or a `FileList.cursor`: at once for the next page, or later, on any
+                /// connection, for what changed since. One the watch cannot place is as an empty one. At most 40
+                /// bytes.
+                pub r#cursor: ::heapless::Vec<u8, 40>,
             }
             impl ListFiles {
-                /// Return a reference to `after`
+                /// Return a reference to `cursor`
                 #[inline]
-                pub fn r#after(&self) -> &u32 {
-                    &self.r#after
+                pub fn r#cursor(&self) -> &::heapless::Vec<u8, 40> {
+                    &self.r#cursor
                 }
-                /// Return a mutable reference to `after`
+                /// Return a mutable reference to `cursor`
                 #[inline]
-                pub fn mut_after(&mut self) -> &mut u32 {
-                    &mut self.r#after
+                pub fn mut_cursor(&mut self) -> &mut ::heapless::Vec<u8, 40> {
+                    &mut self.r#cursor
                 }
-                /// Set the value of `after`
+                /// Set the value of `cursor`
                 #[inline]
-                pub fn set_after(&mut self, value: u32) -> &mut Self {
-                    self.r#after = value.into();
+                pub fn set_cursor(
+                    &mut self,
+                    value: ::heapless::Vec<u8, 40>,
+                ) -> &mut Self {
+                    self.r#cursor = value.into();
                     self
                 }
-                /// Builder method that sets the value of `after`. Useful for initializing the message.
+                /// Builder method that sets the value of `cursor`. Useful for initializing the message.
                 #[inline]
-                pub fn init_after(mut self, value: u32) -> Self {
-                    self.r#after = value.into();
+                pub fn init_cursor(mut self, value: ::heapless::Vec<u8, 40>) -> Self {
+                    self.r#cursor = value.into();
                     self
                 }
             }
@@ -1756,13 +1810,12 @@ pub mod wrist_ {
                         match tag.field_num() {
                             0 => return Err(::micropb::DecodeError::ZeroField),
                             1u32 => {
-                                if tag.wire_type() != 0u8 {
+                                if tag.wire_type() != 2u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
-                                let mut_ref = &mut self.r#after;
+                                let mut_ref = &mut self.r#cursor;
                                 {
-                                    let val = decoder.decode_varint32()?;
-                                    *mut_ref = val as _;
+                                    decoder.decode_bytes(mut_ref)?;
                                 };
                             }
                             _ => {
@@ -1777,7 +1830,7 @@ pub mod wrist_ {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
                     match ::micropb::const_map!(
-                        ::core::result::Result::Ok(5usize), | size | size + 1usize
+                        ::core::result::Result::Ok(41usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -1794,10 +1847,10 @@ pub mod wrist_ {
                 ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
                     use ::micropb::{PbMap, FieldEncode};
                     {
-                        let val_ref = &self.r#after;
-                        if *val_ref != 0 {
-                            encoder.encode_varint32(8u32)?;
-                            encoder.encode_varint32(*val_ref as _)?;
+                        let val_ref = &self.r#cursor;
+                        if !val_ref.is_empty() {
+                            encoder.encode_varint32(10u32)?;
+                            encoder.encode_bytes(val_ref)?;
                         }
                     }
                     Ok(())
@@ -1806,21 +1859,131 @@ pub mod wrist_ {
                     use ::micropb::{PbMap, FieldEncode};
                     let mut size = 0;
                     {
-                        let val_ref = &self.r#after;
-                        if *val_ref != 0 {
+                        let val_ref = &self.r#cursor;
+                        if !val_ref.is_empty() {
                             size
-                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                                += 1usize
+                                    + ::micropb::size::sizeof_len_record(val_ref.len());
                         }
                     }
                     size
                 }
             }
+            /// A page may be empty and not the last. One not given may still be on the watch, and one the watch no
+            /// longer has is no reason to delete it.
+            ///
+            /// Of a file given more than once, the last `READY` holds, in this list or a later one, until the
+            /// client holds those bytes or is answered `NOT_FOUND`. Any other state holds only for the list it
+            /// came in, beside a `READY` one and not in its place: every list gives it again, or counts it in
+            /// `unread`. The last page's `archive` says which can be read.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct FileList {
-                /// At most 8 items.
-                pub r#files: ::heapless::Vec<FileInfo, 8>,
+                /// At most 5 items.
+                pub r#files: ::heapless::Vec<FileInfo, 5>,
+                /// Where the next page starts, or, after the last, what comes later: opaque, never empty. A `READY`
+                /// file it has given is not given again, fetched or not, so a client remembers what it has yet to
+                /// fetch. At most 40 bytes.
+                pub r#cursor: ::heapless::Vec<u8, 40>,
+                /// There is another page.
+                pub r#more: bool,
+                pub r#archive: Archive,
+                /// Files on this page's stretch that do not read and whose names are not known. They are looked for
+                /// again in later listings.
+                pub r#unread: u32,
             }
-            impl FileList {}
+            impl FileList {
+                /// Return a reference to `cursor`
+                #[inline]
+                pub fn r#cursor(&self) -> &::heapless::Vec<u8, 40> {
+                    &self.r#cursor
+                }
+                /// Return a mutable reference to `cursor`
+                #[inline]
+                pub fn mut_cursor(&mut self) -> &mut ::heapless::Vec<u8, 40> {
+                    &mut self.r#cursor
+                }
+                /// Set the value of `cursor`
+                #[inline]
+                pub fn set_cursor(
+                    &mut self,
+                    value: ::heapless::Vec<u8, 40>,
+                ) -> &mut Self {
+                    self.r#cursor = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `cursor`. Useful for initializing the message.
+                #[inline]
+                pub fn init_cursor(mut self, value: ::heapless::Vec<u8, 40>) -> Self {
+                    self.r#cursor = value.into();
+                    self
+                }
+                /// Return a reference to `more`
+                #[inline]
+                pub fn r#more(&self) -> &bool {
+                    &self.r#more
+                }
+                /// Return a mutable reference to `more`
+                #[inline]
+                pub fn mut_more(&mut self) -> &mut bool {
+                    &mut self.r#more
+                }
+                /// Set the value of `more`
+                #[inline]
+                pub fn set_more(&mut self, value: bool) -> &mut Self {
+                    self.r#more = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `more`. Useful for initializing the message.
+                #[inline]
+                pub fn init_more(mut self, value: bool) -> Self {
+                    self.r#more = value.into();
+                    self
+                }
+                /// Return a reference to `archive`
+                #[inline]
+                pub fn r#archive(&self) -> &Archive {
+                    &self.r#archive
+                }
+                /// Return a mutable reference to `archive`
+                #[inline]
+                pub fn mut_archive(&mut self) -> &mut Archive {
+                    &mut self.r#archive
+                }
+                /// Set the value of `archive`
+                #[inline]
+                pub fn set_archive(&mut self, value: Archive) -> &mut Self {
+                    self.r#archive = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `archive`. Useful for initializing the message.
+                #[inline]
+                pub fn init_archive(mut self, value: Archive) -> Self {
+                    self.r#archive = value.into();
+                    self
+                }
+                /// Return a reference to `unread`
+                #[inline]
+                pub fn r#unread(&self) -> &u32 {
+                    &self.r#unread
+                }
+                /// Return a mutable reference to `unread`
+                #[inline]
+                pub fn mut_unread(&mut self) -> &mut u32 {
+                    &mut self.r#unread
+                }
+                /// Set the value of `unread`
+                #[inline]
+                pub fn set_unread(&mut self, value: u32) -> &mut Self {
+                    self.r#unread = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `unread`. Useful for initializing the message.
+                #[inline]
+                pub fn init_unread(mut self, value: u32) -> Self {
+                    self.r#unread = value.into();
+                    self
+                }
+            }
             impl ::micropb::MessageDecode for FileList {
                 fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
                     &mut self,
@@ -1849,6 +2012,45 @@ pub mod wrist_ {
                                     return Err(::micropb::DecodeError::Capacity);
                                 }
                             }
+                            2u32 => {
+                                if tag.wire_type() != 2u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#cursor;
+                                {
+                                    decoder.decode_bytes(mut_ref)?;
+                                };
+                            }
+                            3u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#more;
+                                {
+                                    let val = decoder.decode_bool()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            4u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#archive;
+                                {
+                                    let val = decoder.decode_int32().map(|n| Archive(n as _))?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            5u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#unread;
+                                {
+                                    let val = decoder.decode_varint32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
                             _ => {
                                 decoder.skip_wire_value(tag.wire_type())?;
                             }
@@ -1863,7 +2065,48 @@ pub mod wrist_ {
                     match ::micropb::const_map!(
                         ::micropb::const_map!(< FileInfo as ::micropb::MessageEncode >
                         ::MAX_SIZE, | size | ::micropb::size::sizeof_len_record(size)), |
-                        size | (size + 1usize) * 8usize
+                        size | (size + 1usize) * 5usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(41usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(1usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(Archive::_MAX_SIZE), | size | size +
+                        1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(5usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -1885,6 +2128,34 @@ pub mod wrist_ {
                             val_ref.encode_len_delimited(encoder)?;
                         }
                     }
+                    {
+                        let val_ref = &self.r#cursor;
+                        if !val_ref.is_empty() {
+                            encoder.encode_varint32(18u32)?;
+                            encoder.encode_bytes(val_ref)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#more;
+                        if *val_ref {
+                            encoder.encode_varint32(24u32)?;
+                            encoder.encode_bool(*val_ref)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#archive;
+                        if val_ref.0 != 0 {
+                            encoder.encode_varint32(32u32)?;
+                            encoder.encode_int32(val_ref.0 as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#unread;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(40u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
+                        }
+                    }
                     Ok(())
                 }
                 fn compute_size(&self) -> usize {
@@ -1899,44 +2170,82 @@ pub mod wrist_ {
                                     );
                         }
                     }
+                    {
+                        let val_ref = &self.r#cursor;
+                        if !val_ref.is_empty() {
+                            size
+                                += 1usize
+                                    + ::micropb::size::sizeof_len_record(val_ref.len());
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#more;
+                        if *val_ref {
+                            size += 1usize + 1;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#archive;
+                        if val_ref.0 != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_int32(val_ref.0 as _);
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#unread;
+                        if *val_ref != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                        }
+                    }
                     size
                 }
             }
-            /// A finished file: its bytes, size and CRC never change.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct FileInfo {
-                /// Never 0, and greater than that of every file made before it on this watch.
-                pub r#id: u32,
+                /// The file's name for good, never 0. Not ordered. Its low 32 bits as eight lower-case hex digits,
+                /// such as "0a1b2c3d", are what the watch shows people, on its console, its drive and in the FIT
+                /// file's name: a client that shows a name shows these. The rest means nothing to a client, and only
+                /// the whole says that two files are one.
+                pub r#id: u64,
                 pub r#kind: FileKind,
-                /// When it began: seconds since 1970-01-01 UTC.
+                pub r#state: FileState,
+                /// When it began: seconds since 1970-01-01 UTC. With the eight digits it tells files apart as well
+                /// as `id` does, as in the name of a client's copy.
                 pub r#start: u32,
-                /// Its length in bytes.
+                /// Its length in bytes, and the CRC-32 (ISO-HDLC, as zlib's) of them all. Only when `READY`; then
+                /// neither they nor its bytes change while `record` is the same.
                 pub r#size: u32,
-                /// The CRC-32 (ISO-HDLC, as zlib's) of all its bytes.
                 pub r#crc32: u32,
-                /// A phone has acknowledged it.
+                /// Where the watch keeps it, to give back in `ReadFile` and `AckFile`.
+                pub r#record: u32,
+                /// Some client has acknowledged these bytes. Not a reason to leave them: a client goes by what it
+                /// holds.
                 pub r#synced: bool,
+                /// An `ACTIVITY`'s, as FIT numbers them; 0 is FIT's generic. Known in every state.
+                pub r#sport: u32,
+                pub r#sub_sport: u32,
             }
             impl FileInfo {
                 /// Return a reference to `id`
                 #[inline]
-                pub fn r#id(&self) -> &u32 {
+                pub fn r#id(&self) -> &u64 {
                     &self.r#id
                 }
                 /// Return a mutable reference to `id`
                 #[inline]
-                pub fn mut_id(&mut self) -> &mut u32 {
+                pub fn mut_id(&mut self) -> &mut u64 {
                     &mut self.r#id
                 }
                 /// Set the value of `id`
                 #[inline]
-                pub fn set_id(&mut self, value: u32) -> &mut Self {
+                pub fn set_id(&mut self, value: u64) -> &mut Self {
                     self.r#id = value.into();
                     self
                 }
                 /// Builder method that sets the value of `id`. Useful for initializing the message.
                 #[inline]
-                pub fn init_id(mut self, value: u32) -> Self {
+                pub fn init_id(mut self, value: u64) -> Self {
                     self.r#id = value.into();
                     self
                 }
@@ -1960,6 +2269,28 @@ pub mod wrist_ {
                 #[inline]
                 pub fn init_kind(mut self, value: FileKind) -> Self {
                     self.r#kind = value.into();
+                    self
+                }
+                /// Return a reference to `state`
+                #[inline]
+                pub fn r#state(&self) -> &FileState {
+                    &self.r#state
+                }
+                /// Return a mutable reference to `state`
+                #[inline]
+                pub fn mut_state(&mut self) -> &mut FileState {
+                    &mut self.r#state
+                }
+                /// Set the value of `state`
+                #[inline]
+                pub fn set_state(&mut self, value: FileState) -> &mut Self {
+                    self.r#state = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `state`. Useful for initializing the message.
+                #[inline]
+                pub fn init_state(mut self, value: FileState) -> Self {
+                    self.r#state = value.into();
                     self
                 }
                 /// Return a reference to `start`
@@ -2028,6 +2359,28 @@ pub mod wrist_ {
                     self.r#crc32 = value.into();
                     self
                 }
+                /// Return a reference to `record`
+                #[inline]
+                pub fn r#record(&self) -> &u32 {
+                    &self.r#record
+                }
+                /// Return a mutable reference to `record`
+                #[inline]
+                pub fn mut_record(&mut self) -> &mut u32 {
+                    &mut self.r#record
+                }
+                /// Set the value of `record`
+                #[inline]
+                pub fn set_record(&mut self, value: u32) -> &mut Self {
+                    self.r#record = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `record`. Useful for initializing the message.
+                #[inline]
+                pub fn init_record(mut self, value: u32) -> Self {
+                    self.r#record = value.into();
+                    self
+                }
                 /// Return a reference to `synced`
                 #[inline]
                 pub fn r#synced(&self) -> &bool {
@@ -2050,6 +2403,50 @@ pub mod wrist_ {
                     self.r#synced = value.into();
                     self
                 }
+                /// Return a reference to `sport`
+                #[inline]
+                pub fn r#sport(&self) -> &u32 {
+                    &self.r#sport
+                }
+                /// Return a mutable reference to `sport`
+                #[inline]
+                pub fn mut_sport(&mut self) -> &mut u32 {
+                    &mut self.r#sport
+                }
+                /// Set the value of `sport`
+                #[inline]
+                pub fn set_sport(&mut self, value: u32) -> &mut Self {
+                    self.r#sport = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `sport`. Useful for initializing the message.
+                #[inline]
+                pub fn init_sport(mut self, value: u32) -> Self {
+                    self.r#sport = value.into();
+                    self
+                }
+                /// Return a reference to `sub_sport`
+                #[inline]
+                pub fn r#sub_sport(&self) -> &u32 {
+                    &self.r#sub_sport
+                }
+                /// Return a mutable reference to `sub_sport`
+                #[inline]
+                pub fn mut_sub_sport(&mut self) -> &mut u32 {
+                    &mut self.r#sub_sport
+                }
+                /// Set the value of `sub_sport`
+                #[inline]
+                pub fn set_sub_sport(&mut self, value: u32) -> &mut Self {
+                    self.r#sub_sport = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `sub_sport`. Useful for initializing the message.
+                #[inline]
+                pub fn init_sub_sport(mut self, value: u32) -> Self {
+                    self.r#sub_sport = value.into();
+                    self
+                }
             }
             impl ::micropb::MessageDecode for FileInfo {
                 fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
@@ -2064,12 +2461,12 @@ pub mod wrist_ {
                         match tag.field_num() {
                             0 => return Err(::micropb::DecodeError::ZeroField),
                             1u32 => {
-                                if tag.wire_type() != 0u8 {
+                                if tag.wire_type() != 1u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
                                 let mut_ref = &mut self.r#id;
                                 {
-                                    let val = decoder.decode_varint32()?;
+                                    let val = decoder.decode_fixed64()?;
                                     *mut_ref = val as _;
                                 };
                             }
@@ -2087,13 +2484,25 @@ pub mod wrist_ {
                                 if tag.wire_type() != 0u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
+                                let mut_ref = &mut self.r#state;
+                                {
+                                    let val = decoder
+                                        .decode_int32()
+                                        .map(|n| FileState(n as _))?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            4u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
                                 let mut_ref = &mut self.r#start;
                                 {
                                     let val = decoder.decode_varint32()?;
                                     *mut_ref = val as _;
                                 };
                             }
-                            4u32 => {
+                            5u32 => {
                                 if tag.wire_type() != 0u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
@@ -2103,7 +2512,7 @@ pub mod wrist_ {
                                     *mut_ref = val as _;
                                 };
                             }
-                            5u32 => {
+                            6u32 => {
                                 if tag.wire_type() != 5u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
@@ -2113,13 +2522,43 @@ pub mod wrist_ {
                                     *mut_ref = val as _;
                                 };
                             }
-                            6u32 => {
+                            7u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#record;
+                                {
+                                    let val = decoder.decode_varint32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            8u32 => {
                                 if tag.wire_type() != 0u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
                                 let mut_ref = &mut self.r#synced;
                                 {
                                     let val = decoder.decode_bool()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            9u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#sport;
+                                {
+                                    let val = decoder.decode_varint32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            10u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#sub_sport;
+                                {
+                                    let val = decoder.decode_varint32()?;
                                     *mut_ref = val as _;
                                 };
                             }
@@ -2135,7 +2574,7 @@ pub mod wrist_ {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
                     match ::micropb::const_map!(
-                        ::core::result::Result::Ok(5usize), | size | size + 1usize
+                        ::core::result::Result::Ok(8usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -2146,6 +2585,17 @@ pub mod wrist_ {
                     }
                     match ::micropb::const_map!(
                         ::core::result::Result::Ok(FileKind::_MAX_SIZE), | size | size +
+                        1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(FileState::_MAX_SIZE), | size | size +
                         1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
@@ -2186,7 +2636,37 @@ pub mod wrist_ {
                         }
                     }
                     match ::micropb::const_map!(
+                        ::core::result::Result::Ok(5usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
                         ::core::result::Result::Ok(1usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(5usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(5usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -2205,8 +2685,8 @@ pub mod wrist_ {
                     {
                         let val_ref = &self.r#id;
                         if *val_ref != 0 {
-                            encoder.encode_varint32(8u32)?;
-                            encoder.encode_varint32(*val_ref as _)?;
+                            encoder.encode_varint32(9u32)?;
+                            encoder.encode_fixed64(*val_ref as _)?;
                         }
                     }
                     {
@@ -2217,31 +2697,59 @@ pub mod wrist_ {
                         }
                     }
                     {
-                        let val_ref = &self.r#start;
-                        if *val_ref != 0 {
+                        let val_ref = &self.r#state;
+                        if val_ref.0 != 0 {
                             encoder.encode_varint32(24u32)?;
-                            encoder.encode_varint32(*val_ref as _)?;
+                            encoder.encode_int32(val_ref.0 as _)?;
                         }
                     }
                     {
-                        let val_ref = &self.r#size;
+                        let val_ref = &self.r#start;
                         if *val_ref != 0 {
                             encoder.encode_varint32(32u32)?;
                             encoder.encode_varint32(*val_ref as _)?;
                         }
                     }
                     {
+                        let val_ref = &self.r#size;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(40u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
+                        }
+                    }
+                    {
                         let val_ref = &self.r#crc32;
                         if *val_ref != 0 {
-                            encoder.encode_varint32(45u32)?;
+                            encoder.encode_varint32(53u32)?;
                             encoder.encode_fixed32(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#record;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(56u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
                         }
                     }
                     {
                         let val_ref = &self.r#synced;
                         if *val_ref {
-                            encoder.encode_varint32(48u32)?;
+                            encoder.encode_varint32(64u32)?;
                             encoder.encode_bool(*val_ref)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#sport;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(72u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#sub_sport;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(80u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
                         }
                     }
                     Ok(())
@@ -2252,12 +2760,18 @@ pub mod wrist_ {
                     {
                         let val_ref = &self.r#id;
                         if *val_ref != 0 {
-                            size
-                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                            size += 1usize + 8;
                         }
                     }
                     {
                         let val_ref = &self.r#kind;
+                        if val_ref.0 != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_int32(val_ref.0 as _);
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#state;
                         if val_ref.0 != 0 {
                             size
                                 += 1usize + ::micropb::size::sizeof_int32(val_ref.0 as _);
@@ -2284,9 +2798,30 @@ pub mod wrist_ {
                         }
                     }
                     {
+                        let val_ref = &self.r#record;
+                        if *val_ref != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                        }
+                    }
+                    {
                         let val_ref = &self.r#synced;
                         if *val_ref {
                             size += 1usize + 1;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#sport;
+                        if *val_ref != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#sub_sport;
+                        if *val_ref != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
                         }
                     }
                     size
@@ -2295,31 +2830,55 @@ pub mod wrist_ {
             /// The bytes of a file from `offset` on.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct ReadFile {
-                pub r#id: u32,
+                pub r#id: u64,
+                /// The file's `FileInfo.record`; with another it is `NOT_FOUND`.
+                pub r#record: u32,
                 /// Past the file's end is `MALFORMED`.
                 pub r#offset: u32,
             }
             impl ReadFile {
                 /// Return a reference to `id`
                 #[inline]
-                pub fn r#id(&self) -> &u32 {
+                pub fn r#id(&self) -> &u64 {
                     &self.r#id
                 }
                 /// Return a mutable reference to `id`
                 #[inline]
-                pub fn mut_id(&mut self) -> &mut u32 {
+                pub fn mut_id(&mut self) -> &mut u64 {
                     &mut self.r#id
                 }
                 /// Set the value of `id`
                 #[inline]
-                pub fn set_id(&mut self, value: u32) -> &mut Self {
+                pub fn set_id(&mut self, value: u64) -> &mut Self {
                     self.r#id = value.into();
                     self
                 }
                 /// Builder method that sets the value of `id`. Useful for initializing the message.
                 #[inline]
-                pub fn init_id(mut self, value: u32) -> Self {
+                pub fn init_id(mut self, value: u64) -> Self {
                     self.r#id = value.into();
+                    self
+                }
+                /// Return a reference to `record`
+                #[inline]
+                pub fn r#record(&self) -> &u32 {
+                    &self.r#record
+                }
+                /// Return a mutable reference to `record`
+                #[inline]
+                pub fn mut_record(&mut self) -> &mut u32 {
+                    &mut self.r#record
+                }
+                /// Set the value of `record`
+                #[inline]
+                pub fn set_record(&mut self, value: u32) -> &mut Self {
+                    self.r#record = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `record`. Useful for initializing the message.
+                #[inline]
+                pub fn init_record(mut self, value: u32) -> Self {
+                    self.r#record = value.into();
                     self
                 }
                 /// Return a reference to `offset`
@@ -2358,16 +2917,26 @@ pub mod wrist_ {
                         match tag.field_num() {
                             0 => return Err(::micropb::DecodeError::ZeroField),
                             1u32 => {
-                                if tag.wire_type() != 0u8 {
+                                if tag.wire_type() != 1u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
                                 let mut_ref = &mut self.r#id;
+                                {
+                                    let val = decoder.decode_fixed64()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            2u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#record;
                                 {
                                     let val = decoder.decode_varint32()?;
                                     *mut_ref = val as _;
                                 };
                             }
-                            2u32 => {
+                            3u32 => {
                                 if tag.wire_type() != 0u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
@@ -2388,6 +2957,16 @@ pub mod wrist_ {
             impl ::micropb::MessageEncode for ReadFile {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(8usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
                     match ::micropb::const_map!(
                         ::core::result::Result::Ok(5usize), | size | size + 1usize
                     ) {
@@ -2418,14 +2997,21 @@ pub mod wrist_ {
                     {
                         let val_ref = &self.r#id;
                         if *val_ref != 0 {
-                            encoder.encode_varint32(8u32)?;
+                            encoder.encode_varint32(9u32)?;
+                            encoder.encode_fixed64(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#record;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(16u32)?;
                             encoder.encode_varint32(*val_ref as _)?;
                         }
                     }
                     {
                         let val_ref = &self.r#offset;
                         if *val_ref != 0 {
-                            encoder.encode_varint32(16u32)?;
+                            encoder.encode_varint32(24u32)?;
                             encoder.encode_varint32(*val_ref as _)?;
                         }
                     }
@@ -2436,6 +3022,12 @@ pub mod wrist_ {
                     let mut size = 0;
                     {
                         let val_ref = &self.r#id;
+                        if *val_ref != 0 {
+                            size += 1usize + 8;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#record;
                         if *val_ref != 0 {
                             size
                                 += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
@@ -2451,11 +3043,25 @@ pub mod wrist_ {
                     size
                 }
             }
-            #[derive(Debug, Default, PartialEq, Clone)]
+            #[derive(Debug, Default, Clone)]
             pub struct FileChunk {
                 /// At least one byte, but none at the file's end; the next offset is this one plus their count.
                 /// At most 448 bytes.
                 pub r#data: ::heapless::Vec<u8, 448>,
+                /// With the last bytes of an `ON_DEMAND` file.
+                ///
+                /// *Note:* The presence of this field is tracked separately in the `_has` field. It's recommended to access this field via the accessor rather than directly.
+                pub r#end: FileEnd,
+                /// Tracks presence of optional and message fields
+                pub _has: FileChunk_::_Hazzer,
+            }
+            impl ::core::cmp::PartialEq for FileChunk {
+                fn eq(&self, other: &Self) -> bool {
+                    let mut ret = true;
+                    ret &= (self.r#data == other.r#data);
+                    ret &= (self.r#end() == other.r#end());
+                    ret
+                }
             }
             impl FileChunk {
                 /// Return a reference to `data`
@@ -2483,6 +3089,45 @@ pub mod wrist_ {
                     self.r#data = value.into();
                     self
                 }
+                /// Return a reference to `end` as an `Option`
+                #[inline]
+                pub fn r#end(&self) -> ::core::option::Option<&FileEnd> {
+                    self._has.r#end().then_some(&self.r#end)
+                }
+                /// Set the value and presence of `end`
+                #[inline]
+                pub fn set_end(&mut self, value: FileEnd) -> &mut Self {
+                    self._has.set_end();
+                    self.r#end = value.into();
+                    self
+                }
+                /// Return a mutable reference to `end` as an `Option`
+                #[inline]
+                pub fn mut_end(&mut self) -> ::core::option::Option<&mut FileEnd> {
+                    self._has.r#end().then_some(&mut self.r#end)
+                }
+                /// Clear the presence of `end`
+                #[inline]
+                pub fn clear_end(&mut self) -> &mut Self {
+                    self._has.clear_end();
+                    self
+                }
+                /// Take the value of `end` and clear its presence
+                #[inline]
+                pub fn take_end(&mut self) -> ::core::option::Option<FileEnd> {
+                    let val = self
+                        ._has
+                        .r#end()
+                        .then(|| ::core::mem::take(&mut self.r#end));
+                    self._has.clear_end();
+                    val
+                }
+                /// Builder method that sets the value of `end`. Useful for initializing the message.
+                #[inline]
+                pub fn init_end(mut self, value: FileEnd) -> Self {
+                    self.set_end(value);
+                    self
+                }
             }
             impl ::micropb::MessageDecode for FileChunk {
                 fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
@@ -2505,6 +3150,16 @@ pub mod wrist_ {
                                     decoder.decode_bytes(mut_ref)?;
                                 };
                             }
+                            2u32 => {
+                                if tag.wire_type() != 2u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#end;
+                                {
+                                    decoder.decode_submessage_delimited(mut_ref)?;
+                                };
+                                self._has.set_end();
+                            }
                             _ => {
                                 decoder.skip_wire_value(tag.wire_type())?;
                             }
@@ -2518,6 +3173,18 @@ pub mod wrist_ {
                     let mut max_size = 0;
                     match ::micropb::const_map!(
                         ::core::result::Result::Ok(450usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::micropb::const_map!(< FileEnd as ::micropb::MessageEncode >
+                        ::MAX_SIZE, | size | ::micropb::size::sizeof_len_record(size)), |
+                        size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -2540,6 +3207,12 @@ pub mod wrist_ {
                             encoder.encode_bytes(val_ref)?;
                         }
                     }
+                    {
+                        if let ::core::option::Option::Some(val_ref) = self.r#end() {
+                            encoder.encode_varint32(18u32)?;
+                            val_ref.encode_len_delimited(encoder)?;
+                        }
+                    }
                     Ok(())
                 }
                 fn compute_size(&self) -> usize {
@@ -2553,35 +3226,310 @@ pub mod wrist_ {
                                     + ::micropb::size::sizeof_len_record(val_ref.len());
                         }
                     }
+                    {
+                        if let ::core::option::Option::Some(val_ref) = self.r#end() {
+                            size
+                                += 1usize
+                                    + ::micropb::size::sizeof_len_record(
+                                        val_ref.compute_size(),
+                                    );
+                        }
+                    }
                     size
                 }
             }
-            /// The phone has all of a file and has checked its CRC; the watch may drop it when it needs room.
+            /// Inner types for `FileChunk`
+            pub mod FileChunk_ {
+                /// Compact bitfield for tracking presence of optional and message fields
+                #[derive(Debug, Default, PartialEq, Clone, Copy)]
+                pub struct _Hazzer([u8; 1]);
+                impl _Hazzer {
+                    /// New hazzer with all fields set to off
+                    #[inline]
+                    pub const fn _new() -> Self {
+                        Self([0; 1])
+                    }
+                    /// Query presence of `end`
+                    #[inline]
+                    pub const fn r#end(&self) -> bool {
+                        (self.0[0] & 1) != 0
+                    }
+                    /// Set presence of `end`
+                    #[inline]
+                    pub const fn set_end(&mut self) -> &mut Self {
+                        let elem = &mut self.0[0];
+                        *elem |= 1;
+                        self
+                    }
+                    /// Clear presence of `end`
+                    #[inline]
+                    pub const fn clear_end(&mut self) -> &mut Self {
+                        let elem = &mut self.0[0];
+                        *elem &= !1;
+                        self
+                    }
+                    /// Builder method that sets the presence of `end`. Useful for initializing the Hazzer.
+                    #[inline]
+                    pub const fn init_end(mut self) -> Self {
+                        self.set_end();
+                        self
+                    }
+                }
+            }
+            #[derive(Debug, Default, PartialEq, Clone, Copy)]
+            pub struct FileEnd {
+                pub r#size: u32,
+                pub r#crc32: u32,
+            }
+            impl FileEnd {
+                /// Return a reference to `size`
+                #[inline]
+                pub fn r#size(&self) -> &u32 {
+                    &self.r#size
+                }
+                /// Return a mutable reference to `size`
+                #[inline]
+                pub fn mut_size(&mut self) -> &mut u32 {
+                    &mut self.r#size
+                }
+                /// Set the value of `size`
+                #[inline]
+                pub fn set_size(&mut self, value: u32) -> &mut Self {
+                    self.r#size = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `size`. Useful for initializing the message.
+                #[inline]
+                pub fn init_size(mut self, value: u32) -> Self {
+                    self.r#size = value.into();
+                    self
+                }
+                /// Return a reference to `crc32`
+                #[inline]
+                pub fn r#crc32(&self) -> &u32 {
+                    &self.r#crc32
+                }
+                /// Return a mutable reference to `crc32`
+                #[inline]
+                pub fn mut_crc32(&mut self) -> &mut u32 {
+                    &mut self.r#crc32
+                }
+                /// Set the value of `crc32`
+                #[inline]
+                pub fn set_crc32(&mut self, value: u32) -> &mut Self {
+                    self.r#crc32 = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `crc32`. Useful for initializing the message.
+                #[inline]
+                pub fn init_crc32(mut self, value: u32) -> Self {
+                    self.r#crc32 = value.into();
+                    self
+                }
+            }
+            impl ::micropb::MessageDecode for FileEnd {
+                fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
+                    &mut self,
+                    decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
+                    len: usize,
+                ) -> Result<(), ::micropb::DecodeError<IMPL_MICROPB_READ::Error>> {
+                    use ::micropb::{PbBytes, PbString, PbVec, PbMap, FieldDecode};
+                    let before = decoder.bytes_read();
+                    while decoder.bytes_read() - before < len {
+                        let tag = decoder.decode_tag()?;
+                        match tag.field_num() {
+                            0 => return Err(::micropb::DecodeError::ZeroField),
+                            1u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#size;
+                                {
+                                    let val = decoder.decode_varint32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            2u32 => {
+                                if tag.wire_type() != 5u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#crc32;
+                                {
+                                    let val = decoder.decode_fixed32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            _ => {
+                                decoder.skip_wire_value(tag.wire_type())?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            impl ::micropb::MessageEncode for FileEnd {
+                const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
+                    let mut max_size = 0;
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(5usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(4usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    ::core::result::Result::Ok(max_size)
+                };
+                fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
+                    &self,
+                    encoder: &mut ::micropb::PbEncoder<IMPL_MICROPB_WRITE>,
+                ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
+                    use ::micropb::{PbMap, FieldEncode};
+                    {
+                        let val_ref = &self.r#size;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(8u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#crc32;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(21u32)?;
+                            encoder.encode_fixed32(*val_ref as _)?;
+                        }
+                    }
+                    Ok(())
+                }
+                fn compute_size(&self) -> usize {
+                    use ::micropb::{PbMap, FieldEncode};
+                    let mut size = 0;
+                    {
+                        let val_ref = &self.r#size;
+                        if *val_ref != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#crc32;
+                        if *val_ref != 0 {
+                            size += 1usize + 4;
+                        }
+                    }
+                    size
+                }
+            }
+            /// The client keeps these bytes of the file, whether it read them now or had them. It frees nothing:
+            /// the watch drops its oldest file when it needs room, acknowledged or not. It says that dropping this
+            /// one loses nothing, so the watch does not warn of it.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct AckFile {
-                pub r#id: u32,
+                pub r#id: u64,
+                pub r#record: u32,
+                /// Of the bytes the client keeps. Others than the watch's are `DIFFERS`, and nothing is recorded.
+                pub r#size: u32,
+                pub r#crc32: u32,
             }
             impl AckFile {
                 /// Return a reference to `id`
                 #[inline]
-                pub fn r#id(&self) -> &u32 {
+                pub fn r#id(&self) -> &u64 {
                     &self.r#id
                 }
                 /// Return a mutable reference to `id`
                 #[inline]
-                pub fn mut_id(&mut self) -> &mut u32 {
+                pub fn mut_id(&mut self) -> &mut u64 {
                     &mut self.r#id
                 }
                 /// Set the value of `id`
                 #[inline]
-                pub fn set_id(&mut self, value: u32) -> &mut Self {
+                pub fn set_id(&mut self, value: u64) -> &mut Self {
                     self.r#id = value.into();
                     self
                 }
                 /// Builder method that sets the value of `id`. Useful for initializing the message.
                 #[inline]
-                pub fn init_id(mut self, value: u32) -> Self {
+                pub fn init_id(mut self, value: u64) -> Self {
                     self.r#id = value.into();
+                    self
+                }
+                /// Return a reference to `record`
+                #[inline]
+                pub fn r#record(&self) -> &u32 {
+                    &self.r#record
+                }
+                /// Return a mutable reference to `record`
+                #[inline]
+                pub fn mut_record(&mut self) -> &mut u32 {
+                    &mut self.r#record
+                }
+                /// Set the value of `record`
+                #[inline]
+                pub fn set_record(&mut self, value: u32) -> &mut Self {
+                    self.r#record = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `record`. Useful for initializing the message.
+                #[inline]
+                pub fn init_record(mut self, value: u32) -> Self {
+                    self.r#record = value.into();
+                    self
+                }
+                /// Return a reference to `size`
+                #[inline]
+                pub fn r#size(&self) -> &u32 {
+                    &self.r#size
+                }
+                /// Return a mutable reference to `size`
+                #[inline]
+                pub fn mut_size(&mut self) -> &mut u32 {
+                    &mut self.r#size
+                }
+                /// Set the value of `size`
+                #[inline]
+                pub fn set_size(&mut self, value: u32) -> &mut Self {
+                    self.r#size = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `size`. Useful for initializing the message.
+                #[inline]
+                pub fn init_size(mut self, value: u32) -> Self {
+                    self.r#size = value.into();
+                    self
+                }
+                /// Return a reference to `crc32`
+                #[inline]
+                pub fn r#crc32(&self) -> &u32 {
+                    &self.r#crc32
+                }
+                /// Return a mutable reference to `crc32`
+                #[inline]
+                pub fn mut_crc32(&mut self) -> &mut u32 {
+                    &mut self.r#crc32
+                }
+                /// Set the value of `crc32`
+                #[inline]
+                pub fn set_crc32(&mut self, value: u32) -> &mut Self {
+                    self.r#crc32 = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `crc32`. Useful for initializing the message.
+                #[inline]
+                pub fn init_crc32(mut self, value: u32) -> Self {
+                    self.r#crc32 = value.into();
                     self
                 }
             }
@@ -2598,12 +3546,42 @@ pub mod wrist_ {
                         match tag.field_num() {
                             0 => return Err(::micropb::DecodeError::ZeroField),
                             1u32 => {
-                                if tag.wire_type() != 0u8 {
+                                if tag.wire_type() != 1u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
                                 let mut_ref = &mut self.r#id;
                                 {
+                                    let val = decoder.decode_fixed64()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            2u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#record;
+                                {
                                     let val = decoder.decode_varint32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            3u32 => {
+                                if tag.wire_type() != 0u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#size;
+                                {
+                                    let val = decoder.decode_varint32()?;
+                                    *mut_ref = val as _;
+                                };
+                            }
+                            4u32 => {
+                                if tag.wire_type() != 5u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = &mut self.r#crc32;
+                                {
+                                    let val = decoder.decode_fixed32()?;
                                     *mut_ref = val as _;
                                 };
                             }
@@ -2619,7 +3597,37 @@ pub mod wrist_ {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
                     match ::micropb::const_map!(
+                        ::core::result::Result::Ok(8usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
                         ::core::result::Result::Ok(5usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(5usize), | size | size + 1usize
+                    ) {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    match ::micropb::const_map!(
+                        ::core::result::Result::Ok(4usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -2638,8 +3646,29 @@ pub mod wrist_ {
                     {
                         let val_ref = &self.r#id;
                         if *val_ref != 0 {
-                            encoder.encode_varint32(8u32)?;
+                            encoder.encode_varint32(9u32)?;
+                            encoder.encode_fixed64(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#record;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(16u32)?;
                             encoder.encode_varint32(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#size;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(24u32)?;
+                            encoder.encode_varint32(*val_ref as _)?;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#crc32;
+                        if *val_ref != 0 {
+                            encoder.encode_varint32(37u32)?;
+                            encoder.encode_fixed32(*val_ref as _)?;
                         }
                     }
                     Ok(())
@@ -2650,8 +3679,27 @@ pub mod wrist_ {
                     {
                         let val_ref = &self.r#id;
                         if *val_ref != 0 {
+                            size += 1usize + 8;
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#record;
+                        if *val_ref != 0 {
                             size
                                 += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#size;
+                        if *val_ref != 0 {
+                            size
+                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
+                        }
+                    }
+                    {
+                        let val_ref = &self.r#crc32;
+                        if *val_ref != 0 {
+                            size += 1usize + 4;
                         }
                     }
                     size
@@ -2681,6 +3729,48 @@ pub mod wrist_ {
                 }
             }
             impl ::micropb::MessageEncode for FileAcked {
+                const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
+                    let mut max_size = 0;
+                    ::core::result::Result::Ok(max_size)
+                };
+                fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
+                    &self,
+                    encoder: &mut ::micropb::PbEncoder<IMPL_MICROPB_WRITE>,
+                ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
+                    use ::micropb::{PbMap, FieldEncode};
+                    Ok(())
+                }
+                fn compute_size(&self) -> usize {
+                    use ::micropb::{PbMap, FieldEncode};
+                    let mut size = 0;
+                    size
+                }
+            }
+            /// Files became `READY` since the client last listed them, or since it connected.
+            #[derive(Debug, Default, PartialEq, Clone, Copy)]
+            pub struct FilesChanged {}
+            impl FilesChanged {}
+            impl ::micropb::MessageDecode for FilesChanged {
+                fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
+                    &mut self,
+                    decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
+                    len: usize,
+                ) -> Result<(), ::micropb::DecodeError<IMPL_MICROPB_READ::Error>> {
+                    use ::micropb::{PbBytes, PbString, PbVec, PbMap, FieldDecode};
+                    let before = decoder.bytes_read();
+                    while decoder.bytes_read() - before < len {
+                        let tag = decoder.decode_tag()?;
+                        match tag.field_num() {
+                            0 => return Err(::micropb::DecodeError::ZeroField),
+                            _ => {
+                                decoder.skip_wire_value(tag.wire_type())?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            impl ::micropb::MessageEncode for FilesChanged {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
                     ::core::result::Result::Ok(max_size)
@@ -2842,6 +3932,46 @@ pub mod wrist_ {
                     size
                 }
             }
+            /// Where the watch keeps what it has finished.
+            #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+            #[repr(transparent)]
+            pub struct Archive(pub i32);
+            impl Archive {
+                /// Maximum encoded size of the enum
+                pub const _MAX_SIZE: usize = 10usize;
+                pub const Unspecified: Self = Self(0);
+                /// All it holds is listed. Only now can a `READY` file be read or acknowledged; an `ON_DEMAND` one
+                /// can whatever this says.
+                pub const Ready: Self = Self(1);
+                /// The watch has none: files stay `NOT_YET`.
+                pub const Unclaimed: Self = Self(2);
+                /// It does not answer: files in it are not listed, and this list says nothing of them.
+                pub const Failing: Self = Self(3);
+            }
+            impl core::default::Default for Archive {
+                fn default() -> Self {
+                    Self(0)
+                }
+            }
+            impl core::convert::From<i32> for Archive {
+                fn from(val: i32) -> Self {
+                    Self(val)
+                }
+            }
+            impl core::fmt::Debug for Archive {
+                fn fmt(
+                    &self,
+                    formatter: &mut core::fmt::Formatter<'_>,
+                ) -> core::fmt::Result {
+                    match *self {
+                        Archive::Unspecified => formatter.write_str("Unspecified"),
+                        Archive::Ready => formatter.write_str("Ready"),
+                        Archive::Unclaimed => formatter.write_str("Unclaimed"),
+                        Archive::Failing => formatter.write_str("Failing"),
+                        Self(n) => formatter.debug_tuple("_Unknown").field(&n).finish(),
+                    }
+                }
+            }
             #[derive(Clone, Copy, PartialEq, Eq, Hash)]
             #[repr(transparent)]
             pub struct FileKind(pub i32);
@@ -2876,6 +4006,50 @@ pub mod wrist_ {
             }
             #[derive(Clone, Copy, PartialEq, Eq, Hash)]
             #[repr(transparent)]
+            pub struct FileState(pub i32);
+            impl FileState {
+                /// Maximum encoded size of the enum
+                pub const _MAX_SIZE: usize = 10usize;
+                pub const Unspecified: Self = Self(0);
+                /// It can be read and acknowledged.
+                pub const Ready: Self = Self(1);
+                /// It is finished and cannot be read yet. A later list gives it as `READY` once it can, and may go on
+                /// giving it as this too.
+                pub const NotYet: Self = Self(2);
+                /// The watch has it and cannot give it: it was given up, or does not read. Every later listing gives
+                /// it again, as `READY` if it then reads.
+                pub const Failed: Self = Self(3);
+                /// It can be read, though the watch has not made it yet: its size and CRC come with its last chunk,
+                /// and may be others the next time.
+                pub const OnDemand: Self = Self(4);
+            }
+            impl core::default::Default for FileState {
+                fn default() -> Self {
+                    Self(0)
+                }
+            }
+            impl core::convert::From<i32> for FileState {
+                fn from(val: i32) -> Self {
+                    Self(val)
+                }
+            }
+            impl core::fmt::Debug for FileState {
+                fn fmt(
+                    &self,
+                    formatter: &mut core::fmt::Formatter<'_>,
+                ) -> core::fmt::Result {
+                    match *self {
+                        FileState::Unspecified => formatter.write_str("Unspecified"),
+                        FileState::Ready => formatter.write_str("Ready"),
+                        FileState::NotYet => formatter.write_str("NotYet"),
+                        FileState::Failed => formatter.write_str("Failed"),
+                        FileState::OnDemand => formatter.write_str("OnDemand"),
+                        Self(n) => formatter.debug_tuple("_Unknown").field(&n).finish(),
+                    }
+                }
+            }
+            #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+            #[repr(transparent)]
             pub struct ErrorCode(pub i32);
             impl ErrorCode {
                 /// Maximum encoded size of the enum
@@ -2889,10 +4063,23 @@ pub mod wrist_ {
                 pub const Protocol: Self = Self(3);
                 /// A request other than `Hello` came before `Hello`.
                 pub const NoHello: Self = Self(4);
-                /// The watch cannot take it now; the same request may be sent again later.
+                /// The watch cannot answer now: more than 4 requests are waiting, the card is away or in use, or a
+                /// file's check is not done. The client sends the same request again after a second, and after 10 in
+                /// a row it ends the sync. A file that ended a sync this way, or whose read or acknowledgement had no
+                /// answer, if only because the link dropped, is asked for after all others in later syncs, the one
+                /// longest ago first, until it has another answer.
                 pub const Busy: Self = Self(5);
-                /// No file has that id: it was never made, or the watch has dropped it.
+                /// No file of that id is in that record: the watch has dropped it, or lists it anew from the
+                /// client's cursor. Never for a file that only does not read, or a card that does not answer.
                 pub const NotFound: Self = Self(6);
+                /// The file's bytes are not those acknowledged. A `READY` file is listed anew if the watch has other
+                /// bytes of it now; an `ON_DEMAND` one can be read again.
+                pub const Differs: Self = Self(7);
+                /// The watch has the file, and it does not read, or its bytes are not those of its CRC. The watch
+                /// looks before it gives the first of the bytes. They may read another time.
+                /// To an `AckFile`: its record does not read, or the watch could not write that the client has it.
+                /// The client still owes it, and sends it again in the next sync.
+                pub const Damaged: Self = Self(8);
             }
             impl core::default::Default for ErrorCode {
                 fn default() -> Self {
@@ -2917,6 +4104,8 @@ pub mod wrist_ {
                         ErrorCode::NoHello => formatter.write_str("NoHello"),
                         ErrorCode::Busy => formatter.write_str("Busy"),
                         ErrorCode::NotFound => formatter.write_str("NotFound"),
+                        ErrorCode::Differs => formatter.write_str("Differs"),
+                        ErrorCode::Damaged => formatter.write_str("Damaged"),
                         Self(n) => formatter.debug_tuple("_Unknown").field(&n).finish(),
                     }
                 }

@@ -1,6 +1,8 @@
 //! The sync service's end on the watch: one [`Watch`] per phone link, its frames carried as
 //! notifications of events.
 
+use core::cell::Cell;
+
 use heapless::String;
 use wrist_ble::policy::phone::{Slot, MAX_PHONES};
 use wrist_ble::policy::State;
@@ -46,6 +48,94 @@ pub enum FileRequest {
     Ack(Ticket<FileAcked>, AckFile),
 }
 
+impl FileRequest {
+    #[must_use]
+    pub fn slot(&self) -> Slot {
+        match self {
+            Self::List(Ticket { slot, .. }, _) | Self::Read(Ticket { slot, .. }, _) | Self::Ack(Ticket { slot, .. }, _) => *slot,
+        }
+    }
+
+    /// When it came, as [`Sessions::saw`] was told.
+    #[must_use]
+    pub fn at(&self) -> u64 {
+        match self {
+            Self::List(t, _) => t.to.at(),
+            Self::Read(t, _) => t.to.at(),
+            Self::Ack(t, _) => t.to.at(),
+        }
+    }
+
+    /// How much longer it is worked at, `waited` ms after it came; `None` if there is no time for it.
+    ///
+    /// The first of a phone that had none unanswered has some, whatever the other phone asks, but
+    /// perhaps not once it has connected or said Hello again.
+    #[must_use]
+    pub fn left(&self, waited: u64) -> Option<Left> {
+        let gives_way = match self {
+            Self::List(t, _) => t.gives_way,
+            Self::Read(t, _) => t.gives_way,
+            Self::Ack(t, _) => t.gives_way,
+        };
+        Left::after(waited, gives_way)
+    }
+
+    fn give_way(&mut self) {
+        match self {
+            Self::List(t, _) => t.gives_way = true,
+            Self::Read(t, _) => t.gives_way = true,
+            Self::Ack(t, _) => t.gives_way = true,
+        }
+    }
+
+    /// Answers it with `code`.
+    pub fn refuse(self, code: ErrorCode) -> Answered {
+        match self {
+            Self::List(t, _) => t.answer(Err(code)),
+            Self::Read(t, _) => t.answer(Err(code)),
+            Self::Ack(t, _) => t.answer(Err(code)),
+        }
+    }
+
+    fn is_awaited(&self, by: &Watch) -> bool {
+        match self {
+            Self::List(t, _) => by.awaits(&t.to),
+            Self::Read(t, _) => by.awaits(&t.to),
+            Self::Ack(t, _) => by.awaits(&t.to),
+        }
+    }
+}
+
+/// How long after it came, in ms, a request waits for a look at a record, and is worked at.
+const LOOK_MS: u64 = 3_000;
+const LIMIT_MS: u64 = 5_000;
+
+/// What one that waited while another was answered has all the same: more than a card that is well
+/// takes, so that what does not read by then can be told from what there was no time for.
+const LEAST_MS: u64 = 1_000;
+
+/// How long after it came none is worked at any more: short enough that the answer reaches the phone
+/// in the time the schema gives.
+const LAST_MS: u64 = 6_500;
+
+/// How much longer, in ms, a request is worked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// For a look at a record.
+    pub look: u64,
+    pub limit: u64,
+}
+
+impl Left {
+    /// For one that came `waited` ms ago; `None` if there is no time for it.
+    fn after(waited: u64, gives_way: bool) -> Option<Self> {
+        let look = LOOK_MS.saturating_sub(waited);
+        let look = if gives_way { look } else { look.max(LEAST_MS) };
+        let limit = LIMIT_MS.saturating_sub(waited).max(LEAST_MS);
+        (look >= LEAST_MS && waited.saturating_add(limit) <= LAST_MS).then_some(Self { look, limit })
+    }
+}
+
 /// Where the answer to a request from [`Sessions::take`] goes.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "a request not answered leaves the phone waiting"]
@@ -53,6 +143,45 @@ pub struct Ticket<T> {
     slot: Slot,
     link: Tag,
     to: ReplyTo<T>,
+    /// The other phone has waited while this one's last request was answered.
+    gives_way: bool,
+}
+
+/// What answers a file request.
+pub trait Answer: Sized {
+    fn answered(ticket: Ticket<Self>, answer: Result<Self, ErrorCode>) -> Answered;
+}
+
+impl<T: Answer> Ticket<T> {
+    pub fn answer(self, answer: Result<T, ErrorCode>) -> Answered {
+        T::answered(self, answer)
+    }
+}
+
+/// A ticket whose answer `tell` hears once: the first given, or [`ErrorCode::Busy`] when this is
+/// dropped without one.
+pub struct Owed<T: Answer, F: Fn(Answered)> {
+    ticket: Cell<Option<Ticket<T>>>,
+    tell: F,
+}
+
+impl<T: Answer, F: Fn(Answered)> Owed<T, F> {
+    pub fn new(ticket: Ticket<T>, tell: F) -> Self {
+        Self { ticket: Cell::new(Some(ticket)), tell }
+    }
+
+    /// Nothing if it has been answered.
+    pub fn give(&self, answer: Result<T, ErrorCode>) {
+        if let Some(ticket) = self.ticket.take() {
+            (self.tell)(ticket.answer(answer));
+        }
+    }
+}
+
+impl<T: Answer, F: Fn(Answered)> Drop for Owed<T, F> {
+    fn drop(&mut self) {
+        self.give(Err(ErrorCode::Busy));
+    }
 }
 
 /// An answer for [`Sessions::reply`].
@@ -72,9 +201,9 @@ enum Reply {
 
 macro_rules! answers {
     ($($t:ty => $v:ident),*) => {$(
-        impl Ticket<$t> {
-            pub fn answer(self, answer: Result<$t, ErrorCode>) -> Answered {
-                Answered { slot: self.slot, link: self.link, reply: Reply::$v(self.to, answer) }
+        impl Answer for $t {
+            fn answered(ticket: Ticket<Self>, answer: Result<Self, ErrorCode>) -> Answered {
+                Answered { slot: ticket.slot, link: ticket.link, reply: Reply::$v(ticket.to, answer) }
             }
         }
     )*};
@@ -108,9 +237,9 @@ impl Session {
                 Request::Ping(to) => {
                     let _ = self.watch.reply(to, Ok(Pong {}));
                 }
-                Request::ListFiles(to, r) => self.asked = Asked::Waiting(FileRequest::List(Ticket { slot, link, to }, r)),
-                Request::ReadFile(to, r) => self.asked = Asked::Waiting(FileRequest::Read(Ticket { slot, link, to }, r)),
-                Request::AckFile(to, r) => self.asked = Asked::Waiting(FileRequest::Ack(Ticket { slot, link, to }, r)),
+                Request::ListFiles(to, r) => self.asked = Asked::Waiting(FileRequest::List(Ticket { slot, link, to, gives_way: false }, r)),
+                Request::ReadFile(to, r) => self.asked = Asked::Waiting(FileRequest::Read(Ticket { slot, link, to, gives_way: false }, r)),
+                Request::AckFile(to, r) => self.asked = Asked::Waiting(FileRequest::Ack(Ticket { slot, link, to, gives_way: false }, r)),
             }
         }
     }
@@ -125,6 +254,8 @@ pub struct Sessions {
     /// Where [`in_turn`] starts for the next frame, and for [`Sessions::take`].
     turn: usize,
     asks_turn: usize,
+    /// Whether the request taken last is not answered yet, its session ended or not.
+    taken: bool,
     out: [u8; NOTIFY_MAX_VALUE],
 }
 
@@ -141,7 +272,7 @@ impl Sessions {
     pub fn new(firmware: &str, serves: Serves) -> Self {
         let mut version = String::new();
         let _ = version.push_str(&firmware[..firmware.floor_char_boundary(version.capacity())]);
-        Self { firmware: version, serves, by_slot: [const { None }; MAX_PHONES], last: Last::Idle, turn: 0, asks_turn: 0, out: [0; NOTIFY_MAX_VALUE] }
+        Self { firmware: version, serves, by_slot: [const { None }; MAX_PHONES], last: Last::Idle, turn: 0, asks_turn: 0, taken: false, out: [0; NOTIFY_MAX_VALUE] }
     }
 
     /// Ends the sessions whose links `state` no longer holds.
@@ -154,9 +285,9 @@ impl Sessions {
         }
     }
 
-    /// `event`, after `state` took it: a write of control or of events' descriptor on a phone
+    /// `event`, at `now`, after `state` took it: a write of control or of events' descriptor on a phone
     /// link; `discarded` hears what a session threw away.
-    pub fn saw(&mut self, state: &State, event: &RadioEvent, mut discarded: impl FnMut(&Discarded)) {
+    pub fn saw(&mut self, state: &State, now: u64, event: &RadioEvent, mut discarded: impl FnMut(&Discarded)) {
         self.follow(state);
         let (link, used) = match *event {
             RadioEvent::ServerWrite { link, attr: CONTROL, offset: 0, more: false, ref data } => (link, Ok(data.as_slice())),
@@ -168,27 +299,49 @@ impl Sessions {
         let s = self.by_slot[slot.index()].get_or_insert_with(|| Session { link: tag, watch: Watch::new(firmware.clone(), serves), subscribed: false, asked: Asked::None });
         match used {
             Ok(write) => {
-                s.watch.receive(write, |d| discarded(&d));
+                s.watch.receive(now, write, |d| discarded(&d));
+                // Another program has the link now.
+                if matches!(&s.asked, Asked::Waiting(request) if !request.is_awaited(&s.watch)) {
+                    s.asked = Asked::None;
+                }
                 s.answer(slot);
             }
             Err(on) => s.subscribed = on,
         }
     }
 
-    /// The oldest file request of a phone with none being answered, until [`Sessions::reply`]
-    /// answers it.
+    /// When the file request came that waits on `slot`.
+    fn waits_since(&self, slot: Slot) -> Option<u64> {
+        match &self.by_slot[slot.index()].as_ref()?.asked {
+            Asked::Waiting(request) => Some(request.at()),
+            Asked::None | Asked::Taken => None,
+        }
+    }
+
+    /// The oldest file request, once the last one taken has its answer from [`Sessions::reply`].
     pub fn take(&mut self, state: &State) -> Option<FileRequest> {
         self.follow(state);
-        let by_slot = &self.by_slot;
-        let slot = in_turn(&mut self.asks_turn, |slot| by_slot[slot.index()].as_ref().is_some_and(|s| matches!(s.asked, Asked::Waiting(_))))?;
+        if self.taken {
+            return None;
+        }
+        let since = Slot::ALL.map(|slot| self.waits_since(slot));
+        let oldest = since.into_iter().flatten().min()?;
+        let turn = self.asks_turn;
+        let slot = in_turn(&mut self.asks_turn, |slot| since[slot.index()] == Some(oldest))?;
         let s = self.by_slot[slot.index()].as_mut()?;
-        let Asked::Waiting(request) = core::mem::replace(&mut s.asked, Asked::Taken) else { return None };
+        let Asked::Waiting(mut request) = core::mem::replace(&mut s.asked, Asked::Taken) else { return None };
+        self.taken = true;
+        // The phone whose request was taken last has the turn again.
+        if self.asks_turn == turn && since.into_iter().flatten().count() > 1 {
+            request.give_way();
+        }
         Some(request)
     }
 
     /// Sends `answered` to the phone that asked; nothing if its session has ended.
     pub fn reply(&mut self, state: &State, answered: Answered) {
         self.follow(state);
+        self.taken = false;
         let Answered { slot, link, reply } = answered;
         let Some(s) = self.by_slot[slot.index()].as_mut().filter(|s| s.link == link) else { return };
         // Full only for a phone past `wrist_sync_proto::link::QUEUE` requests unanswered.
@@ -204,7 +357,7 @@ impl Sessions {
     /// Whether a phone has a file request for [`Sessions::take`].
     #[must_use]
     pub fn asking(&self, state: &State) -> bool {
-        Slot::ALL.into_iter().any(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| Some(s.link) == held(state, slot) && matches!(s.asked, Asked::Waiting(_))))
+        !self.taken && Slot::ALL.into_iter().any(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| Some(s.link) == held(state, slot) && matches!(s.asked, Asked::Waiting(_))))
     }
 
     /// Whether a subscribed phone has a frame waiting.

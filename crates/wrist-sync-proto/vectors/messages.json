@@ -3,93 +3,171 @@
   "messages": [
     {
       "name": "hello",
-      "type": "wrist.sync.v1.ToWatch",
-      "json": { "id": 1, "hello": { "client": "Gadgetbridge", "clientVersion": "0.89.0", "protocolMin": 1, "protocolMax": 1 } },
-      "hex": "0801121a0a0c4761646765746272696467651206302e38392e3018012001"
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 1, "hello": {"client": "Gadgetbridge", "clientVersion": "0.89.0", "protocolMin": 2, "protocolMax": 2}},
+      "hex": "0801121a0a0c4761646765746272696467651206302e38392e3018022002"
+    },
+    {
+      "name": "hello with a drawn id",
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 3141592653, "hello": {"client": "Gadgetbridge", "clientVersion": "0.89.0", "protocolMin": 1, "protocolMax": 2}},
+      "hex": "08cdcc83da0b121a0a0c4761646765746272696467651206302e38392e3018012002"
     },
     {
       "name": "ping",
-      "type": "wrist.sync.v1.ToWatch",
-      "json": { "id": 2, "ping": {} },
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 2, "ping": {}},
       "hex": "08021a00"
     },
     {
       "name": "hello reply",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 1, "hello": { "protocol": 1, "firmware": "0.7.0", "requests": [2, 3] } } },
-      "hex": "0a110801120d08011205302e372e301a020203"
-    },
-    {
-      "name": "pong",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 2, "pong": {} } },
-      "hex": "0a0408021a00"
-    },
-    {
-      "name": "unsupported",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 3, "error": { "code": "UNSUPPORTED" } } },
-      "hex": "0a0608037a020801"
-    },
-    {
-      "name": "malformed",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "event": { "malformed": {} } },
-      "hex": "12027a00"
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 1, "hello": {"protocol": 2, "firmware": "0.8.0", "requests": [2, 3], "events": [15]}}},
+      "hex": "0a140801121008021205302e382e301a02020322010f"
     },
     {
       "name": "hello reply serving files",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 1, "hello": { "protocol": 1, "firmware": "0.7.0", "requests": [2, 3, 4, 5, 6] } } },
-      "hex": "0a140801121008011205302e372e301a050203040506"
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 1, "hello": {"protocol": 2, "firmware": "0.8.0", "requests": [2, 3, 4, 5, 6], "events": [15]}}},
+      "hex": "0a170801121308021205302e382e301a05020304050622010f"
+    },
+    {
+      "name": "pong",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 2, "pong": {}}},
+      "hex": "0a0408021a00"
+    },
+    {
+      "name": "malformed",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"event": {"malformed": {}}},
+      "hex": "12027a00"
+    },
+    {
+      "name": "files changed",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"event": {"filesChanged": {}}},
+      "hex": "12020a00"
     },
     {
       "name": "list files",
-      "type": "wrist.sync.v1.ToWatch",
-      "json": { "id": 3, "listFiles": {} },
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 3, "listFiles": {}},
       "hex": "08032200"
     },
     {
-      "name": "file list",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 3, "files": { "files": [{ "id": 7, "kind": "ACTIVITY", "start": 1766000000, "size": 43083, "crc32": 3735928559 }] } } },
-      "hex": "0a19080322150a130807100118808b8cca0620cbd0022defbeadde"
+      "name": "list files from a cursor",
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 4, "listFiles": {"cursor": "AgABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIw=="}},
+      "hex": "080422270a2502000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223"
     },
     {
-      "name": "list files after",
-      "type": "wrist.sync.v1.ToWatch",
-      "json": { "id": 4, "listFiles": { "after": 7 } },
-      "hex": "080422020807"
+      "name": "file list, a file in each state",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 3, "files": {"files": [{"id": "7722567475750710333", "kind": "ACTIVITY", "state": "READY", "start": 1798057805, "size": 43083, "crc32": 3735928559, "record": 1539, "synced": true, "sport": 64, "subSport": 94}, {"id": "7722435347202089807", "kind": "ACTIVITY", "state": "NOT_YET", "start": 1798061405, "sport": 10}, {"id": "7", "kind": "ACTIVITY", "state": "FAILED", "start": 1798065005}, {"id": "4294967296", "kind": "ACTIVITY", "state": "ON_DEMAND", "start": 1, "record": 1540}], "cursor": "AgABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIw==", "more": true, "archive": "ARCHIVE_READY", "unread": 2}}},
+      "hex": "0a990108032294010a25093d2c1b0a34122c6b1001180120cddeb0d90628cbd00235efbeadde38830c40014840505e0a15094fa3e676089a2b6b1001180220ddfab0d906480a0a130907000000000000001001180320ed96b1d9060a1209000000000100000010011804200138840c122502000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223180120012802"
+    },
+    {
+      "name": "file list, empty and not the last",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 4, "files": {"cursor": "AgABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIw==", "more": true, "archive": "ARCHIVE_READY"}}},
+      "hex": "0a2f0804222b122502000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222318012001"
+    },
+    {
+      "name": "file list with no archive",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 4, "files": {"cursor": "AgABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIw==", "archive": "ARCHIVE_UNCLAIMED"}}},
+      "hex": "0a2d08042229122502000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232002"
+    },
+    {
+      "name": "file list, the longest",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 4294967295, "files": {"files": [{"id": "18446744073709551615", "kind": "ACTIVITY", "state": "ON_DEMAND", "start": 4294967295, "size": 4294967295, "crc32": 4294967295, "record": 4294967295, "synced": true, "sport": 4294967295, "subSport": 4294967295}, {"id": "18446744073709551615", "kind": "ACTIVITY", "state": "ON_DEMAND", "start": 4294967295, "size": 4294967295, "crc32": 4294967295, "record": 4294967295, "synced": true, "sport": 4294967295, "subSport": 4294967295}, {"id": "18446744073709551615", "kind": "ACTIVITY", "state": "ON_DEMAND", "start": 4294967295, "size": 4294967295, "crc32": 4294967295, "record": 4294967295, "synced": true, "sport": 4294967295, "subSport": 4294967295}, {"id": "18446744073709551615", "kind": "ACTIVITY", "state": "ON_DEMAND", "start": 4294967295, "size": 4294967295, "crc32": 4294967295, "record": 4294967295, "synced": true, "sport": 4294967295, "subSport": 4294967295}, {"id": "18446744073709551615", "kind": "ACTIVITY", "state": "ON_DEMAND", "start": 4294967295, "size": 4294967295, "crc32": 4294967295, "record": 4294967295, "synced": true, "sport": 4294967295, "subSport": 4294967295}], "cursor": "paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpQ==", "more": true, "archive": "ARCHIVE_FAILING", "unread": 4294967295}}},
+      "hex": "0ac10208ffffffff0f22b8020a3209ffffffffffffffff1001180420ffffffff0f28ffffffff0f35ffffffff38ffffffff0f400148ffffffff0f50ffffffff0f0a3209ffffffffffffffff1001180420ffffffff0f28ffffffff0f35ffffffff38ffffffff0f400148ffffffff0f50ffffffff0f0a3209ffffffffffffffff1001180420ffffffff0f28ffffffff0f35ffffffff38ffffffff0f400148ffffffff0f50ffffffff0f0a3209ffffffffffffffff1001180420ffffffff0f28ffffffff0f35ffffffff38ffffffff0f400148ffffffff0f50ffffffff0f0a3209ffffffffffffffff1001180420ffffffff0f28ffffffff0f35ffffffff38ffffffff0f400148ffffffff0f50ffffffff0f1228a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a51801200328ffffffff0f"
     },
     {
       "name": "read file",
-      "type": "wrist.sync.v1.ToWatch",
-      "json": { "id": 5, "readFile": { "id": 7, "offset": 448 } },
-      "hex": "08052a05080710c003"
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 5, "readFile": {"id": "7722567475750710333", "record": 1539, "offset": 448}},
+      "hex": "08052a0f093d2c1b0a34122c6b10830c18c003"
     },
     {
       "name": "file chunk",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 5, "chunk": { "data": "DhDZBw==" } } },
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "chunk": {"data": "DhDZBw=="}}},
       "hex": "0a0a08052a060a040e10d907"
     },
     {
-      "name": "not found",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 5, "error": { "code": "NOT_FOUND" } } },
-      "hex": "0a0608057a020806"
+      "name": "file chunk at the end",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "chunk": {}}},
+      "hex": "0a0408052a00"
+    },
+    {
+      "name": "last file chunk of one on demand",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "chunk": {"data": "DhDZBw==", "end": {"size": 43083, "crc32": 3735928559}}}},
+      "hex": "0a1508052a110a040e10d907120908cbd00215efbeadde"
     },
     {
       "name": "ack file",
-      "type": "wrist.sync.v1.ToWatch",
-      "json": { "id": 6, "ackFile": { "id": 7 } },
-      "hex": "080632020807"
+      "type": "wrist.sync.v2.ToWatch",
+      "json": {"id": 6, "ackFile": {"id": "7722567475750710333", "record": 1539, "size": 43083, "crc32": 3735928559}},
+      "hex": "08063215093d2c1b0a34122c6b10830c18cbd00225efbeadde"
     },
     {
       "name": "file acked",
-      "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 6, "acked": {} } },
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 6, "acked": {}}},
       "hex": "0a0408063200"
+    },
+    {
+      "name": "unsupported",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "UNSUPPORTED"}}},
+      "hex": "0a0608057a020801"
+    },
+    {
+      "name": "malformed error",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "MALFORMED"}}},
+      "hex": "0a0608057a020802"
+    },
+    {
+      "name": "protocol",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "PROTOCOL"}}},
+      "hex": "0a0608057a020803"
+    },
+    {
+      "name": "no hello",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "NO_HELLO"}}},
+      "hex": "0a0608057a020804"
+    },
+    {
+      "name": "busy",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "BUSY"}}},
+      "hex": "0a0608057a020805"
+    },
+    {
+      "name": "not found",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "NOT_FOUND"}}},
+      "hex": "0a0608057a020806"
+    },
+    {
+      "name": "differs",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "DIFFERS"}}},
+      "hex": "0a0608057a020807"
+    },
+    {
+      "name": "damaged",
+      "type": "wrist.sync.v2.FromWatch",
+      "json": {"reply": {"to": 5, "error": {"code": "DAMAGED"}}},
+      "hex": "0a0608057a020808"
     }
   ]
 }

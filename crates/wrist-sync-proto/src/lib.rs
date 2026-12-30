@@ -8,11 +8,12 @@
 //!
 //! Each side sends protobuf messages, [`ToWatch`] and [`FromWatch`], in [`frame`]s; the schema,
 //! `proto/wrist_sync.proto`, is what clients in other languages generate their code from and
-//! states the rules for growing it. [`link::Watch`] and [`link::Phone`] are the two ends of a
+//! states the rules for growing it and for a client's session. [`link::Watch`] and [`link::Phone`] are the two ends of a
 //! connection, built from those parts.
 //!
-//! `vectors/` holds encoded messages and frames beside what they decode to, for checking another
-//! implementation against this one.
+//! `vectors/` holds encoded messages and frames beside what they decode to, and what each end does
+//! when another program takes a connection over, for checking another implementation against this
+//! one.
 
 #![no_std]
 
@@ -34,13 +35,13 @@ pub mod link;
 #[rustfmt::skip]
 mod generated;
 
-pub use generated::wrist_::sync_::v1_::*;
+pub use generated::wrist_::sync_::v2_::*;
 pub use micropb;
 
 use micropb::{MessageDecode, MessageEncode, PbDecoder, PbEncoder};
 
 /// The protocol version this crate speaks.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// The sync service.
 pub const SERVICE: u128 = 0xE38A_0001_0971_4718_85F6_7E29_14DE_1C94;

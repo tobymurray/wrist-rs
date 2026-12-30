@@ -616,7 +616,8 @@ impl<C: Card> Archive<C> {
             && self.head.is_none_or(|h| !h.is_over(seq, start))
     }
 
-    fn is_held(&self, r: &Record) -> Result<(), Error<C::Error>> {
+    /// [`Error::NoSuchRecord`] for one let go, or of an area claimed anew since.
+    pub(crate) fn is_held(&self, r: &Record) -> Result<(), Error<C::Error>> {
         if r.whose == self.index.whose() && self.is_kept(r.seq, r.run.start) {
             Ok(())
         } else {

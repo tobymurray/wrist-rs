@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use wrist_sync_proto::frame::{
-    Dropped, Received, Receiver, RoomTooSmall, Sender, CONTINUES, HEADER, MORE, RESERVED,
+    Dropped, Received, Receiver, RoomTooSmall, Sender, CONTINUES, HEADER, MORE, RESERVED, START,
 };
 
 fn hex(s: &str) -> Vec<u8> {
@@ -85,8 +85,8 @@ fn receive_vectors() {
 }
 
 #[test]
-fn reserved_is_every_bit_but_the_two_flags() {
-    assert_eq!(RESERVED, !(MORE | CONTINUES));
+fn reserved_is_every_bit_but_the_flags() {
+    assert_eq!(RESERVED, !(MORE | CONTINUES | START));
 }
 
 #[test]

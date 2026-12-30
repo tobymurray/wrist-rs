@@ -8,7 +8,7 @@ description = "The phone-to-watch sync protocol of wrist-rs: protobuf messages, 
 
 [dependencies]
 heapless = { version = "0.9", default-features = false }
-micropb = { version = "0.8", default-features = false, features = ["encode", "decode", "container-heapless-0-9", "nesting-limit"] }
+micropb = { version = "0.8", default-features = false, features = ["encode", "decode", "container-heapless-0-9", "enable-64bit", "nesting-limit"] }
 
 [dev-dependencies]
 micropb-gen = "0.8"

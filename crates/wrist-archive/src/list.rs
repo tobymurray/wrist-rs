@@ -1,6 +1,10 @@
 //! Every workout the watch has: those the log has and does not know to be archived, then the
 //! archive's.
 
+use core::future::{pending, Future};
+use core::pin::pin;
+
+use embassy_futures::select::{select, Either};
 use embassy_futures::yield_now;
 
 use wrist_workout::marks::Area;
@@ -8,7 +12,7 @@ use wrist_workout::{Flash, Header, Log, Scanned, Standing, Summary, WorkoutId};
 
 use crate::archive::{Archive, Error, Record, What};
 use crate::card::Card;
-use crate::shared::{self, Listed, Shared};
+use crate::shared::{self, ErrorOf, Listed, Shared};
 
 /// The log as many tasks use it.
 pub trait Logged {
@@ -102,6 +106,32 @@ enum Look {
     Nothing,
     /// Nothing yet: it is the newest, and may be being written.
     NotYet,
+    /// It was not looked at in time.
+    Late,
+    /// The archive was claimed since, and is now this one.
+    Claimed(Area),
+}
+
+/// What `archive`, if it is `area` still, says of number `seq` before `late` is over.
+async fn look_by<S: Shared>(
+    archive: &S,
+    area: Area,
+    seq: u32,
+    late: impl Future<Output = ()> + Unpin,
+) -> Result<Look, ErrorOf<S>> {
+    let looked = async {
+        let mut a = archive.hold().await?;
+        let now = a.area().digest();
+        if now == area {
+            look(&mut a, seq).await
+        } else {
+            Ok(Look::Claimed(now))
+        }
+    };
+    match select(looked, late).await {
+        Either::First(looked) => looked,
+        Either::Second(()) => Ok(Look::Late),
+    }
 }
 
 async fn look<C: Card>(a: &mut Archive<C>, seq: u32) -> Result<Look, Error<C::Error>> {
@@ -158,6 +188,61 @@ impl Default for Cursor {
 }
 
 impl Cursor {
+    pub const LEN: usize = 37;
+
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; Self::LEN] {
+        let (place, after) = match self.place {
+            Place::Log(None) => (0, 0),
+            Place::Log(Some(id)) => (1, id.to_u64()),
+            Place::Carried => (2, 0),
+            Place::Archive => (3, 0),
+            Place::Alone(Status::Unclaimed, None) => (6, 0),
+            Place::Alone(Status::Unclaimed, Some(id)) => (7, id.to_u64()),
+            Place::Alone(_, None) => (4, 0),
+            Place::Alone(_, Some(id)) => (5, id.to_u64()),
+        };
+        let [a, b, c] = self.carried;
+        let mut bytes = [0; Self::LEN];
+        let numbers = [self.seq, a, b, c, self.stop];
+        let fields = [place]
+            .into_iter()
+            .chain(after.to_le_bytes())
+            .chain(self.area.0)
+            .chain(numbers.into_iter().flat_map(u32::to_le_bytes));
+        for (to, byte) in bytes.iter_mut().zip(fields) {
+            *to = byte;
+        }
+        bytes
+    }
+
+    /// `None` for bytes that [`Cursor::to_bytes`] does not give.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (&[place], rest) = bytes.split_first_chunk()?;
+        let (after, rest) = rest.split_first_chunk()?;
+        let (area, mut rest) = rest.split_first_chunk()?;
+        let mut numbers = [0; 5];
+        for n in &mut numbers {
+            let (bytes, after) = rest.split_first_chunk()?;
+            (*n, rest) = (u32::from_le_bytes(*bytes), after);
+        }
+        let [seq, a, b, c, stop] = numbers;
+        let after = u64::from_le_bytes(*after);
+        let place = match (place, after) {
+            (0, 0) if stop == 0 => Place::Log(None),
+            (1, _) if stop == 0 => Place::Log(Some(WorkoutId::from_u64(after)?)),
+            (2, 0) if stop == 0 => Place::Carried,
+            (3, 0) => Place::Archive,
+            (4, 0) => Place::Alone(Status::Failing, None),
+            (5, _) => Place::Alone(Status::Failing, Some(WorkoutId::from_u64(after)?)),
+            (6, 0) => Place::Alone(Status::Unclaimed, None),
+            (7, _) => Place::Alone(Status::Unclaimed, Some(WorkoutId::from_u64(after)?)),
+            _ => return None,
+        };
+        rest.is_empty().then_some(Self { place, area: Area(*area), seq, carried: [a, b, c], stop })
+    }
+
     const fn of(area: Area) -> Self {
         Self { place: Place::Log(None), area, seq: 0, carried: [0; CARRIED], stop: 0 }
     }
@@ -220,8 +305,8 @@ impl Page {
     }
 
     /// The archive cannot list its own: the log's part comes again, with those too.
-    fn fails<E>(&mut self, e: Error<E>) {
-        self.archive = e.into();
+    fn fails(&mut self, archive: Status) {
+        self.archive = archive;
         self.cursor.place = Place::Alone(self.archive, None);
         self.goes_on();
     }
@@ -237,6 +322,18 @@ impl Page {
 /// may be given again, as when it is archived between two pages, or the archive fails; none
 /// that stays on the watch from a list's first page to its last is left out.
 pub async fn page<L: Logged, S: Shared>(log: &L, archive: &S, from: Cursor) -> Option<Page> {
+    page_by(log, archive, from, pending()).await
+}
+
+/// As [`page`], but it waits for the card no longer than `late`. A record not looked at by then does
+/// not read, if the card had answered; if not, the archive fails.
+pub async fn page_by<L: Logged, S: Shared>(
+    log: &L,
+    archive: &S,
+    from: Cursor,
+    late: impl Future<Output = ()>,
+) -> Option<Page> {
+    let mut late = pin!(late);
     let mut p = Page {
         entries: [None; PAGE],
         cursor: from,
@@ -245,15 +342,16 @@ pub async fn page<L: Logged, S: Shared>(log: &L, archive: &S, from: Cursor) -> O
         standing: Standing::Unread,
     };
     if !matches!(from.place, Place::Alone(..)) {
-        match archive.hold().await {
-            Ok(a) => {
+        match select(archive.hold(), &mut late).await {
+            Either::First(Ok(a)) => {
                 p.standing = a.standing().unwrap_or(Standing::Nothing);
                 let area = a.area().digest();
                 if area != from.area {
                     p.cursor = Cursor::of(area);
                 }
             }
-            Err(e) => p.cursor.place = Place::Alone(e.into(), None),
+            Either::First(Err(e)) => p.cursor.place = Place::Alone(e.into(), None),
+            Either::Second(()) => p.cursor.place = Place::Alone(Status::Failing, None),
         }
     }
     let (after, by) = match p.cursor.place {
@@ -263,7 +361,7 @@ pub async fn page<L: Logged, S: Shared>(log: &L, archive: &S, from: Cursor) -> O
             (after, None)
         }
         Place::Carried | Place::Archive => {
-            archived(archive, &mut p).await;
+            archived(archive, &mut p, late).await;
             return name(log, p.cursor.area, &mut p.entries).await.then_some(p);
         }
     };
@@ -278,7 +376,7 @@ pub async fn page<L: Logged, S: Shared>(log: &L, archive: &S, from: Cursor) -> O
         p.ends();
     } else {
         p.cursor.place = Place::Carried;
-        archived(archive, &mut p).await;
+        archived(archive, &mut p, late).await;
         return name(log, p.cursor.area, &mut p.entries).await.then_some(p);
     }
     Some(p)
@@ -333,25 +431,40 @@ async fn name<L: Logged>(log: &L, area: Area, mut entries: &mut [Option<Entry>])
     .await
 }
 
-/// Goes on with `p` through the archive.
-async fn archived<S: Shared>(archive: &S, p: &mut Page) {
-    let area = p.cursor.area;
+/// Goes on with `p` through the archive, until `late`.
+async fn archived<S: Shared>(
+    archive: &S,
+    p: &mut Page,
+    mut late: impl Future<Output = ()> + Unpin,
+) {
+    let from = p.cursor;
+    let area = from.area;
+    // First, as a record that takes too long is then the one at fault.
+    let answers = async {
+        match archive.hold().await {
+            Ok(mut a) => {
+                if a.answers().await {
+                    Status::Ready
+                } else {
+                    Status::Failing
+                }
+            }
+            Err(e) => e.into(),
+        }
+    };
+    match select(answers, &mut late).await {
+        Either::First(Status::Ready) => {}
+        Either::First(status) => return p.fails(status),
+        Either::Second(()) => return p.fails(Status::Failing),
+    }
     if p.cursor.place == Place::Carried {
-        if p.room() < p.cursor.carried.iter().filter(|seq| **seq > 0).count() {
+        let carried = p.cursor.carried;
+        if p.room() < carried.iter().filter(|seq| **seq > 0).count() {
             return p.goes_on();
         }
-        for n in 0..CARRIED {
-            let Some(seq) = p.cursor.carried.get(n).copied().filter(|&seq| seq != 0) else {
-                continue;
-            };
-            let mut a = match archive.hold().await {
-                Ok(a) => a,
-                Err(e) => return p.fails(e),
-            };
-            if a.area().digest() != area {
-                return p.starts_again(a.area().digest());
-            }
-            match look(&mut a, seq).await {
+        p.cursor.place = Place::Archive;
+        for (n, seq) in carried.into_iter().enumerate().filter(|(_, seq)| *seq != 0) {
+            match look_by(archive, area, seq, &mut late).await {
                 Ok(Look::Is(entry)) => {
                     p.push(entry);
                     if matches!(entry, Entry::Archived(_)) {
@@ -360,23 +473,35 @@ async fn archived<S: Shared>(archive: &S, p: &mut Page) {
                 }
                 Ok(Look::Nothing) => p.cursor.let_go(seq),
                 Ok(Look::NotYet) => {}
-                Err(e) => return p.fails(e),
+                Ok(Look::Late) => {
+                    // The next list begins with those there was no time for.
+                    let left = carried.iter().skip(n).filter(|seq| **seq != 0);
+                    left.for_each(|seq| p.push(Entry::Unread(*seq)));
+                    p.cursor.carried.rotate_left(n.saturating_add(1));
+                    return p.goes_on();
+                }
+                Ok(Look::Claimed(now)) => return p.starts_again(now),
+                Err(e) => return p.fails(e.into()),
             }
-            drop(a);
             yield_now().await;
         }
-        p.cursor.place = Place::Archive;
     }
     let mut looks = 0;
     loop {
-        let mut a = match archive.hold().await {
-            Ok(a) => a,
-            Err(e) => return p.fails(e),
+        let numbers = match select(archive.hold(), &mut late).await {
+            Either::First(Ok(a)) => {
+                let now = a.area().digest();
+                if now != area {
+                    return p.starts_again(now);
+                }
+                a.numbers()
+            }
+            Either::First(Err(e)) => return p.fails(e.into()),
+            // Another has the archive, and the next page would be this one again.
+            Either::Second(()) if p.cursor == from => return p.fails(Status::Failing),
+            Either::Second(()) => return p.goes_on(),
         };
-        if a.area().digest() != area {
-            return p.starts_again(a.area().digest());
-        }
-        let Some(numbers) = a.numbers() else { return p.ends() };
+        let Some(numbers) = numbers else { return p.ends() };
         let seq = p.cursor.seq.saturating_add(1).max(*numbers.start());
         if seq > *numbers.end() || p.cursor.seq == u32::MAX {
             return p.ends();
@@ -385,7 +510,7 @@ async fn archived<S: Shared>(archive: &S, p: &mut Page) {
             return p.goes_on();
         }
         looks = looks.saturating_add(1);
-        match look(&mut a, seq).await {
+        match look_by(archive, area, seq, &mut late).await {
             Ok(Look::Is(entry)) => {
                 p.push(entry);
                 if !matches!(entry, Entry::Archived(_)) {
@@ -394,10 +519,16 @@ async fn archived<S: Shared>(archive: &S, p: &mut Page) {
             }
             Ok(Look::Nothing) => {}
             Ok(Look::NotYet) => return p.ends(),
-            Err(e) => return p.fails(e),
+            Ok(Look::Late) => {
+                p.push(Entry::Unread(seq));
+                p.cursor.carry(seq);
+                p.cursor.seq = seq;
+                return p.goes_on();
+            }
+            Ok(Look::Claimed(now)) => return p.starts_again(now),
+            Err(e) => return p.fails(e.into()),
         }
         p.cursor.seq = seq;
-        drop(a);
         yield_now().await;
     }
 }
@@ -480,7 +611,7 @@ pub async fn newest<L: Logged, S: Shared, const N: usize>(
     // Again if the archive is claimed meanwhile.
     'claimed: loop {
         let (area, standing, numbers) = match archive.hold().await {
-            Ok(a) => (a.area(), a.standing().unwrap_or(Standing::Nothing), a.numbers()),
+            Ok(a) => (a.area().digest(), a.standing().unwrap_or(Standing::Nothing), a.numbers()),
             Err(e) => return alone(log, e.into(), &[], 0).await,
         };
         let mut p = Newest::new(Status::Ready, standing);
@@ -491,16 +622,12 @@ pub async fn newest<L: Logged, S: Shared, const N: usize>(
         let mut unread = [None; N];
         let mut numbers = numbers.into_iter().flatten().rev();
         while let Some(seq) = numbers.next().filter(|_| left > 0) {
-            let looked = match archive.hold().await {
-                Ok(a) if a.area() != area => continue 'claimed,
-                Ok(mut a) => look(&mut a, seq).await,
-                Err(e) => Err(e),
-            };
-            match looked {
-                Ok(Look::Is(entry @ Entry::Unread(_))) => {
+            match look_by(archive, area, seq, pending()).await {
+                Ok(Look::Claimed(_)) => continue 'claimed,
+                Ok(Look::Is(Entry::Unread(_)) | Look::Late) => {
                     p.unread = p.unread.saturating_add(1);
                     if let Some(free) = unread.iter_mut().find(|e| e.is_none()) {
-                        *free = Some(entry);
+                        *free = Some(Entry::Unread(seq));
                     }
                 }
                 Ok(Look::Is(entry)) => left = left.saturating_sub(p.put(entry).into()),
@@ -509,7 +636,7 @@ pub async fn newest<L: Logged, S: Shared, const N: usize>(
             }
             yield_now().await;
         }
-        if !name(log, area.digest(), &mut unread).await {
+        if !name(log, area, &mut unread).await {
             return None;
         }
         for entry in unread.into_iter().flatten().filter(|e| e.header().is_some()) {

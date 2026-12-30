@@ -3,13 +3,15 @@
 //! and a cache that forgets what it said was done.
 
 use core::cell::{RefCell, RefMut};
-use core::ops::DerefMut;
+use core::ops::{DerefMut, Range};
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::format;
 use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
+
+use embassy_futures::yield_now;
 
 use crate::archive::Archive;
 use crate::card::{Card, Sector, SECTOR};
@@ -92,6 +94,11 @@ pub struct FakeCard {
     pub cache: usize,
     /// Writes a sector other than as told, once, after this many.
     pub misprint: Option<u32>,
+    /// How often each call waits before it does anything, and after, and one that fails besides.
+    pub waits: u32,
+    pub fails_after: u32,
+    /// The sectors of a write that has not ended.
+    writing: Option<Range<u32>>,
     /// Sectors written and read since the start, and calls to write that were not cut short.
     pub writes: u32,
     pub reads: u32,
@@ -190,6 +197,9 @@ impl FakeCard {
             cached: VecDeque::new(),
             cache: 0,
             misprint: None,
+            waits: 0,
+            fails_after: 0,
+            writing: None,
             writes: 0,
             reads: 0,
             calls: 0,
@@ -560,6 +570,40 @@ impl Card for FakeCard {
     type Error = Fault;
 
     async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), Fault> {
+        self.wait(self.waits).await;
+        let done = self.read_now(at, out);
+        self.wait(self.waits + if done.is_err() { self.fails_after } else { 0 }).await;
+        done
+    }
+
+    async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+        self.wait(self.waits).await;
+        let done = self.write_now(at, data);
+        self.writing = Some(at..at.saturating_add(u32::try_from(data.len()).unwrap_or(u32::MAX)));
+        self.wait(self.waits + if done.is_err() { self.fails_after } else { 0 }).await;
+        self.writing = None;
+        done
+    }
+}
+
+impl FakeCard {
+    async fn wait(&self, times: u32) {
+        for _ in 0..times {
+            yield_now().await;
+        }
+    }
+
+    /// A write dropped before its end has the power go while the card programs: what is about its
+    /// sectors is lost with them.
+    fn lose_dropped(&mut self) {
+        let Some(at) = self.writing.take() else { return };
+        for at in at.start / 4 * 4..at.end.next_multiple_of(4) {
+            self.spoil(at);
+        }
+    }
+
+    fn read_now(&mut self, at: u32, out: &mut [Sector]) -> Result<(), Fault> {
+        self.lose_dropped();
         self.show();
         let mut fault = if self.off {
             Some(Fault::Off)
@@ -596,7 +640,8 @@ impl Card for FakeCard {
         Err(fault)
     }
 
-    async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+    fn write_now(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+        self.lose_dropped();
         self.ready()?;
         let places = (at..self.sectors).zip(data);
         let was: Vec<[u8; SECTOR]> = places.map(|(x, _)| self.sector(x)).collect();
