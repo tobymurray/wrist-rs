@@ -256,6 +256,15 @@ eject it on macOS), then:
 It answers `already` if the eject has ended the drive. A workout finished while the drive is on is
 not on it, and may wait until it is off to be archived.
 
+Or over Bluetooth, from a computer the watch has paired with ([Bluetooth](#bluetooth)):
+
+```sh
+.venv/bin/python tools/wrist-sync.py --out workouts
+```
+
+It saves the workouts not yet in that folder. With `--ack` it also tells the watch that they are
+safely stored, so that it does not warn before it drops one.
+
 When the archive is full, a new workout takes the place of the oldest, and the log soon drops its own
 copies, so copy off what matters to you. `archive` says how much room is left, and
 `.venv/bin/python tools/wrist-cmd.py --follow "archive check"` reads every record: after a minute or

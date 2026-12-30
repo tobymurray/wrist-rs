@@ -151,7 +151,8 @@ FONT_LICENSES = ['OFL-Poppins.txt', 'OFL-AtkinsonHyperlegibleNext.txt']
 # The docs in release/ as the zip holds them, under these names; the tools beside them.
 PACKAGED_DOCS = {'INSTALL.md': 'START-HERE.md', 'NOTES.md': 'RELEASE-NOTES.md', 'NOTICES.md': 'NOTICES.md'}
 PACKAGED_TOOLS = ['wrist-update.py', 'wrist-cmd.py', 'wrist-time.py', 'wrist-crash.py', 'wrist_port.py',
-                  'wrist-ble.py', 'watch-backup.py', '60-wrist-rs.rules', 'requirements.txt', 'requirements-ble.txt']
+                  'wrist-ble.py', 'wrist-sync.py', 'wrist_sync_pb2.py',
+                  'watch-backup.py', '60-wrist-rs.rules', 'requirements.txt', 'requirements-ble.txt']
 REPOSITORY = 'https://github.com/tobymurray/wrist-rs'
 
 
@@ -283,7 +284,8 @@ def verify_archive(path, key, iv, debug=False):
                     'round-trip fingerprint mismatch')
             for name in ['START-HERE.md', 'LICENSE', 'NOTICES.md', 'RELEASE-NOTES.md', 'tools/requirements.txt',
                          'tools/wrist-update.py', 'tools/wrist-cmd.py', 'tools/wrist-time.py', 'tools/wrist-crash.py',
-                         'tools/wrist_port.py', 'tools/wrist-ble.py', 'tools/requirements-ble.txt', 'tools/60-wrist-rs.rules']:
+                         'tools/wrist_port.py', 'tools/wrist-ble.py', 'tools/wrist-sync.py', 'tools/wrist_sync_pb2.py',
+                         'tools/requirements-ble.txt', 'tools/60-wrist-rs.rules']:
                 require(name in names, 'missing user asset: ' + name)
             for font in FONT_LICENSES:
                 require(any(re.fullmatch(r'licenses/app/incised-text-[^/]+/Fonts/' + re.escape(font), n)

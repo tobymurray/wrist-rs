@@ -162,8 +162,9 @@ def bonded(details):
     return None if props is None or "Paired" not in props else bool(props["Paired"])
 
 
-def air_failure(kind, name=NAME, address=None, detail="", paired=None, linux=sys.platform.startswith("linux")):
-    """The one line a tool exits with when the console over the air cannot be reached."""
+def air_failure(kind, name=NAME, address=None, detail="", paired=None, linux=sys.platform.startswith("linux"),
+                sought=None):
+    """The one line a tool exits with when the watch cannot be reached over the air."""
     address = address or "<address>"
     forget = f"`bluetoothctl remove {address}`" if linux else f"forget {name} in this computer's Bluetooth settings"
     pair = (f"pair it from this computer's Bluetooth settings{f' (or `bluetoothctl pair {address}`)' if linux else ''} "
@@ -179,8 +180,8 @@ def air_failure(kind, name=NAME, address=None, detail="", paired=None, linux=sys
             return f"this computer's Bluetooth is off: turn it on{' (bluetoothctl power on)' if linux else ''}"
         return f"Bluetooth on this computer failed: {detail}"
     if kind == "not found":
-        return (f"no watch advertising as {name}: turn its radio on (Select on its Bluetooth page); "
-                f"if it is on, another phone or computer holds its one connection")
+        return (f"no watch advertising {sought or f'as {name}'}: turn its radio on (Select on its Bluetooth page); "
+                f"if it is on, another phone, computer or program holds its one connection")
     if kind == "not bonded":
         return f"this computer is not bonded to {name}: {pair}"
     refused = any(s in detail for s in ("Authentication", "PIN or Key Missing", "Insufficient", "NotPermitted",
@@ -199,6 +200,27 @@ def air_failure(kind, name=NAME, address=None, detail="", paired=None, linux=sys
 
 class LinkError(Exception):
     pass
+
+
+async def air_connect(find, name, sought=None, **client_arguments):
+    """Connect to the watch `find` scans for, by `sought` if not by `name`: the client, its device and
+    whether this host is bonded to it, None if the host does not say. LinkError with one line if it cannot."""
+    from bleak import BleakClient
+    try:
+        device = await find()
+    except Exception as e:
+        raise LinkError(air_failure("host", detail=f"{type(e).__name__}: {e}"))
+    if device is None:
+        raise LinkError(air_failure("not found", name, sought=sought))
+    paired = bonded(device.details)
+    if paired is False:
+        raise LinkError(air_failure("not bonded", name, device.address))
+    client = BleakClient(device, timeout=20, **client_arguments)
+    try:
+        await client.connect()
+    except Exception as e:
+        raise LinkError(air_failure("connect", name, device.address, f"{type(e).__name__}: {e}", paired))
+    return client, device, paired
 
 
 class UsbLink:
@@ -259,21 +281,9 @@ class AirLink:
             raise LinkError(f"the link to {self.name} dropped ({type(e).__name__}: {e}): run again") from e
 
     async def connect(self):
-        from bleak import BleakClient, BleakScanner
-        try:
-            device = await BleakScanner.find_device_by_name(self.name, timeout=15)
-        except Exception as e:
-            raise LinkError(air_failure("host", detail=f"{type(e).__name__}: {e}"))
-        if device is None:
-            raise LinkError(air_failure("not found", self.name))
-        paired = bonded(device.details)
-        if paired is False:
-            raise LinkError(air_failure("not bonded", self.name, device.address))
-        client = BleakClient(device, timeout=20)
-        try:
-            await client.connect()
-        except Exception as e:
-            raise LinkError(air_failure("connect", self.name, device.address, f"{type(e).__name__}: {e}", paired))
+        from bleak import BleakScanner
+        client, device, paired = await air_connect(
+            lambda: BleakScanner.find_device_by_name(self.name, timeout=15), self.name)
         self.client = client
         try:
             why = await air_attach(client, self.con)
