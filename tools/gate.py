@@ -1217,7 +1217,7 @@ class Gate:
         text = self.cmd('archive claim', 90, until='claimed', then=1)
         self.check(24, '[archive] claimed' in text or 'it is an archive already' in text, 'the archive is claimed')
         # The log's own workouts go there first.
-        text += self.cmd('', 30)
+        text += '\n' + self.cmd('', 30)
         begun = self.cmd('workout start', 30)
         text += '\n' + begun
         workout = started(begun)
@@ -1256,7 +1256,7 @@ class Gate:
             self.do(step, f'unmount {path}')
 
     def step26(self):
-        listed = self.workout_list() + self.cmd('archive captures', 10)
+        listed = '\n'.join([self.workout_list(), self.cmd('archive captures', 10)])
         verified = self.cmd('archive check', 600, until='[archive] checked: ', then=1)
         self.save('step26-archive.txt', '\n'.join([listed, verified]))
         found = checked(verified)
