@@ -37,8 +37,8 @@ def main():
 
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(1))
-    rfkill('block')
     try:
+        rfkill('block')
         mark(f'radio blocked for {a.seconds:g} s')
         time.sleep(a.seconds)
     finally:
