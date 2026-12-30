@@ -1,3 +1,4 @@
+use wrist_logic::pages::{LogicalButton, Press};
 use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, DAY, GRACE, LATE, REPEAT, Summary};
 use wrist_logic::time::zone::Zone;
 use wrist_logic::time::{civil_of_seconds, parse_civil, seconds_of, Civil};
@@ -159,11 +160,13 @@ fn the_register_round_trips_and_reads_as_documented() {
 }
 
 #[test]
-fn a_missed_alarm_is_seen_only_by_a_press_on_the_face() {
+fn a_missed_alarm_is_seen_by_a_press_on_the_face_but_the_rest_of_a_held_back() {
     let to = minute(at("2026-12-22 07:00:00"));
-    for missed in [false, true] {
-        assert_eq!(Checked { to, missed }.pressed(false), Checked { to, missed });
-        assert_eq!(Checked { to, missed }.pressed(true), Checked { to, missed: false });
+    for (button, long, missed) in LogicalButton::ALL.into_iter().flat_map(|b| [(b, false, false), (b, false, true), (b, true, false), (b, true, true)]) {
+        let press = Press { button, long };
+        assert_eq!(Checked { to, missed }.pressed(press, false), Checked { to, missed });
+        let kept = missed && press == Press { button: LogicalButton::Back, long: true };
+        assert_eq!(Checked { to, missed }.pressed(press, true), Checked { to, missed: kept }, "{press:?}");
     }
 }
 

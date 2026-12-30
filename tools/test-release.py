@@ -1025,7 +1025,7 @@ class GateScript(unittest.TestCase):
                 watch['out'].append('[button] held: restarting in 3 s; let go to cancel\n[button] let go: the reset is cancelled\n')
             elif 'Back held' in prompt:
                 watch['page'] = 'face'
-                watch['out'].append('[button] long press Back: 1000 ms\n[page] face\n')
+                watch['out'].append('[button] long press Back\n[page] face\n')
             elif m := re.search(r'a short press of (\w+): ', prompt):
                 if 'the ring' in prompt:
                     then = ('[alarm] dismissed by short press Down after 2 s; face lit for 3 s, page unchanged\n'

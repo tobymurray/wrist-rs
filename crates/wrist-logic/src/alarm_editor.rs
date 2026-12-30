@@ -109,6 +109,13 @@ impl Editor {
         if alarms.is_empty() { Self::Setting(Draft::NEW) } else { Self::List(ListRow::New) }
     }
 
+    /// Whether a short press of `button` changes no alarm and a hold of it does nothing, so it can be
+    /// given as the button goes down ([`crate::buttons::Buttons::sample`]).
+    #[must_use]
+    pub fn at_once(self, button: LogicalButton, alarms: &Alarms) -> bool {
+        self.press(Press { button, long: false }, alarms).1.is_none() && self.press(Press { button, long: true }, alarms) == (Some(self), None)
+    }
+
     /// Where `press` leads, `None` out of the editor, and what it does to `alarms`.
     #[must_use]
     pub fn press(self, press: Press, alarms: &Alarms) -> (Option<Self>, Option<Change>) {

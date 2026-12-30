@@ -31,7 +31,7 @@ use wrist_workout::{Ending, Error, Header, Log, Mark, NotAPrefix, Nonce, Pick, P
 
 use wrist_display::glass::pages::Clock;
 use wrist_logic::maybe::Maybe;
-use wrist_logic::pages::Press;
+use wrist_logic::pages::{LogicalButton, Press};
 use wrist_logic::tuning::{Change, Scope, Setting};
 use wrist_display::glass::workout::{Ready, Shown, UnderWay};
 use wrist_logic::haptic::Pattern;
@@ -342,6 +342,18 @@ fn room_left(plan: Plan) -> Option<u32> {
 /// What a start of `plan` would meet now.
 fn can_start(plan: Plan) -> Result<u32, Refusal> {
     start_check(room_left(plan), clock_set(), rower(plan.kind()))
+}
+
+/// Whether a press on the workout page for `kind` is given as the button goes down
+/// ([`Page::at_once`]).
+pub fn at_once(button: LogicalButton, now_ms: u64, kind: Kind) -> Option<bool> {
+    // A press on how a recording ended only sees it.
+    if rtc::end_noted().unseen().is_some() {
+        return Some(true);
+    }
+    let start = can_start(selected(kind));
+    let activity = activity().unwrap_or(Activity::new(kind));
+    on_page(|p, recorded| p.at_once(button, recorded, &activity, now_ms, start, offers_route(kind)))
 }
 
 /// `press`, made at `made_ms`, on the workout page for `kind`: what it did, the act it asked for

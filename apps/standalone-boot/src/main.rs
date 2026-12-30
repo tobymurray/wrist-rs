@@ -734,7 +734,7 @@ static INJECTED: AtomicU32 = AtomicU32::new(0);
 const PRESS_QUEUE: usize = 4;
 static PRESS_IN: Channel<CriticalSectionRawMutex, Sampled, PRESS_QUEUE> = Channel::new();
 
-/// Hand the button task a press, as if released after debouncing; false while the queue is full.
+/// Hand the button task a debounced press; false while the queue is full.
 pub fn inject_press(press: Press) -> bool {
     PRESS_IN.try_send(Sampled::Press(press)).is_ok()
 }
@@ -995,32 +995,32 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
     // The light's end while a workout's menu or a start's warning holds it.
     let mut menu_lit: Option<Instant> = None;
     let mut compare_lit = false;
-    // When the hold began, and an injected one if it may scroll.
-    let mut held_from = 0;
+    // When the hold began and whether the face was lit, and when an injected one did if it may scroll.
+    let (mut held_from, mut held_lit) = (0, false);
     let mut injected_from = None;
     loop {
         watchdog::refresh();
         let down = buttons_down();
-        if !buttons.held() {
-            held_from = now_ms();
+        let was_held = buttons.held();
+        if !was_held {
+            (held_from, held_lit) = (now_ms(), lcd::light_on());
         }
-        match buttons.sample(down, settings::worn(), scrolls(held_from)) {
+        let free = scrolls(held_from);
+        match buttons.sample(down, settings::worn(), free, |button| free && at_once(button)) {
             Sampled::Nothing => {}
+            Sampled::Down => light_early(&mut light_until),
             Sampled::Press(press) => {
                 if !press.long {
                     PRESSES.fetch_add(1, Ordering::Relaxed);
                 }
-                on_press(uart, press, Pushed { down_ms: held_from, made_ms: now_ms().saturating_sub(buttons.pressed_ms_ago()) }, false, &mut light_until, compare_lit);
+                let now = now_ms();
+                let pushed = Pushed { down_ms: now.saturating_sub(buttons.down_ms_ago()), made_ms: now.saturating_sub(buttons.pressed_ms_ago()), lit: held_lit };
+                on_press(uart, press, pushed, false, &mut light_until, compare_lit);
             }
             Sampled::Repeat(button) => on_repeat(uart, button, &mut light_until),
             Sampled::Countdown(left) => {
-                backlight(true);
                 light_until = None;
-                show_countdown(Some(left));
-                haptic::start(wrist_logic::haptic::Pattern::Tap);
-                uart.write_str("[button] held: restarting in ");
-                uart.write_u32(left);
-                uart.write_line(" s; let go to cancel");
+                on_countdown(uart, left);
             }
             Sampled::Cancelled => {
                 light_until = Some(Instant::now() + Duration::from_secs(3));
@@ -1072,6 +1072,8 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         // face waits for its light's end like any other timer.
         if buttons.held() {
             Timer::after_millis(SAMPLE_MS).await;
+        } else if was_held {
+            Timer::after(SETTLE).await;
         } else {
             let feed = Instant::now() + FEED;
             let until = light_until.map_or(feed, |off| off.min(feed));
@@ -1083,6 +1085,39 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
             }
         }
     }
+}
+
+/// A hold's countdown to the reset, at `left` whole seconds.
+fn on_countdown(uart: Uart, left: u32) {
+    backlight(true);
+    show_countdown(Some(left));
+    haptic::start(wrist_logic::haptic::Pattern::Tap);
+    uart.write_str("[button] held: restarting in ");
+    uart.write_u32(left);
+    uart.write_line(" s; let go to cancel");
+}
+
+/// Lights the face, or keeps it lit, as a button goes down whose press is given later. One switched
+/// on from the console is left as it is.
+fn light_early(light_until: &mut Option<Instant>) {
+    if light_until.is_some() || !lcd::light_on() {
+        backlight(true);
+        *light_until = (*light_until).max(Some(Instant::now() + LIT_FOR));
+    }
+}
+
+/// How long the buttons go unread after a release: the contacts bounce as they part, and a bounce
+/// could be given as another press.
+const SETTLE: Duration = Duration::from_millis(25);
+
+/// Whether a press of `button` is given as it goes down.
+fn at_once(button: wrist_logic::pages::LogicalButton) -> bool {
+    let (now, recording) = (now_ms(), workout::recording());
+    NAV.lock(|n| n.get()).at_once(button, now, pairing(), recording, |taker| match taker {
+        Taker::AlarmEditor => Some(alarm::at_once(button)),
+        Taker::Workout => workout::at_once(button, now, workout_sport()),
+        _ => None,
+    })
 }
 
 /// A comparison's digits came up or went with no press: the button task has the light to hold or
@@ -1145,6 +1180,7 @@ fn keep_up(page: Page) {
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm or a recording's
 /// end seen, the light, and the pages' move. `compare_lit`: the light is a comparison's ([`compare_light`]), not the console's to turn off.
 fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_until: &mut Option<Instant>, compare_lit: bool) {
+    glass::pressed(Instant::now());
     wake_display();
     if RESTART.swap(0, Ordering::Relaxed) != 0 {
         *light_until = Some(Instant::now() + LIT_FOR);
@@ -1163,15 +1199,14 @@ fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_unti
         wake_display();
         return;
     }
-    if alarm::seen(page_up() == Page::Face) {
+    if alarm::seen(press, page_up() == Page::Face) {
         uart.write_line("[alarm] the missed alarm seen");
     }
-    let lit = lcd::light_on();
     uart.write_str(if injected { "[button] injected " } else { "[button] " });
     uart.write_str(if press.long { "long press " } else { "short press " });
     uart.write_str(press.button.label());
     if press.long {
-        uart.write_line(": no light");
+        uart.write_line("");
     } else if NAV.lock(|n| n.get().comparing()) {
         uart.write_line(": lit by the comparison");
     } else if light_until.is_none() && lcd::light_on() && !compare_lit {
@@ -1182,7 +1217,7 @@ fn on_press(uart: Uart, press: Press, pushed: Pushed, injected: bool, light_unti
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_line(": face lit for 3 s");
     }
-    move_by(uart, press, pushed, lit);
+    move_by(uart, press, pushed);
 }
 
 /// A held Up or Down's next step, its first having been a press: the pages' move, and a light the
@@ -1192,25 +1227,27 @@ fn on_repeat(uart: Uart, button: wrist_logic::pages::LogicalButton, light_until:
     if light_until.is_some() {
         *light_until = Some(Instant::now() + LIT_FOR);
     }
-    move_by(uart, Press { button, long: false }, Pushed::at(now_ms()), lcd::light_on());
+    move_by(uart, Press { button, long: false }, Pushed { lit: false, ..Pushed::at(now_ms()) });
 }
 
 /// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),
-/// which for a long one is after its wait.
+/// which for a long one is after its wait. `lit`: the face was as the hold began, so what it said
+/// was read; never for a hold's next steps, whose first may have lit it.
 #[derive(Clone, Copy)]
 struct Pushed {
     down_ms: u64,
     made_ms: u64,
+    lit: bool,
 }
 
 impl Pushed {
-    const fn at(ms: u64) -> Self {
-        Self { down_ms: ms, made_ms: ms }
+    fn at(ms: u64) -> Self {
+        Self { down_ms: ms, made_ms: ms, lit: lcd::light_on() }
     }
 }
 
-/// The pages' move for a press made with the face `lit` or not.
-fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms }: Pushed, lit: bool) {
+/// The pages' move for a press.
+fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms, lit }: Pushed) {
     let (now, pairing, recording) = (now_ms(), pairing(), workout::recording());
     let Arrival { left, up, taker } = nav(|n| n.arrive(press, down_ms, now, pairing, recording));
     if let Some(left) = left {
@@ -1284,12 +1321,59 @@ fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms }: Pushed, lit: b
     }
 }
 
+/// The charge and the power input.
+struct Readings {
+    power: power::Sampler,
+    shown: wrist_logic::power::ShownCharge,
+    charge: ChargeNow,
+    n: u32,
+    /// When the next is due on USB; on battery the gauge is read with each new minute.
+    next: Instant,
+}
+
+impl Readings {
+    fn new() -> Self {
+        Self {
+            power: power::Sampler::new(),
+            shown: wrist_logic::power::ShownCharge::new(),
+            charge: ChargeNow::default(),
+            n: 0,
+            next: Instant::now(),
+        }
+    }
+
+    /// Takes those due, true if any was. `opened`: the battery page just was, and on battery
+    /// would otherwise show a reading up to a minute old.
+    async fn take(&mut self, uart: Uart, line_low: bool, new_minute: bool, opened: bool) -> bool {
+        const EVERY: Duration = Duration::from_secs(10);
+        let mut taken = false;
+        if self.power.due(line_low, new_minute) {
+            if let Some(bus) = pmic::BUS.lock().await.as_mut() {
+                self.power.service(bus).await;
+                taken = true;
+            }
+        }
+        if opened || if power::on_battery() { new_minute } else { Instant::now() >= self.next } {
+            self.next = Instant::now() + EVERY;
+            self.n = self.n.wrapping_add(1);
+            if let Some(bus) = pmic::BUS.lock().await.as_mut() {
+                self.charge = read_power(uart, bus, self.n, &mut self.shown).await;
+                taken = true;
+            }
+        }
+        taken
+    }
+
+    /// When the next is due but for the minute's turn.
+    fn next(&self, line_low: bool) -> Option<Instant> {
+        self.power.next(line_low).into_iter().chain((!power::on_battery()).then_some(self.next)).min()
+    }
+}
+
 #[embassy_executor::task]
 async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
-    /// On USB; on battery the gauge is read with each new minute's face.
-    const READING: Duration = Duration::from_secs(10);
     let uart = Uart::best_effort();
-    let mut power = power::Sampler::new();
+    let mut readings = Readings::new();
     // `None` while the display slot holds another module.
     let mut panel: Option<lcd::Lcd> = None;
     if !modules::allowed(modules::Slot::View) {
@@ -1297,10 +1381,6 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
     }
     let fb = FRAMEBUFFER.take();
     let scenes = SCENES.take();
-    let mut n: u32 = 0;
-    let mut next_reading = Instant::now();
-    let mut charge = ChargeNow::default();
-    let mut shown = wrist_logic::power::ShownCharge::new();
     let mut last_minute = None;
     let mut shown_page = Page::Face;
     // `None` forces the next frame.
@@ -1309,6 +1389,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
     loop {
         // Reset before reading the state it announces, so a request during this pass is not lost.
         DISPLAY_WAKE.reset();
+        let pressed = glass::take_press();
         if panel.is_none() && modules::allowed(modules::Slot::View) {
             let mut started = unsafe { lcd::Lcd::init() };
             started.start().await;
@@ -1324,24 +1405,15 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         if new_minute && minute.is_multiple_of(60) {
             drawn = None;
         }
-        if power.due(pwr_int.is_low(), new_minute) {
-            if let Some(bus) = pmic::BUS.lock().await.as_mut() {
-                power.service(bus).await;
-            }
-        }
         show_held();
         let nav = nav_now().0;
         let page = nav.page();
-        let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
-        // A page opened on battery would otherwise show a reading up to a minute old.
-        if reading_due || (page == Page::Battery && shown_page != Page::Battery) {
-            next_reading = Instant::now() + READING;
-            n = n.wrapping_add(1);
-            if let Some(bus) = pmic::BUS.lock().await.as_mut() {
-                charge = read_power(uart, bus, n, &mut shown).await;
-            }
+        let opened = page != core::mem::replace(&mut shown_page, page);
+        // A press sees its page first and the readings after; else one frame has both.
+        if pressed.is_none() {
+            readings.take(uart, pwr_int.is_low(), new_minute, page == Page::Battery && opened).await;
         }
-        let workout = page.records().then(|| workout::view(now_ms(), workout_sport(), charge.pct));
+        let workout = page.records().then(|| workout::view(now_ms(), workout_sport(), readings.charge.pct));
         let restart = restart_screen();
         // A new turn rewrites every line.
         let now_turned = Rotation::of(settings::worn());
@@ -1351,20 +1423,25 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(&nav, charge, workout.as_ref().map(|(shown, _)| shown), restart, rotation);
+            let (composed, short) = compose_page(&nav, readings.charge, workout.as_ref().map(|(shown, _)| shown), restart, rotation);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
-            show(panel, fb, scenes, uart, &mut drawn, (&composed, short), rotation).await;
+            let sending = show(panel, fb, scenes, uart, &mut drawn, (&composed, short), rotation).await;
+            if let Some((at, sending)) = pressed.zip(sending) {
+                glass::answered(at, sending);
+            }
             if restart.is_some() { RESTART_SHOWN.signal(()) }
         }
-        shown_page = page;
         if panel.is_some() { panel_dma::between_frames(uart) }
         if glass::dump_wanted() {
             glass::dump(fb, panel.is_some()).await;
         }
+        if pressed.is_some() && readings.take(uart, pwr_int.is_low(), new_minute, page == Page::Battery && opened).await {
+            continue;
+        }
         let line_low = pwr_int.is_low();
-        let own = [workout.and_then(|(_, at)| at).map(Instant::from_millis), power.next(line_low)];
-        let due = next_frame(own.into_iter().flatten().chain((!power::on_battery()).then_some(next_reading)));
+        let own = [workout.and_then(|(_, at)| at).map(Instant::from_millis), readings.next(line_low)];
+        let due = next_frame(own.into_iter().flatten());
         let input_changed = async {
             if line_low {
                 core::future::pending::<()>().await;
@@ -1483,7 +1560,8 @@ fn compose_page(nav: &Nav, charge: ChargeNow, workout: Option<&Shown>, restart: 
     }
 }
 
-/// `scenes[0]` lays out `drawn` while it is `Some`.
+/// `scenes[0]` lays out `drawn` while it is `Some`. Returns when the frame began to be sent, `None`
+/// if nothing changed.
 async fn show(
     panel: &mut lcd::Lcd,
     fb: &mut [u8],
@@ -1492,10 +1570,10 @@ async fn show(
     drawn: &mut Option<Glass>,
     (composed, short): (&Glass, pages::Short),
     rotation: Rotation,
-) {
+) -> Option<Instant> {
     if drawn.as_ref() == Some(composed) {
         glass::UNCHANGED.fetch_add(1, Ordering::Relaxed);
-        return;
+        return None;
     }
     if short != 0 {
         uart.write_str("[glass] lines cut short: ");
@@ -1524,6 +1602,7 @@ async fn show(
         embassy_futures::yield_now().await;
     }
     let start = glass::now_ms();
+    let sending = Instant::now();
     let (columns, write) = panel.write_frame(fb, &changed, rotation).await;
     cost.write = glass::Step { total: write.busy, longest: write.longest };
     let ms = glass::now_ms().saturating_sub(start);
@@ -1535,6 +1614,7 @@ async fn show(
     glass::FRAMES.fetch_add(1, Ordering::Relaxed);
     glass::LAST_FRAME_MS.store(ms, Ordering::Relaxed);
     glass::note_max(&glass::MAX_FRAME_MS, ms);
+    Some(sending)
 }
 
 fn elapsed_us(t: Instant) -> u32 {

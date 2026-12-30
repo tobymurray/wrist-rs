@@ -14,7 +14,7 @@ use embassy_time::{Duration, Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
 use wrist_logic::alarm_editor::{Change, Editor, ListRow, View};
 use wrist_logic::haptic::{Pattern, ALARM_FOR_MS};
-use wrist_logic::pages::Press;
+use wrist_logic::pages::{LogicalButton, Press};
 use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, Summary, DAY};
 use wrist_settings::alarms::Store;
 
@@ -115,6 +115,11 @@ pub fn summary() -> Summary {
 /// The editor from its start.
 pub fn open_editor() {
     ALARMS.lock(|a| EDITOR.lock(|e| e.set(Editor::open(&a.borrow()))));
+}
+
+/// Whether a press on the editor's page is given as the button goes down ([`Editor::at_once`]).
+pub fn at_once(button: LogicalButton) -> bool {
+    ALARMS.lock(|a| EDITOR.lock(|e| e.get()).at_once(button, &a.borrow()))
 }
 
 /// A press on the editor's page: false when it leaves the editor.
@@ -297,8 +302,8 @@ pub fn dismiss() -> Option<Duration> {
 }
 
 /// The button task's, for any other press, the face up or not: true when it saw a missed alarm.
-pub fn seen(on_face: bool) -> bool {
-    let Some((c, after)) = rtc::checked().map(|c| (c, c.pressed(on_face))) else { return false };
+pub fn seen(press: Press, on_face: bool) -> bool {
+    let Some((c, after)) = rtc::checked().map(|c| (c, c.pressed(press, on_face))) else { return false };
     if after == c {
         return false;
     }

@@ -89,9 +89,12 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    dark. Back goes back one step, with the row opened still marked, and holding Back a second returns
    to the face. Select on the face opens the sport list (`[page] sports`).
    Left on the battery, the face comes back within 30 s.
-   Hold Down on the face: after half a second the glances go by, eight a second, until it is let go. Then the same
-   setting an alarm's minute, and held on, the countdown starts at 7 s; let go to cancel.
-   `cmd "press down hold 5"` does five steps. On a watch with the GPS module,
+   Hold Down on the face: the first glance comes at once, and after half a second they go by, eight
+   a second, until it is let go. Then the same setting an alarm's minute, and held on, the countdown
+   starts at 7 s; let go to cancel. `cmd "press down hold 5"` does five steps. Hold Up on the face:
+   the utilities are up at once, before the half second. With `ble`, Select held a second on the face
+   opens the last sport, without the list first, and held on Bluetooth in the utilities opens its
+   page and does not open pairing. On a watch with the GPS module,
    `cmd "set cardio gps on"`; after the next reset `cmd "set cardio gps"` still says
    `gps on, default off`; then `cmd "set cardio default"`. The alarm, worn:
    `cmd "alarm test"` rings it, `[alarm] ringing`, the face lit and showing `alarm`, the motor

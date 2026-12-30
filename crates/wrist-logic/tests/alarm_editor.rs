@@ -226,3 +226,22 @@ fn moving_the_hour_leaves_the_minute() {
     w.short(&[Down, Select, Down, Select, Up]);
     assert_eq!((w.draft().field, w.draft().at), (Field::Hour, 8 * 60 + 45));
 }
+
+#[test]
+fn only_a_press_that_changes_an_alarm_waits_for_its_release() {
+    let mut alarms = Alarms::new();
+    alarms.set(Alarm::new(1, 0, Days::ONCE).unwrap());
+    let setting = |field| Editor::Setting(Draft { of: None, at: 420, days: Days::ONCE, field });
+    for (editor, select) in [
+        (Editor::List(ListRow::New), true),
+        (Editor::List(ListRow::At(60)), true),
+        (Editor::Chosen(60, Choice::Edit), true),
+        (Editor::Chosen(60, Choice::Turn), false),
+        (Editor::Chosen(60, Choice::Delete), false),
+        (setting(Field::Hour), true),
+        (setting(Field::Minute), true),
+        (setting(Field::Days), false),
+    ] {
+        assert_eq!([Up, Down, Back, Select].map(|b| editor.at_once(b, &alarms)), [true, true, true, select], "{editor:?}");
+    }
+}
