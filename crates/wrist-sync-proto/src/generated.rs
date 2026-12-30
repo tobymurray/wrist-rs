@@ -3746,7 +3746,8 @@ pub mod wrist_ {
                     size
                 }
             }
-            /// Files became `READY` since the client last listed them, or since it connected.
+            /// Files became `READY` since the client's last list began, whatever came of that list, or since its
+            /// `Hello`. That list may have given them already.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct FilesChanged {}
             impl FilesChanged {}
@@ -3945,7 +3946,8 @@ pub mod wrist_ {
                 pub const Ready: Self = Self(1);
                 /// The watch has none: files stay `NOT_YET`.
                 pub const Unclaimed: Self = Self(2);
-                /// It does not answer: files in it are not listed, and this list says nothing of them.
+                /// It does not answer: files in it are not listed, and this list says nothing of them. No event says
+                /// that it answers again: list again later.
                 pub const Failing: Self = Self(3);
             }
             impl core::default::Default for Archive {

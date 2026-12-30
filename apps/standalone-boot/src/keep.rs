@@ -22,7 +22,7 @@ use wrist_workout::{Kept, Summary};
 use crate::archive::{self, Area, Error, WORKOUTS};
 use crate::bank2::{FAILURES, WORKOUT_LOG};
 use crate::uart::Uart;
-use crate::{disk, drive, rtc, workout};
+use crate::{ble, disk, drive, rtc, workout};
 
 static WOKEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -151,7 +151,11 @@ pub async fn run() -> ! {
         let mut tried = 1;
         let again = loop {
             let mut failed = Failed { count: 0, last: Text::EMPTY };
-            let again = all(&mut unit, &mut failed, &mut refused, uart).await;
+            let mut fresh = false;
+            let again = all(&mut unit, &mut failed, &mut refused, &mut fresh, uart).await;
+            if fresh {
+                ble::files::changed();
+            }
             failed.save(uart).await;
             pinned |= again.unpinned;
             if !again.later || tried == TRIES {
@@ -164,8 +168,8 @@ pub async fn run() -> ! {
     }
 }
 
-/// One pass over the log; when to make it again.
-async fn all(unit: &mut Unit, failed: &mut Failed, refused: &mut bool, uart: Uart) -> Again {
+/// One pass over the log, and whether it archived any; when to make it again.
+async fn all(unit: &mut Unit, failed: &mut Failed, refused: &mut bool, fresh: &mut bool, uart: Uart) -> Again {
     let mut held = WORKOUTS.hold().await.map(drop);
     if held == Err(Error::Unclaimed) && !*refused {
         held = claim(false, unit, quiet, uart).await.and_then(|there| {
@@ -203,6 +207,7 @@ async fn all(unit: &mut Unit, failed: &mut Failed, refused: &mut bool, uart: Uar
         let _ = write!(out, "[archive] workout {} ", s.header.nonce);
         let _ = match kept {
             Ok(kept) => {
+                *fresh = true;
                 let told = if workout::mark_kept(s, kept).await { "" } else { ", but the log was not told" };
                 write!(out, "kept as {} in {} ms{told}", kept.seq, started.elapsed().as_millis())
             }

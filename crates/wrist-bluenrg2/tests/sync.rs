@@ -7,7 +7,7 @@ use wrist_bluenrg2::wake::ble::server::{CONTROL, EVENTS};
 use wrist_bluenrg2::wake::ble::sync::{FileRequest, Owed, Sessions};
 use wrist_bluenrg2::INFO;
 use wrist_sync_proto::link::{Incoming, Phone, Serves};
-use wrist_sync_proto::{ErrorCode, FileList, Hello, ListFiles, Ping, Reply_, ToWatch_, PROTOCOL};
+use wrist_sync_proto::{ErrorCode, Event_, FileList, FilesChanged, Hello, ListFiles, Ping, Reply_, ToWatch_, PROTOCOL};
 
 const ROOM: usize = 20;
 const SUCCESS: Result<u8, Unanswered> = Ok(0x00);
@@ -593,4 +593,27 @@ fn a_request_let_go_of_is_answered_busy_and_none_twice() {
         };
         assert_eq!(incoming(&mut phone), [Incoming::Reply { to, body }]);
     }
+}
+
+#[test]
+fn each_phone_in_session_is_told_that_files_changed() {
+    let (mut s, mut sync) = (up(), serving());
+    connect(&mut s, 200, 1);
+    connect(&mut s, 210, 2);
+    sync.files_changed(s.state());
+    let mut phones = [greeted_on(&s, &mut sync, 1), greeted_on(&s, &mut sync, 2)];
+    assert!(!sync.pending(s.state()), "a phone lists when it connects");
+
+    sync.files_changed(s.state());
+    phones[0].request(ToWatch_::Request::ListFiles(from(0))).unwrap();
+    send(&mut sync, s.state(), &mut phones[0], handle(1));
+    let Some(FileRequest::List(ticket, _)) = sync.take(s.state()) else { panic!() };
+    deliver(&mut sync, s.state(), &mut phones[1], handle(2));
+    let changed = Incoming::Event(Event_::Body::FilesChanged(FilesChanged {}));
+    assert_eq!(incoming(&mut phones[1]), [changed]);
+
+    assert!(!sync.pending(s.state()), "the list has them");
+    sync.reply(s.state(), ticket.answer(Err(ErrorCode::Busy)));
+    deliver(&mut sync, s.state(), &mut phones[0], handle(1));
+    assert!(matches!(incoming(&mut phones[0])[..], [Incoming::Reply { .. }]), "it asks again");
 }

@@ -14,8 +14,8 @@ use crate::frame::{
 };
 use crate::{
     decode, encode, AckFile, Error, ErrorCode, Event, Event_, FileAcked, FileChunk, FileList,
-    FromWatch, FromWatch_, Hello, HelloReply, ListFiles, Malformed, Pong, ReadFile, Reply, Reply_,
-    ToWatch, ToWatch_, PROTOCOL,
+    FilesChanged, FromWatch, FromWatch_, Hello, HelloReply, ListFiles, Malformed, Pong, ReadFile,
+    Reply, Reply_, ToWatch, ToWatch_, PROTOCOL,
 };
 
 /// The most bytes any message encodes to, by the schema's rule; each end takes messages this long.
@@ -31,11 +31,12 @@ const _: () = assert!(MAX_TO_WATCH <= MAX_MESSAGE && MAX_FROM_WATCH <= MAX_MESSA
 /// whose last frame was delivered and reported refused.
 const OUTBOX: usize = 2 * QUEUE + 1;
 
-/// The `ToWatch.request` field numbers a [`Watch`] always handles, those [`Serves::files`] adds,
-/// and the `Event.body` field numbers it sends.
+/// The `ToWatch.request` field numbers a [`Watch`] always handles and those [`Serves::files`] adds,
+/// and the `Event.body` field numbers it always sends and those [`Serves::files`] adds.
 const SESSION_FIELDS: [u32; 2] = [2, 3];
 const FILE_FIELDS: [u32; 3] = [4, 5, 6];
 const EVENT_FIELDS: [u32; 1] = [15];
+const CHANGE_FIELDS: [u32; 1] = [1];
 
 const fn max_size(size: Result<usize, &str>) -> usize {
     match size {
@@ -295,11 +296,11 @@ impl Answer for FileAcked {
     }
 }
 
-/// The requests past `Hello` and `Ping` a firmware answers; a [`Watch`] answers the rest
-/// `UNSUPPORTED` itself, and its `HelloReply` names only these.
+/// What a firmware does past `Hello` and `Ping`, as its `HelloReply` names it; a [`Watch`] answers
+/// the requests not served `UNSUPPORTED` itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Serves {
-    /// `ListFiles`, `ReadFile` and `AckFile`.
+    /// `ListFiles`, `ReadFile` and `AckFile`, and `FilesChanged` by [`Watch::files_changed`].
     pub files: bool,
 }
 
@@ -335,6 +336,8 @@ pub struct Watch {
     receiver: Receiver<MAX_MESSAGE>,
     outbox: Outbox<MAX_FROM_WATCH>,
     requests: Deque<Request, QUEUE>,
+    /// Files changed, and the phone is yet to be told or to begin a list.
+    changed: bool,
 }
 
 impl Watch {
@@ -350,12 +353,14 @@ impl Watch {
             receiver: Receiver::new(),
             outbox: Outbox::new(Sender::starting_at(0), false),
             requests: Deque::new(),
+            changed: false,
         }
     }
 
     /// Takes one write to the control characteristic, which came at `now`, for [`ReplyTo::at`].
     pub fn receive(&mut self, now: u64, write: &[u8], mut discarded: impl FnMut(Discarded)) {
-        let Self { id: watch, firmware, serves, greeted, receiver, outbox, requests } = self;
+        let Self { id: watch, firmware, serves, greeted, receiver, outbox, requests, changed } =
+            self;
         receiver.receive(write, |received| {
             let answer = match received {
                 Received::Dropped(d @ Dropped::TooLong { .. }) => {
@@ -374,6 +379,7 @@ impl Watch {
                         *watch = WATCHES.fetch_add(1, Ordering::Relaxed);
                         requests.clear();
                         outbox.start_over();
+                        *changed = false;
                         *greeted = !matches!(answer, Reply_::Body::Error(_));
                         if !outbox.push(&reply(id, answer), Kind::Hello) {
                             discarded(Discarded::Overflow);
@@ -410,7 +416,18 @@ impl Watch {
 
     /// The oldest request not yet taken.
     pub fn next_request(&mut self) -> Option<Request> {
-        self.requests.pop_front()
+        let request = self.requests.pop_front();
+        if matches!(request, Some(Request::ListFiles(..))) {
+            // What changed until now is in the list; a client whose list fails asks again.
+            self.changed = false;
+        }
+        request
+    }
+
+    /// Files became `READY`, and a list begun now would give them. A phone that has said `Hello` is
+    /// told once, however often this is said, unless it begins a list first.
+    pub fn files_changed(&mut self) {
+        self.changed |= self.greeted && self.serves.files;
     }
 
     /// Queues the answer to a request: what it asked for, or why not.
@@ -490,7 +507,14 @@ impl Watch {
         out: &mut [u8],
         send: impl FnOnce(&[u8]) -> Result<(), E>,
     ) -> Result<bool, TransmitError<E>> {
+        self.say_changed();
         self.outbox.transmit(out, send)
+    }
+
+    /// Queues that files changed, if there is room; if not, what fills it goes first.
+    fn say_changed(&mut self) {
+        let said = event(Event_::Body::FilesChanged(FilesChanged {}));
+        self.changed = self.changed && !self.outbox.push(&said, Kind::Event);
     }
 
     /// Writes the next frame into `out`, sized to what one notification carries, for a transport
@@ -502,6 +526,7 @@ impl Watch {
     /// [`RoomTooSmall`] if `out` leaves no byte after a frame header, or is shorter than the frame
     /// handed out.
     pub fn frame(&mut self, out: &mut [u8]) -> Result<Option<usize>, RoomTooSmall> {
+        self.say_changed();
         self.outbox.frame(out)
     }
 
@@ -513,7 +538,7 @@ impl Watch {
     /// Whether a frame waits to be sent.
     #[must_use]
     pub fn pending(&self) -> bool {
-        !self.outbox.queue.is_empty()
+        self.changed || !self.outbox.queue.is_empty()
     }
 }
 
@@ -568,11 +593,16 @@ fn greet(hello: &Hello, firmware: &String<64>, serves: Serves) -> Reply_::Body {
     if serves.files {
         let Ok(()) = requests.extend_from_slice(&FILE_FIELDS) else { unreachable!() };
     }
+    let mut events = Vec::new();
+    if serves.files {
+        let Ok(()) = events.extend_from_slice(&CHANGE_FIELDS) else { unreachable!() };
+    }
+    let Ok(()) = events.extend_from_slice(&EVENT_FIELDS) else { unreachable!() };
     Reply_::Body::Hello(HelloReply {
         protocol: PROTOCOL,
         firmware: firmware.clone(),
         requests,
-        events: Vec::from_slice(&EVENT_FIELDS).unwrap_or_default(),
+        events,
     })
 }
 

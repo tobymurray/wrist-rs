@@ -310,6 +310,12 @@ impl Sessions {
         }
     }
 
+    /// [`Watch::files_changed`] for each phone.
+    pub fn files_changed(&mut self, state: &State) {
+        self.follow(state);
+        self.by_slot.iter_mut().flatten().for_each(|s| s.watch.files_changed());
+    }
+
     /// When the file request came that waits on `slot`.
     fn waits_since(&self, slot: Slot) -> Option<u64> {
         match &self.by_slot[slot.index()].as_ref()?.asked {
