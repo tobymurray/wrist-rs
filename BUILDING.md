@@ -204,11 +204,13 @@ costs the battery, if measured; `set cardio` lists a sport's own. `set cardio gp
 changes one, `set cardio gps default` gives that back, and `set cardio default` all of them. They are
 the rows the watch has under GPS, from the same definitions
 ([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
-given them as a workout's page or its start powers it on, and one changed on that page at once; one
-changed while recording waits for the next workout. The console says how it answered, as
+given them as a workout's page or its start powers it on, and one changed while it runs at once,
+recording or not. The console says how it answered, as
 `[gps] PAIR80 answered 0`: `PAIR80` for movement, `PAIR72` for the lowest satellite used and
-`PAIR58` for the weakest signal. `set band L1` has it track L1 alone for less battery; for
-another band it is turned off and on, and the `[gps] on:` line names the band; a workout's receiver line names each band it tracked.
+`PAIR58` for the weakest signal. `set band L1` has it track L1 alone for less battery; a running
+receiver is switched to another band without being turned off, its GNSS stopped and started
+again around the band, and the `[gps] L1 setup done; tracking L1` line says which it tracks; a
+workout's receiver line names each band it tracked.
 `page dump`
 writes the frame last drawn, upright whatever the wear, one run-length row a line, and
 [`tools/wrist-frame.py`](tools/wrist-frame.py) makes it a PNG. To compare it with the host's

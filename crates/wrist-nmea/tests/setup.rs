@@ -37,7 +37,7 @@ fn due(d: Due) -> String {
 
 #[test]
 fn each_command_waits_for_the_last_ones_acknowledgement() {
-    let mut startup = Startup::new(&L1_ONLY, 0);
+    let mut startup = Startup::new(false, 0);
     assert_eq!(drain(&mut startup, 0), NOTHING, "not before the receiver is on");
     assert_eq!(startup.note(&ack("PAIR001,002,1")), None, "still processing");
     assert_eq!(startup.note(&ack("PAIR010,1,-1")), None);
@@ -60,7 +60,7 @@ fn each_command_waits_for_the_last_ones_acknowledgement() {
             panic!("{answer}")
         };
     }
-    all.extend(drain(&mut startup, 60));
+    all.extend(drain(&mut startup, 50));
     assert_eq!(
         startup.note(&ack("PAIR001,004,0")),
         Some(Note::Answered { command: pair::HOT_START, result: 0, sent: true })
@@ -71,14 +71,14 @@ fn each_command_waits_for_the_last_ones_acknowledgement() {
     );
     assert_eq!(
         drain(&mut startup, 70),
-        ["SetupDone".to_owned(), due(Due::Trim), due(Due::Aid(Want::Time))]
+        ["SetupDone".to_owned(), due(Due::Trim), "Tune".to_owned(), due(Due::Aid(Want::Time))]
     );
     assert_eq!(drain(&mut startup, 80), NOTHING);
 }
 
 #[test]
 fn a_command_not_answered_in_time_is_given_up_and_the_next_sent() {
-    let mut startup = Startup::new(&L1_ONLY, 100);
+    let mut startup = Startup::new(false, 100);
     assert_eq!(startup.until_ms(), Some(100 + POWER_ON_WAIT_MS));
     assert_eq!(drain(&mut startup, 100 + POWER_ON_WAIT_MS - 1), NOTHING);
     let gave_up = |command: u16, sent: bool| format!("{:?}", Next::GaveUp { command, sent });
@@ -101,7 +101,7 @@ fn a_command_not_answered_in_time_is_given_up_and_the_next_sent() {
 
 #[test]
 fn the_trim_and_aiding_follow_the_setup_and_a_request_after_it_is_answered() {
-    let mut startup = Startup::new(&L1_ONLY, 0);
+    let mut startup = Startup::new(false, 0);
     let mut all = Vec::new();
     for body in [
         "PAIR001,002,1",
@@ -125,6 +125,7 @@ fn the_trim_and_aiding_follow_the_setup_and_a_request_after_it_is_answered() {
         [
             "SetupDone".to_owned(),
             due(Due::Trim),
+            "Tune".to_owned(),
             due(Due::Aid(Want::Time)),
             due(Due::Aid(Want::Location))
         ]
@@ -143,12 +144,12 @@ fn the_trim_and_aiding_follow_the_setup_and_a_request_after_it_is_answered() {
 
 #[test]
 fn no_steps_send_nothing_and_leave_every_answer_to_the_aiding() {
-    let mut startup = Startup::new(&[], 0);
+    let mut startup = Startup::new(true, 0);
     assert_eq!(startup.until_ms(), None);
     assert_eq!(drain(&mut startup, u64::MAX), NOTHING);
     assert_eq!(startup.note(&ack("PAIR001,002,0")), None);
     startup.note(&ack("PAIR010,1,-1"));
-    assert_eq!(drain(&mut startup, 0), [due(Due::Trim), due(Due::Aid(Want::Time))]);
+    assert_eq!(drain(&mut startup, 0), [due(Due::Trim), "Tune".to_owned(), due(Due::Aid(Want::Time))]);
     assert_eq!(
         startup.note(&ack("PAIR001,002,4")),
         Some(Note::Told(Told::Answer { command: pair::POWER_ON, result: 4 })),
@@ -165,7 +166,7 @@ fn the_receiver_tracks_l1_alone_only_once_the_band_command_is_acknowledged_zero(
         (Some("PAIR001,104,3"), true),
         (None, true),
     ] {
-        let mut startup = Startup::new(&L1_ONLY, 0);
+        let mut startup = Startup::new(false, 0);
         let mut at = 0;
         startup.note(&ack("PAIR001,002,0"));
         for body in ["PAIR001,382,0", "PAIR001,003,0"] {

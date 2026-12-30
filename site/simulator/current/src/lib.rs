@@ -22,7 +22,7 @@ use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::{Editor, Rows};
 use wrist_logic::buttons::{self, Buttons, Sampled};
-use wrist_logic::gnss::{Band, State as Gnss};
+use wrist_logic::gnss::State as Gnss;
 use wrist_logic::haptic::ALARM_FOR_MS;
 use wrist_logic::power::ChargeNow;
 use wrist_logic::pages::{held, Action, Arrival, Kind as Sport, LogicalButton, Nav, Page, Pairings, Press, Taker, Target};
@@ -193,8 +193,8 @@ pub struct Simulator {
     workout: WorkoutPage,
     session: Option<Session>,
     sessions: u32,
-    /// Since when the receiver is on, and the band it tracks.
-    receiver: Option<(u64, Band)>,
+    /// Since when the receiver is on.
+    receiver: Option<u64>,
     tuning: Tuning,
     gps: usize,
     log: usize,
@@ -805,12 +805,11 @@ impl Simulator {
     }
 
     fn power_receiver(&mut self, on: bool) {
-        let band = self.tuning.band(Scope::Sport(self.sport()));
-        self.receiver = on.then(|| self.receiver.filter(|&(_, b)| self.session.is_some() || b == band).unwrap_or((self.now, band)));
+        self.receiver = on.then(|| self.receiver.unwrap_or(self.now));
     }
 
     fn gnss(&self) -> Gnss {
-        let since = self.receiver.map_or(self.now, |(since, _)| since);
+        let since = self.receiver.unwrap_or(self.now);
         let on = u32::try_from((self.now - since) / 1000).unwrap_or(u32::MAX);
         match (self.gps, on) {
             (3 | 4, 5..) => Gnss::Silent,
