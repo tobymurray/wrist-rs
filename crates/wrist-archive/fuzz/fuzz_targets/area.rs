@@ -1,4 +1,4 @@
-//! Any bytes in a small area's superblocks and index, each sector as it comes or with its CRC
+//! Any bytes in a small area's superblocks and indexes, each sector as it comes or with its CRC
 //! made to hold, a commit's of its intent with it, and an intent's copy as it is: looking, mounting, listing and reading,
 //! the drive too, may not panic, read without bound, leave the area or write; appending, marking
 //! and repairing may fail and no more.
@@ -17,7 +17,8 @@ fuzz_target!(|data: &[u8]| {
     let g = Geometry { slots: 2 + u32::from(head.u8()) % 7, units: 1 + u32::from(head.u8()) % 24 };
     let table = usize::from(head.u8() % 12);
     let card = Guard::new(g.sectors());
-    for at in SUPERBLOCKS.into_iter().chain(INDEX..INDEX + 5 * g.slots) {
+    let index = (INDEX..INDEX + 5 * g.slots).chain(g.captures());
+    for at in SUPERBLOCKS.into_iter().chain(index) {
         let how = body.u8();
         let mut s = core::array::from_fn(|_| body.u8());
         // A slot's second sector with the CRC of its first where a commit has its intent's.
@@ -27,7 +28,9 @@ fuzz_target!(|data: &[u8]| {
         if how & 1 == 0 {
             seal(&mut s);
         }
-        if let Some(slot) = at.checked_sub(INDEX + 4 * g.slots).filter(|_| how & 4 == 0) {
+        if let Some(slot) =
+            at.checked_sub(INDEX + 4 * g.slots).filter(|&n| n < g.slots && how & 4 == 0)
+        {
             s = card.get(INDEX + 4 * slot);
         }
         card.set(at, s);

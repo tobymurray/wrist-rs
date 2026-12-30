@@ -14,7 +14,7 @@ use crate::sector::{
     Run,
 };
 use crate::shape::{
-    chunk_mark, chunk_unit, chunks_in, stream_units, units_of, Shape, INDEX, SUPERBLOCKS,
+    chunk_mark, chunk_unit, chunks_in, stream_units, units_of, Part, Ring, Shape, SUPERBLOCKS,
     UNIT_BYTES, UNIT_SECTORS,
 };
 
@@ -154,7 +154,10 @@ pub(crate) async fn claim<C: Card>(
         }
     }
     wipe(card, BESIDE.start, BESIDE.end, unit).await?;
-    wipe(card, INDEX, shape.unit(0), unit).await?;
+    for part in [Part::Workouts, Part::Captures] {
+        let index = shape.ring(part).index();
+        wipe(card, index.start, index.end, unit).await?;
+    }
     let s = superblock_of(place, shape, area);
     for at in SUPERBLOCKS {
         put(card, at, &s).await?;
@@ -191,7 +194,15 @@ async fn wipe<C: Card>(
 }
 
 fn superblock_of(place: u32, shape: Shape, area: AreaId) -> Sector {
-    encode(area, 0, &Entry::Superblock { place, sectors: shape.sectors(), slots: shape.slots() })
+    let captures = shape.ring(Part::Captures);
+    let entry = Entry::Superblock {
+        place,
+        sectors: shape.sectors(),
+        slots: shape.ring(Part::Workouts).slots(),
+        capture_slots: captures.slots(),
+        captures: captures.units(),
+    };
+    encode(area, 0, &entry)
 }
 
 /// A record's intent.
@@ -255,28 +266,49 @@ fn taken(intent: &Intent) -> Run {
     }
 }
 
-/// An archive's superblock and index, and the card they and its data are on.
+/// An archive's superblock and one part's index, and the card they and its data are on.
 #[derive(Debug)]
 pub(crate) struct Index<C> {
     card: C,
     place: u32,
     pub area: AreaId,
-    pub shape: Shape,
+    shape: Shape,
+    pub part: Part,
+    pub ring: Ring,
     spoiled: Option<u32>,
     unread: Option<u32>,
 }
 
 impl<C: Card> Index<C> {
-    pub async fn open(mut card: C, place: u32, sectors: u32) -> Result<Self, Error<C::Error>> {
+    pub async fn open(
+        mut card: C,
+        place: u32,
+        sectors: u32,
+        part: Part,
+    ) -> Result<Self, Error<C::Error>> {
         let Survey { found, shape, spoiled, unread } = survey(&mut card, place, sectors).await?;
         match (found, shape) {
             (Found::Archive(area), Some(shape)) => {
-                Ok(Self { card, place, area, shape, spoiled, unread })
+                let ring = shape.ring(part);
+                Ok(Self { card, place, area, shape, part, ring, spoiled, unread })
             }
             (Found::Version(v), _) => Err(Error::Version(v)),
             (Found::Unread, _) => Err(Error::Unread),
             _ => Err(Error::Unclaimed),
         }
+    }
+
+    pub fn whose(&self) -> (AreaId, Part) {
+        (self.area, self.part)
+    }
+
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    #[cfg(feature = "fake")]
+    pub fn card(&self) -> &C {
+        &self.card
     }
 
     pub fn into_inner(self) -> C {
@@ -305,17 +337,22 @@ impl<C: Card> Index<C> {
     pub async fn repair(&mut self) -> Result<bool, Error<C::Error>> {
         let dead = self.unread.filter(|&at| at != SUPERBLOCKS[0]);
         let Some(at) = self.spoiled.or(dead) else { return Ok(false) };
-        put(&mut self.card, at, &superblock_of(self.place, self.shape, self.area)).await?;
+        let good = superblock_of(self.place, self.shape, self.area);
+        // The other part may have written it since, and a cut could spoil it.
+        let spoiled = !matches!(self.sector(at).await, Ok(Some(now)) if now == good);
+        if spoiled {
+            put(&mut self.card, at, &good).await?;
+        }
         (self.spoiled, self.unread) = (None, None);
-        Ok(true)
+        Ok(spoiled)
     }
 
     /// Whether record `seq` can have had `run` and left `tail` the oldest.
     fn possible(&self, seq: u32, run: Run, tail: u32) -> bool {
         tail > 0
             && run.units > 0
-            && run.start.checked_add(run.units).is_some_and(|end| end <= self.shape.units())
-            && seq.checked_sub(tail).is_some_and(|n| n < self.shape.slots())
+            && run.start.checked_add(run.units).is_some_and(|end| end <= self.ring.units())
+            && seq.checked_sub(tail).is_some_and(|n| n < self.ring.slots())
     }
 
     /// Whether `c` can be record `seq`'s commit, by what it says itself.
@@ -358,7 +395,7 @@ impl<C: Card> Index<C> {
         let crc = s.map_or(0, crc_of);
         self.says(s, |seq, entry| match entry {
             Entry::Intent(intent)
-                if self.shape.slot(seq) == self.shape.slot(slot_of)
+                if self.ring.slot(seq) == self.ring.slot(slot_of)
                     && self.possible(seq, taken(&intent), intent.tail) =>
             {
                 Some(Begun { seq, intent, crc })
@@ -374,7 +411,7 @@ impl<C: Card> Index<C> {
         first: Says<Begun>,
         seq: u32,
     ) -> Result<Option<Begun>, Error<C::Error>> {
-        let copy = self.sector(self.shape.copy(seq)).await?;
+        let copy = self.sector(self.ring.copy(seq)).await?;
         match (first, self.intent_in(copy.as_ref(), seq)) {
             // One number tried twice: the copy is the later, as it is written alone when the first
             // sector takes no write.
@@ -391,7 +428,7 @@ impl<C: Card> Index<C> {
     ///
     /// The card's, or [`Error::Unread`] if neither copy says.
     pub async fn begun(&mut self, seq: u32) -> Result<Option<Begun>, Error<C::Error>> {
-        let first = self.sector(self.shape.slot(seq)).await?;
+        let first = self.sector(self.ring.slot(seq)).await?;
         let first = self.intent_in(first.as_ref(), seq);
         self.begun_by(first, seq).await
     }
@@ -418,7 +455,7 @@ impl<C: Card> Index<C> {
 
     /// Record `seq`'s commit, whatever its intent says.
     pub async fn commit(&mut self, seq: u32) -> Result<Says<Committed>, C::Error> {
-        let s = self.sector(self.shape.slot(seq).saturating_add(1)).await?;
+        let s = self.sector(self.ring.slot(seq).saturating_add(1)).await?;
         Ok(self.says(s.as_ref(), |n, entry| match entry {
             Entry::Commit(c) if n == seq && self.commits(seq, &c) => Some(c),
             _ => None,
@@ -441,7 +478,7 @@ impl<C: Card> Index<C> {
         if crc_of(&encode(self.area, seq, &Entry::Intent(intent))) != c.intent {
             return Ok(Says::Not);
         }
-        let mark = self.sector(self.shape.slot(seq).saturating_add(2)).await?;
+        let mark = self.sector(self.ring.slot(seq).saturating_add(2)).await?;
         Ok(Says::Is((c, self.exported(mark.as_ref(), seq))))
     }
 
@@ -477,7 +514,7 @@ impl<C: Card> Index<C> {
     /// What the slot `seq` goes in says: the intent, the commit and the number it is of, and the
     /// length it is marked copied off with as `seq`.
     async fn slot_says(&mut self, seq: u32) -> Result<SlotSays, C::Error> {
-        let at = self.shape.slot(seq);
+        let at = self.ring.slot(seq);
         // The slot's fourth sector holds nothing.
         let mut slot = [Sector::ZERO; 3];
         let mut read = [true; 3];
@@ -533,20 +570,20 @@ impl<C: Card> Index<C> {
     /// written over once this and [`Self::copy`] hold, or that alone if this failed.
     pub async fn begin(&mut self, seq: u32, intent: Intent) -> Result<u32, Error<C::Error>> {
         let s = encode(self.area, seq, &Entry::Intent(intent));
-        put(&mut self.card, self.shape.slot(seq), &s).await?;
+        put(&mut self.card, self.ring.slot(seq), &s).await?;
         Ok(crc_of(&s))
     }
 
     /// Writes the copy of the intent [`Self::begin`] was given; the same CRC.
     pub async fn copy(&mut self, seq: u32, intent: Intent) -> Result<u32, Error<C::Error>> {
         let s = encode(self.area, seq, &Entry::Intent(intent));
-        put(&mut self.card, self.shape.copy(seq), &s).await?;
+        put(&mut self.card, self.ring.copy(seq), &s).await?;
         Ok(crc_of(&s))
     }
 
     /// Blanks record `seq`'s commit: it holds nothing.
     pub async fn blank_commit(&mut self, seq: u32) -> Result<(), Error<C::Error>> {
-        put(&mut self.card, self.shape.slot(seq).saturating_add(1), &Sector::ZERO).await
+        put(&mut self.card, self.ring.slot(seq).saturating_add(1), &Sector::ZERO).await
     }
 
     /// Makes both copies of record `seq`'s intent the one that says so, as a cut may have left only
@@ -559,7 +596,7 @@ impl<C: Card> Index<C> {
         let Some(begun) = begun else { return Ok(false) };
         let good = encode(self.area, seq, &Entry::Intent(begun.intent));
         let mut wrote = false;
-        for at in [self.shape.slot(seq), self.shape.copy(seq)] {
+        for at in [self.ring.slot(seq), self.ring.copy(seq)] {
             if self.sector(at).await? != Some(good) {
                 put(&mut self.card, at, &good).await?;
                 wrote = true;
@@ -569,19 +606,19 @@ impl<C: Card> Index<C> {
     }
 
     pub async fn finish(&mut self, seq: u32, commit: Committed) -> Result<(), Error<C::Error>> {
-        let at = self.shape.slot(seq).saturating_add(1);
+        let at = self.ring.slot(seq).saturating_add(1);
         put(&mut self.card, at, &encode(self.area, seq, &Entry::Commit(commit))).await
     }
 
     pub async fn mark_exported(&mut self, seq: u32, len: u32) -> Result<(), Error<C::Error>> {
-        let at = self.shape.slot(seq).saturating_add(2);
+        let at = self.ring.slot(seq).saturating_add(2);
         put(&mut self.card, at, &encode(self.area, seq, &Entry::Exported { len })).await
     }
 
     /// Where chunk `n` of a capture from unit `start` has its mark.
     fn mark_at(&self, start: u32, n: u32) -> u32 {
         let (unit, sector) = chunk_mark(n);
-        self.shape.unit(start.saturating_add(unit)).saturating_add(sector)
+        self.ring.unit(start.saturating_add(unit)).saturating_add(sector)
     }
 
     /// Marks a chunk of the capture record `seq` is, from unit `start`.
@@ -618,7 +655,7 @@ impl<C: Card> Index<C> {
         seq: u32,
         starts: impl Iterator<Item = u32>,
     ) -> Result<Option<u32>, C::Error> {
-        let units = self.shape.units();
+        let units = self.ring.units();
         for start in starts.filter(|&start| start < units) {
             let s = self.sector(self.mark_at(start, 0)).await?;
             if matches!(self.says(s.as_ref(), |n, _| (n == seq).then_some(())), Says::Is(())) {
@@ -636,7 +673,7 @@ impl<C: Card> Index<C> {
     /// What the capture `b` began has marked. Its marks are held up to one: that is searched for,
     /// past any that do not read.
     pub async fn marks(&mut self, b: &Begun) -> Result<Marks, C::Error> {
-        let most = chunks_in(self.shape.units().saturating_sub(b.intent.run.start));
+        let most = chunks_in(self.ring.units().saturating_sub(b.intent.run.start));
         let (mut last, mut held, mut past) = (None, 0, most);
         loop {
             while held < past {
@@ -686,7 +723,7 @@ impl<C: Card> Index<C> {
 
     /// Whether the unit of chunk `c` still holds it.
     pub async fn holds(&mut self, start: u32, c: &Chunk) -> Result<Holding, C::Error> {
-        let at = self.shape.unit(start.saturating_add(chunk_unit(c.n)));
+        let at = self.ring.unit(start.saturating_add(chunk_unit(c.n)));
         let mut crc = u32::MAX;
         for at in at..at.saturating_add(UNIT_SECTORS) {
             let Some(s) = self.sector(at).await? else { return Ok(Holding::Unread) };
@@ -713,16 +750,16 @@ impl<C: Card> Index<C> {
 
     /// Reads unit `unit` of the data.
     pub async fn read_unit(&mut self, unit: u32, out: &mut Unit) -> Result<(), C::Error> {
-        self.card.read(self.shape.unit(unit), out).await
+        self.card.read(self.ring.unit(unit), out).await
     }
 
     /// Reads `out` from sector `at` of the data.
     pub async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), C::Error> {
-        self.card.read(self.shape.unit(0).saturating_add(at), out).await
+        self.card.read(self.ring.unit(0).saturating_add(at), out).await
     }
 
     /// Writes unit `unit` of the data.
     pub async fn write(&mut self, unit: u32, data: &Unit) -> Result<(), C::Error> {
-        self.card.write(self.shape.unit(unit), data).await
+        self.card.write(self.ring.unit(unit), data).await
     }
 }

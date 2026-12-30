@@ -10,7 +10,7 @@ use crate::card::{Sector, SECTOR};
 use crate::shape::Shape;
 
 const MAGIC: [u8; 4] = *b"WRAR";
-pub(crate) const VERSION: u8 = 2;
+pub(crate) const VERSION: u8 = 3;
 const CRC_AT: usize = SECTOR - 4;
 
 /// An area's own number, new with each claim, so that nothing an earlier one left is taken for
@@ -147,7 +147,11 @@ pub(crate) enum Entry {
         /// The area's first sector on the card.
         place: u32,
         sectors: u32,
+        /// The workouts' part's.
         slots: u32,
+        capture_slots: u32,
+        /// The captures' part's units.
+        captures: u32,
     },
     Intent(Intent),
     Commit(Committed),
@@ -256,8 +260,8 @@ pub(crate) fn encode(area: AreaId, seq: u32, entry: &Entry) -> Sector {
     p.bytes(&area.0);
     p.u32(seq);
     match entry {
-        Entry::Superblock { place, sectors, slots } => {
-            for v in [place, sectors, slots] {
+        Entry::Superblock { place, sectors, slots, capture_slots, captures } => {
+            for v in [place, sectors, slots, capture_slots, captures] {
                 p.u32(*v);
             }
         }
@@ -340,7 +344,13 @@ fn fields(s: &Sector) -> Option<Read> {
     }
     let (area, seq) = (AreaId(g.bytes()?), g.u32()?);
     let entry = match kind {
-        1 => Entry::Superblock { place: g.u32()?, sectors: g.u32()?, slots: g.u32()? },
+        1 => Entry::Superblock {
+            place: g.u32()?,
+            sectors: g.u32()?,
+            slots: g.u32()?,
+            capture_slots: g.u32()?,
+            captures: g.u32()?,
+        },
         2 | 5 => {
             let (run, tail) = (g.run()?, g.u32()?);
             let (n, start_utc) = (g.u32()?, g.u32()?);
@@ -406,10 +416,12 @@ pub(crate) fn superblock(
     sectors: u32,
 ) -> Result<(AreaId, Shape), Option<u8>> {
     match decode(s) {
-        Read::Ours { area, seq: 0, entry: Entry::Superblock { place: p, sectors: n, slots } }
-            if (p, n) == (place, sectors) =>
-        {
-            Shape::new(n, slots).map(|shape| (area, shape)).ok_or(None)
+        Read::Ours {
+            area,
+            seq: 0,
+            entry: Entry::Superblock { place: p, sectors: n, slots, capture_slots, captures },
+        } if (p, n) == (place, sectors) => {
+            Shape::new(n, slots, capture_slots, captures).map(|shape| (area, shape)).ok_or(None)
         }
         Read::Version(v) => Err(Some(v)),
         _ => Err(None),
@@ -464,7 +476,13 @@ mod tests {
         let intent = |of| Entry::Intent(Intent { run, tail: 13, of });
         let finished = |finish| Entry::Commit(Committed { intent: 14, run, tail: 8, finish });
         [
-            Entry::Superblock { place: 409_600, sectors: 204_800, slots: 4096 },
+            Entry::Superblock {
+                place: 409_600,
+                sectors: 204_800,
+                slots: 4096,
+                capture_slots: 128,
+                captures: 11_264,
+            },
             intent(Of::Workout(header)),
             intent(Of::Workout(Header { zone_quarters: None, ..header })),
             intent(Of::Nothing),
@@ -515,7 +533,7 @@ mod tests {
         let s = encode(AREA, 0, &entries()[0]);
         assert_eq!(
             superblock(&s, 409_600, 204_800),
-            Ok((AREA, Shape::new(204_800, 4096).unwrap()))
+            Ok((AREA, Shape::new(204_800, 4096, 128, 11_264).unwrap()))
         );
         assert_eq!(superblock(&s, 614_400, 204_800), Err(None));
         assert_eq!(superblock(&s, 409_600, 6_862_080), Err(None));

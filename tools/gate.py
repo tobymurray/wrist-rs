@@ -256,7 +256,7 @@ def started(text):
 def archived(text, workout):
     """Step 24: the archive's number for `workout`, or None."""
     m = re.search(rf'^\[archive\] workout {workout} kept as (\d+) in ', text, re.M)
-    return int(m[1]) if m else None
+    return m[1] if m else None
 
 
 def workouts(text):
@@ -265,8 +265,8 @@ def workouts(text):
 
 
 def records(text):
-    """The records `archive list` gives, by number, but for those that do not read."""
-    return {int(n): what for n, what in re.findall(r'^\[archive\] (\d+): (.*?)\s*$', text, re.M)
+    """The records `archive list` gives, by number (a capture's after `capture `), but for those that do not read."""
+    return {n: what for n, what in re.findall(r'^\[archive\] ((?:capture )?\d+): (.*?)\s*$', text, re.M)
             if what != 'does not read'}
 
 

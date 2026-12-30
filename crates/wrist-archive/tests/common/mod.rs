@@ -3,10 +3,12 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
+
 use embassy_futures::block_on;
 use wrist_archive::fake::Alone;
 use wrist_archive::{
-    Archive, AreaId, Card, Draft, Error, Facts, File, Holds, Listed, New, Raw, Record, Room,
+    Archive, AreaId, Card, Draft, Error, Facts, File, Holds, Listed, New, Part, Raw, Record, Room,
     Search, Sector, Shape, Turns, Volume, What, SECTOR,
 };
 use wrist_flash::plan::crc32;
@@ -14,11 +16,26 @@ use wrist_workout::Header;
 
 const NO_UNIT: [Sector; 8] = [Sector::ZERO; 8];
 
-/// An area whose data begins after an index of `slots` and has `units`.
+/// What the captures' part takes of the areas [`shape`] gives.
+const CAPTURES: u32 = 1024 + 16 + 8;
+
+/// An area whose first part has `slots` and `units`, and the captures' the least it can.
 pub fn shape(slots: u32, units: u32) -> Shape {
-    let s = Shape::new(data(slots) + 8 * units, slots).unwrap();
-    assert_eq!(s.units(), units);
+    let s = Shape::new(end(slots, units) + CAPTURES, slots, 2, 1).unwrap();
+    assert_eq!(Shape::new(s.sectors() - 8, slots, 2, 1).is_some(), units > 1);
     s
+}
+
+/// An area of two parts, each of `slots` and `units`.
+pub fn halves(slots: u32, units: u32) -> Shape {
+    let index = data(slots) - 2048;
+    let sectors = end(slots, units) + 1024 + index + 8 * units;
+    Shape::new(sectors, slots, slots, units).unwrap()
+}
+
+/// Where the first part of the area ends.
+pub fn end(slots: u32, units: u32) -> u32 {
+    data(slots) + 8 * units
 }
 
 pub fn claim<C: Card>(
@@ -30,7 +47,7 @@ pub fn claim<C: Card>(
     block_on(wrist_archive::claim(card, place, shape, area, &mut { NO_UNIT }))
 }
 
-/// Where the data of an area of `slots` starts.
+/// Where the first part's data starts, after an index of `slots`.
 pub fn data(slots: u32) -> u32 {
     (2048 + 5 * slots).next_multiple_of(8)
 }
@@ -49,8 +66,19 @@ pub fn turns() -> &'static Turns {
     TURNS.with(|t| *t)
 }
 
+pub fn mount_part<C: Card>(
+    card: C,
+    place: u32,
+    sectors: u32,
+    part: Part,
+    turns: &'static Turns,
+) -> Result<Archive<C>, Error<C::Error>> {
+    block_on(Archive::mount(card, place, sectors, part, turns))
+}
+
+/// The first part, which takes captures too.
 pub fn mount<C: Card>(card: C, place: u32, sectors: u32) -> Result<Archive<C>, Error<C::Error>> {
-    block_on(Archive::mount(card, place, sectors, turns()))
+    block_on(Archive::mount(card, place, sectors, Part::Mixed, turns()))
 }
 
 /// What a workout's record says of it.
@@ -104,7 +132,7 @@ pub fn append_with<C: Card>(
 ) -> Result<u32, Error<C::Error>> {
     let mut unit = NO_UNIT;
     block_on(async {
-        let turn = a.turns().workout().await;
+        let turn = a.turns().turn().await;
         let d = a.draft(turn, &mut unit, new).await?;
         begun();
         finish(a, d, bytes).await
@@ -120,7 +148,7 @@ pub fn confirm<C: Card>(
 ) -> Result<u32, Error<C::Error>> {
     let mut unit = NO_UNIT;
     block_on(async {
-        let turn = a.turns().workout().await;
+        let turn = a.turns().turn().await;
         let d = a.confirm(turn, &mut unit, seq, new).await?;
         finish(a, d, bytes).await
     })
@@ -150,7 +178,7 @@ pub fn keep<C: Card>(a: &mut Archive<C>, new: New, bytes: &[u8]) -> Result<u32, 
 pub fn next<C: Card>(a: &mut Archive<C>, seq: u32) -> Result<Option<Listed>, Error<C::Error>> {
     let listed = block_on(wrist_archive::next(&Alone::new(a), seq))?;
     if let Some(Listed::Record(r)) = listed {
-        if let Err(why) = wrist_archive::fake::sound(r.seq) {
+        if let Err(why) = wrist_archive::fake::sound(a.part(), r.seq) {
             panic!("{why}");
         }
     }
@@ -163,15 +191,46 @@ pub fn room<C: Card>(a: &mut Archive<C>) -> Result<Room, Error<C::Error>> {
     block_on(wrist_archive::room(&Alone::new(a)))
 }
 
-pub fn volume<'a, C: Card>(
+/// The drive over an archive's two parts, the captures' mounted on a copy of the card.
+pub struct Drive<'a, C: Card> {
+    volume: Volume<'a>,
+    captures: RefCell<Archive<C>>,
+}
+
+impl<C: Card> Drive<'_, C> {
+    pub fn files(&self) -> usize {
+        self.volume.files()
+    }
+
+    pub fn sectors(&self) -> u32 {
+        self.volume.sectors()
+    }
+
+    #[allow(clippy::await_holding_refcell_ref, reason = "no other task has it")]
+    pub async fn read(
+        &self,
+        a: &mut Archive<C>,
+        at: u32,
+        out: &mut [Sector],
+    ) -> Result<(), Error<C::Error>> {
+        let mut captures = self.captures.borrow_mut();
+        self.volume.read(&Alone::new(a), &Alone::new(&mut captures), at, out).await
+    }
+}
+
+pub fn volume<'a, C: Card + Clone>(
     a: &mut Archive<C>,
     table: &'a mut [File],
-) -> Result<Volume<'a>, Error<C::Error>> {
-    block_on(Volume::open(&Alone::new(a), table))
+) -> Result<Drive<'a, C>, Error<C::Error>> {
+    let card = wrist_archive::fake::card(a).clone();
+    let (sectors, turns) = (a.shape().sectors(), wrist_archive::fake::turns());
+    let mut captures = mount_part(card, 409_600, sectors, Part::Captures, turns)?;
+    let volume = block_on(Volume::open(&Alone::new(a), &Alone::new(&mut captures), table))?;
+    Ok(Drive { volume, captures: RefCell::new(captures) })
 }
 
 pub fn give_up<C: Card>(a: &mut Archive<C>) -> Result<u32, Error<C::Error>> {
-    let turn = block_on(a.turns().workout());
+    let turn = block_on(a.turns().turn());
     block_on(a.give_up_unread(turn))
 }
 
@@ -205,7 +264,7 @@ pub fn list<C: Card<Error = E>, E: std::fmt::Debug>(a: &mut Archive<C>) -> (Vec<
 /// A sector of `kind` with `fields`, under a CRC that holds.
 pub fn sector(kind: u8, area: [u8; 16], seq: u32, fields: &[u32], rest: &[u8]) -> Sector {
     let fields: Vec<u8> = fields.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let head = [&b"WRAR"[..], &[kind, 2], &area, &seq.to_le_bytes(), &fields, rest].concat();
+    let head = [&b"WRAR"[..], &[kind, 3], &area, &seq.to_le_bytes(), &fields, rest].concat();
     let mut s = [0; SECTOR];
     s[..head.len()].copy_from_slice(&head);
     let crc = crc32(&s[..SECTOR - 4]);
@@ -214,7 +273,7 @@ pub fn sector(kind: u8, area: [u8; 16], seq: u32, fields: &[u32], rest: &[u8]) -
 }
 
 pub fn superblock(area: [u8; 16], place: u32, sectors: u32, slots: u32) -> Sector {
-    sector(1, area, 0, &[place, sectors, slots], &[])
+    sector(1, area, 0, &[place, sectors, slots, 2, 1], &[])
 }
 
 /// A row's of nonce `seq`, or of the last nonce if `seq` is past it, in the zone five hours behind.

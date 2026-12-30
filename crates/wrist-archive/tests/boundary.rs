@@ -15,8 +15,8 @@ use embassy_futures::block_on;
 use fit_encoder::VecSink;
 use wrist_archive::fake::{Alone, FakeCard, Fault, Tear};
 use wrist_archive::{
-    keep, pass, Again, Archive, AreaId, Asks, Card, Error, NextToKeep, NotKept, Record, Sector,
-    Shape,
+    keep, pass, Again, Archive, AreaId, Asks, Capture, Card, Error, NextToKeep, NotKept, Part,
+    Record, Sector, Shape,
 };
 use wrist_workout::fake::{FakeFlash, Tear as FlashTear};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
@@ -30,8 +30,14 @@ const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(70)));
 /// Entries in a page of the log.
 const ENTRIES: u16 = 502;
 
+/// With `slots` for the workouts, and a captures' part that takes some.
+fn shape_of(slots: u32) -> Shape {
+    let captures = 16 * 5 + 60 * 8;
+    Shape::new(common::end(64, 1500) + 1024 + captures, slots, 16, 60).unwrap()
+}
+
 fn shape() -> Shape {
-    common::shape(64, 1500)
+    shape_of(64)
 }
 
 /// The `n`th claim's: no two have one digest.
@@ -379,7 +385,9 @@ impl Watch {
 
     fn hold(&mut self) -> Result<&mut Archive<Hooked>, Error<Fault>> {
         if self.mounted.is_none() {
-            let mounted = (common::mount(self.card.clone(), PLACE, shape().sectors()))?;
+            let (card, turns) = (self.card.clone(), common::turns());
+            let sectors = shape().sectors();
+            let mounted = common::mount_part(card, PLACE, sectors, Part::Workouts, turns)?;
             self.mounted = Some(mounted);
         }
         self.tell();
@@ -389,7 +397,7 @@ impl Watch {
     /// Tells the log what the archive holds, as the firmware does each time it is held.
     fn tell(&self) {
         if let Some(archive) = &self.mounted {
-            self.rec().log.archive_is(archive.standing());
+            self.rec().log.archive_is(archive.standing().unwrap());
         }
     }
 
@@ -1057,12 +1065,85 @@ fn a_claim_between_a_copy_and_its_mark_loses_no_workout() {
     assert_eq!(w.check(), 3);
 }
 
+impl Watch {
+    /// The captures' part, with `n` more in it.
+    fn capture(&mut self, n: u32) -> Archive<Hooked> {
+        self.alone();
+        let (card, turns) = (self.card.clone(), wrist_archive::fake::turns());
+        let mut a =
+            common::mount_part(card, PLACE, shape().sectors(), Part::Captures, turns).unwrap();
+        for recording in 1..=n {
+            block_on(async {
+                let mut units = [[Sector::ZERO; 8]; 2];
+                let turn = a.turns().turn().await;
+                let c = Capture { recording, part: 0, kind: 7, start_utc: 1, zone_quarters: None };
+                let mut g = a.open(turn, &mut units, c).await.unwrap();
+                a.grow(&mut g, &[7; 100]).await.unwrap();
+                a.close(&mut g, 1).await.unwrap();
+            });
+        }
+        a
+    }
+}
+
+/// Both parts are of one area and number from 1: a mark is told by the workouts' alone.
+#[test]
+fn a_number_only_the_captures_have_is_no_workouts() {
+    let mut w = Watch::new(4, 1);
+    w.rec().workout(300);
+    w.pass().unwrap();
+    w.rec().workout(300);
+    let mut captures = w.capture(5);
+    assert_eq!(captures.numbers(), Some(1..=5));
+    assert_eq!(captures.standing(), None);
+    let s = w.rec().listed()[1];
+    let of_capture = Kept { area: captures.area().digest(), seq: 3 };
+    w.rec().log.mark(&s, Mark::Kept(of_capture)).unwrap();
+    w.hold().unwrap();
+    assert_eq!(w.waiting(), 1);
+    let s = w.rec().listed()[1];
+    assert_eq!(s.marks.kept, Some(of_capture));
+    let mut flash = w.flash.clone();
+    let mut unit = [Sector::ZERO; 8];
+    let kept =
+        block_on(keep(&Alone::new(&mut captures), &mut flash, &s, &FIT, &mut unit, async || {}));
+    assert_eq!(kept, Err(NotKept::Archive(Error::WrongPart)));
+    let puts = w.pass().unwrap();
+    assert_eq!(puts.iter().map(|p| (p.kept, p.told)).collect::<Vec<_>>(), [(Ok(2), true)]);
+    assert_eq!((w.check(), w.waiting()), (2, 0));
+}
+
+/// The log's marks are of the archive before, whose numbers the captures come to first.
+#[test]
+fn a_new_archive_with_captures_gets_what_the_log_still_holds() {
+    let mut w = Watch::new(4, 1);
+    for _ in 0..3 {
+        w.rec().workout(300);
+    }
+    w.capture(2);
+    w.pass().unwrap();
+    let room = w.rec().log.headroom();
+    w.claim(8, shape());
+    assert_eq!(w.capture(0).numbers(), None);
+    w.capture(6);
+    for reset in [false, true] {
+        if reset {
+            w.boot();
+            w.hold().unwrap();
+        }
+        assert_eq!(w.waiting(), 3);
+        assert!(w.rec().log.headroom() < room);
+    }
+    all_kept_once_and_marked(&mut w, 3, "claimed anew");
+    assert_eq!(w.waiting(), 0);
+}
+
 /// A workout whose record the archive's ring has let go is the log's alone again.
 #[test]
 fn a_workout_the_archive_let_go_goes_there_again() {
     let mut w = Watch::new(4, 1);
     // The archive has room for three records, the log for all.
-    w.claim(8, Shape::new(shape().sectors(), 3).unwrap());
+    w.claim(8, shape_of(3));
     let mut laps = 0;
     for n in 1..=5 {
         w.rec().workout(150);

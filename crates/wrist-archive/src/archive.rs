@@ -9,7 +9,8 @@ use crate::sector::{
     AreaId, Capture, Chunk, Commit, Committed, Facts, Finish, Intent, Of, Raw, Run,
 };
 use crate::shape::{
-    chunk_unit, is_marks, stream_units, units_of, Shape, SUPERBLOCKS, UNIT_BYTES, UNIT_SECTORS,
+    chunk_unit, is_marks, stream_units, units_of, Part, Shape, SUPERBLOCKS, UNIT_BYTES,
+    UNIT_SECTORS,
 };
 use crate::turns::{Pin, Reader, Turn, Turns};
 
@@ -23,7 +24,7 @@ pub enum Error<E> {
     Unclaimed,
     /// The area holds an archive in a format this image does not read.
     Version(u8),
-    /// The record is larger than the area.
+    /// The record is larger than the part.
     TooLarge,
     /// The card did not read back what was written.
     ReadBack,
@@ -37,8 +38,10 @@ pub enum Error<E> {
     Unread,
     /// The record holds other bytes than those given, or will not hold them.
     Differs,
-    /// The area has had every number a record can have.
+    /// The part has had every number a record can have.
     Spent,
+    /// Not a record, or a turn, of this part of the area.
+    WrongPart,
     /// It would let go a record a reader keeps: [`Turns::unpinned`] tells when it may do better.
     Pinned,
     /// The reader keeps records already.
@@ -140,7 +143,7 @@ pub async fn claim<C: Card>(
 /// A record held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
-    /// Its number, never used again in this area.
+    /// Its number, never used again in this part.
     pub seq: u32,
     /// Its file's length and CRC-32: a workout's FIT, or a capture's bytes.
     pub len: u32,
@@ -149,7 +152,7 @@ pub struct Record {
     pub exported: bool,
     pub what: What,
     pub(crate) run: Run,
-    area: AreaId,
+    whose: (AreaId, Part),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,7 +246,7 @@ enum Newer {
     Unread,
 }
 
-/// An archive on its card.
+/// One part of an archive on its card: a ring of records with its own numbers.
 #[derive(Debug)]
 pub struct Archive<C: Card> {
     pub(crate) index: Index<C>,
@@ -256,8 +259,8 @@ pub struct Archive<C: Card> {
 }
 
 impl<C: Card> Archive<C> {
-    /// Reads the archive in the area at `place`, `sectors` long, whose turns and pins are those of
-    /// `turns`, as they were if it was mounted before. Only reads.
+    /// Reads `part` of the archive in the area at `place`, `sectors` long. `turns` are that part's
+    /// alone, and the same at each mount. Only reads.
     ///
     /// # Errors
     ///
@@ -266,9 +269,10 @@ impl<C: Card> Archive<C> {
         card: C,
         place: u32,
         sectors: u32,
+        part: Part,
         turns: &'static Turns,
     ) -> Result<Self, Error<C::Error>> {
-        let index = Index::open(card, place, sectors).await?;
+        let index = Index::open(card, place, sectors, part).await?;
         let mut a = Self { index, turns, head: None, newer: Newer::No, mended: false, dropped: 0 };
         a.find_newest().await?;
         Ok(a)
@@ -314,7 +318,12 @@ impl<C: Card> Archive<C> {
 
     #[must_use]
     pub fn shape(&self) -> Shape {
-        self.index.shape
+        self.index.shape()
+    }
+
+    #[must_use]
+    pub fn part(&self) -> Part {
+        self.index.part
     }
 
     /// The turns to write to it.
@@ -358,7 +367,7 @@ impl<C: Card> Archive<C> {
     async fn let_go_overwritten(&mut self, mut h: Head) -> Result<Head, Error<C::Error>> {
         let mut whole = [0u32; 2];
         // Runs that share units are only a card's made on purpose.
-        let mut left = self.index.shape.units();
+        let mut left = self.index.ring.units();
         for seq in h.tail..=h.seq {
             let slot = match self.index.slot(seq).await {
                 Ok(Some(slot)) => slot,
@@ -498,7 +507,7 @@ impl<C: Card> Archive<C> {
             }
         }
         let marks = self.index.marks(b).await?;
-        let left = self.index.shape.units().saturating_sub(h.run.start);
+        let left = self.index.ring.units().saturating_sub(h.run.start);
         h.run.units = stream_units(marks.used.saturating_add(1)).min(left);
         let chunks = marks.last.map_or(0, |c| c.n.saturating_add(1));
         let marked = h.run.start.saturating_add(stream_units(chunks));
@@ -557,7 +566,7 @@ impl<C: Card> Archive<C> {
             Err(e) => return Err(e),
         };
         let base = head.seq;
-        let (mut last, mut past) = (0, self.index.shape.slots());
+        let (mut last, mut past) = (0, self.index.ring.slots());
         while past.saturating_sub(last) > 1 {
             let mid = last.midpoint(past);
             match self.index.intent(base.saturating_add(mid)).await {
@@ -582,7 +591,7 @@ impl<C: Card> Archive<C> {
     async fn scan(&mut self) -> Result<Option<Begun>, Error<C::Error>> {
         let mut head: Option<Begun> = None;
         // The last number each slot can have: asked for the newest there, neither copy hides it.
-        for seq in (0..self.index.shape.slots()).map(|n| u32::MAX.saturating_sub(n)) {
+        for seq in (0..self.index.ring.slots()).map(|n| u32::MAX.saturating_sub(n)) {
             match self.index.begun(seq).await {
                 Ok(Some(b)) if head.is_none_or(|h| b.seq > h.seq) => head = Some(b),
                 Ok(_) | Err(Error::Unread) => {}
@@ -608,7 +617,7 @@ impl<C: Card> Archive<C> {
     }
 
     fn is_held(&self, r: &Record) -> Result<(), Error<C::Error>> {
-        if r.area == self.index.area && self.is_kept(r.seq, r.run.start) {
+        if r.whose == self.index.whose() && self.is_kept(r.seq, r.run.start) {
             Ok(())
         } else {
             Err(Error::NoSuchRecord)
@@ -652,7 +661,7 @@ impl<C: Card> Archive<C> {
             }
         };
         let exported = slot.exported.is_some_and(|copied| copied >= len);
-        Ok(Some(Record { seq, len, crc, exported, what, run, area: self.index.area }))
+        Ok(Some(Record { seq, len, crc, exported, what, run, whose: self.index.whose() }))
     }
 
     /// The last chunk marked of the cut capture `b` began, past any whose data is not what its mark
@@ -710,7 +719,7 @@ impl<C: Card> Archive<C> {
                         exported: copied.is_some_and(|copied| copied >= c.fit_len),
                         what: What::Workout { header: search.header, facts: c.facts, raw: c.raw },
                         run,
-                        area: self.index.area,
+                        whose: self.index.whose(),
                     })));
                 }
                 Says::Is(_) | Says::Not => {}
@@ -739,7 +748,7 @@ impl<C: Card> Archive<C> {
     fn ahead(&self, head: &Head, unit: u32) -> u32 {
         match unit.checked_sub(head.run.end()) {
             Some(d) => d,
-            None => self.index.shape.units().saturating_sub(head.run.end()).saturating_add(unit),
+            None => self.index.ring.units().saturating_sub(head.run.end()).saturating_add(unit),
         }
     }
 
@@ -749,7 +758,7 @@ impl<C: Card> Archive<C> {
         &mut self,
         seq: u32,
     ) -> Result<ControlFlow<Room, u32>, Error<C::Error>> {
-        let (units, slots) = (self.index.shape.units(), self.index.shape.slots());
+        let (units, slots) = (self.index.ring.units(), self.index.ring.slots());
         let all = Room { units, records: slots };
         let Some(h) = self.head else { return Ok(ControlFlow::Break(all)) };
         let seq = seq.max(h.tail);
@@ -786,11 +795,11 @@ impl<C: Card> Archive<C> {
             return Ok((Head { seq: 1, run: Run { start: 0, units }, tail: 1 }, 0));
         };
         let seq = h.seq.checked_add(1).ok_or(Error::Spent)?;
-        let (all, start) = (self.index.shape.units(), h.run.end());
+        let (all, start) = (self.index.ring.units(), h.run.end());
         let fits = start.checked_add(units).is_some_and(|end| end <= all);
         let run = Run { start: if fits { start } else { 0 }, units };
         let reach = if fits { units } else { all.saturating_sub(start).saturating_add(units) };
-        let oldest = seq.saturating_sub(self.index.shape.slots().saturating_sub(1));
+        let oldest = seq.saturating_sub(self.index.ring.slots().saturating_sub(1));
         let (mut tail, mut lost) = (h.tail, 0u32);
         while tail <= h.seq {
             if tail >= oldest {
@@ -841,7 +850,7 @@ impl<C: Card> Archive<C> {
         let mut crc = self.index.begin(head.seq, intent).await;
         let first = crc.is_ok();
         // The copy serves alone for a sector that says nothing, but not beside another intent.
-        if !first && self.index.is_spoiled(self.index.shape.slot(head.seq)).await? {
+        if !first && self.index.is_spoiled(self.index.ring.slot(head.seq)).await? {
             crc = self.index.copy(head.seq, intent).await;
         }
         let crc = crc?;
@@ -860,9 +869,10 @@ impl<C: Card> Archive<C> {
     ///
     /// # Errors
     ///
-    /// The card's, [`Error::Unclaimed`], [`Error::Unread`] if no copy of the superblock says whose the
-    /// area is, [`Error::Pinned`], [`Error::Spent`] or [`Error::ReadBack`].
+    /// The card's, [`Error::WrongPart`], [`Error::Unclaimed`], [`Error::Unread`] if no copy of the
+    /// superblock says whose the area is, [`Error::Pinned`], [`Error::Spent`] or [`Error::ReadBack`].
     pub async fn give_up_unread(&mut self, turn: Turn) -> Result<u32, Error<C::Error>> {
+        self.is_turn(&turn)?;
         self.index.recheck().await?;
         if self.newer != Newer::No {
             self.find_newest().await?;
@@ -877,7 +887,7 @@ impl<C: Card> Archive<C> {
         // was, before its number is taken. It goes when that is.
         let newer =
             self.head.filter(|_| self.newer == Newer::Unread).map(|h| h.seq.saturating_add(1));
-        let shared = newer.and_then(|seq| seq.checked_sub(self.index.shape.slots()));
+        let shared = newer.and_then(|seq| seq.checked_sub(self.index.ring.slots()));
         for seq in begun.into_iter().flatten() {
             match self.index.start(seq).await {
                 Ok(_) => {}
@@ -909,22 +919,27 @@ impl<C: Card> Archive<C> {
     ///
     /// # Errors
     ///
-    /// The card's, [`Error::TooLarge`], [`Error::Pinned`], [`Error::Unclaimed`],
-    /// [`Error::Unread`], [`Error::Spent`] or [`Error::ReadBack`]. The turn is then given back.
+    /// The card's, [`Error::WrongPart`], [`Error::TooLarge`], [`Error::Pinned`],
+    /// [`Error::Unclaimed`], [`Error::Unread`], [`Error::Spent`] or [`Error::ReadBack`]. The turn is
+    /// then given back.
     pub async fn draft<'a>(
         &mut self,
         turn: Turn,
         unit: &'a mut Unit,
         new: New,
     ) -> Result<Draft<'a>, Error<C::Error>> {
+        self.is_turn(&turn)?;
+        if self.index.part == Part::Captures {
+            return Err(Error::WrongPart);
+        }
         let units = new.units();
-        if units == 0 || units > self.index.shape.units() {
+        if units == 0 || units > self.index.ring.units() {
             return Err(Error::TooLarge);
         }
         self.settle().await?;
         let (head, lost) = self.plan(units).await?;
         let intent = self.begin(&turn, head, lost, Of::Workout(new.header)).await?;
-        Ok(Draft::new(turn, unit, new, self.index.area, head, intent, false))
+        Ok(Draft::new(turn, unit, new, self.index.whose(), head, intent, false))
     }
 
     /// As [`Self::draft`], for the record [`Holds::Unread`] names: nothing is let go or written
@@ -934,8 +949,8 @@ impl<C: Card> Archive<C> {
     ///
     /// # Errors
     ///
-    /// The card's, [`Error::Unclaimed`], [`Error::Unread`], [`Error::NoSuchRecord`] or
-    /// [`Error::Differs`].
+    /// The card's, [`Error::WrongPart`], [`Error::Unclaimed`], [`Error::Unread`],
+    /// [`Error::NoSuchRecord`] or [`Error::Differs`].
     pub async fn confirm<'a>(
         &mut self,
         turn: Turn,
@@ -943,6 +958,7 @@ impl<C: Card> Archive<C> {
         seq: u32,
         new: New,
     ) -> Result<Draft<'a>, Error<C::Error>> {
+        self.is_turn(&turn)?;
         self.settle().await?;
         let b = self.index.intent(seq).await?.ok_or(Error::NoSuchRecord)?;
         let Intent { run, tail, of } = b.intent;
@@ -953,14 +969,22 @@ impl<C: Card> Archive<C> {
             return Err(Error::Differs);
         }
         let head = Head { seq, run, tail };
-        Ok(Draft::new(turn, unit, new, self.index.area, head, b.crc, true))
+        Ok(Draft::new(turn, unit, new, self.index.whose(), head, b.crc, true))
+    }
+
+    fn is_turn(&self, turn: &Turn) -> Result<(), Error<C::Error>> {
+        if turn.is_of(self.turns) {
+            Ok(())
+        } else {
+            Err(Error::WrongPart)
+        }
     }
 
     /// Whether `d` is of this archive still.
     fn is_ours(&self, d: &Draft<'_>) -> Result<(), Error<C::Error>> {
         let newest = self.head.is_some_and(|h| h.seq == d.head.seq);
         let ours = newest || (d.on_card && self.is_kept(d.head.seq, d.head.run.start));
-        if d.area == self.index.area && ours {
+        if d.whose == self.index.whose() && ours {
             Ok(())
         } else {
             Err(Error::Lost)
@@ -1110,21 +1134,26 @@ impl<C: Card> Archive<C> {
     ///
     /// # Errors
     ///
-    /// The card's, [`Error::TooLarge`], [`Error::Pinned`], [`Error::Unclaimed`],
-    /// [`Error::Unread`], [`Error::Spent`] or [`Error::ReadBack`]. The turn is then given back.
+    /// The card's, [`Error::WrongPart`], [`Error::TooLarge`], [`Error::Pinned`],
+    /// [`Error::Unclaimed`], [`Error::Unread`], [`Error::Spent`] or [`Error::ReadBack`]. The turn is
+    /// then given back.
     pub async fn open<'a>(
         &mut self,
         turn: Turn,
         units: &'a mut [Unit; 2],
         capture: Capture,
     ) -> Result<Growing<'a>, Error<C::Error>> {
-        if self.index.shape.units() < stream_units(1) {
+        self.is_turn(&turn)?;
+        if self.index.part == Part::Workouts {
+            return Err(Error::WrongPart);
+        }
+        if self.index.ring.units() < stream_units(1) {
             return Err(Error::TooLarge);
         }
         let [unit, back] = units;
         self.settle().await?;
-        // Not at an end of the area that would take only a few chunks.
-        let least = stream_units(UNIT_SECTORS).min(self.index.shape.units());
+        // Not at an end of the ring that would take only a few chunks.
+        let least = stream_units(UNIT_SECTORS).min(self.index.ring.units());
         let (mut head, lost) = self.plan(least).await?;
         head.run.units = stream_units(1);
         let intent = self.begin(&turn, head, lost, Of::Capture(capture)).await?;
@@ -1134,7 +1163,7 @@ impl<C: Card> Archive<C> {
             back,
             seq: head.seq,
             start: head.run.start,
-            area: self.index.area,
+            whose: self.index.whose(),
             intent,
             clear: 0,
             chunks: 0,
@@ -1146,10 +1175,11 @@ impl<C: Card> Archive<C> {
     }
 
     /// Takes the next of the capture's bytes; how many it took, a unit's at most. None of some
-    /// means its run has come to the end of the area: it is to be closed, and gone on with in its
-    /// next part. After an error, or dropped before it returns, it took none, and what could not be
-    /// written is tried again by the next call: after [`Error::Pinned`], once
-    /// [`Turns::unpinned`] resolves. What it took is on the card only as far as [`Growing::kept`].
+    /// means its run is as long as one may be, or has come to the end of the ring: it is to be
+    /// closed, and gone on with in its next part. After an error, or dropped before it returns, it
+    /// took none, and what could not be written is tried again by the next call: after
+    /// [`Error::Pinned`], once [`Turns::unpinned`] resolves. What it took is on the card only as far
+    /// as [`Growing::kept`].
     ///
     /// # Errors
     ///
@@ -1164,7 +1194,8 @@ impl<C: Card> Archive<C> {
             self.mark(g).await?;
         }
         // After a commit that may be on the card only the close is left.
-        if g.closing || g.run().end() > self.index.shape.units() {
+        let (run, ring) = (g.run(), self.index.ring);
+        if g.closing || run.units > ring.longest() || run.end() > ring.units() {
             return Ok(0);
         }
         if g.filled == 0 {
@@ -1204,7 +1235,7 @@ impl<C: Card> Archive<C> {
 
     fn is_growing(&self, g: &Growing<'_>) -> Result<(), Error<C::Error>> {
         let newest = self.head.is_some_and(|h| h.seq == g.seq);
-        if g.turn.is_some() && newest && g.area == self.index.area {
+        if g.turn.is_some() && newest && g.whose == self.index.whose() {
             Ok(())
         } else {
             Err(Error::Lost)
@@ -1219,12 +1250,12 @@ impl<C: Card> Archive<C> {
         let mut lost = 0u32;
         while run.end() > g.clear {
             if h.tail >= h.seq {
-                g.clear = self.index.shape.units();
+                g.clear = self.index.ring.units();
                 break;
             }
             match self.index.start(h.tail).await? {
                 Some(start) if !h.is_over(h.tail, start) => {
-                    g.clear = if start < run.end() { self.index.shape.units() } else { start };
+                    g.clear = if start < run.end() { self.index.ring.units() } else { start };
                 }
                 _ => {
                     lost = lost.saturating_add(self.lose(h.tail).await?);
@@ -1438,7 +1469,7 @@ pub struct Draft<'a> {
     _turn: Turn,
     unit: &'a mut Unit,
     new: New,
-    area: AreaId,
+    whose: (AreaId, Part),
     /// Its number, its run and the oldest left.
     head: Head,
     intent: u32,
@@ -1458,7 +1489,7 @@ impl<'a> Draft<'a> {
         turn: Turn,
         unit: &'a mut Unit,
         new: New,
-        area: AreaId,
+        whose: (AreaId, Part),
         head: Head,
         intent: u32,
         on_card: bool,
@@ -1469,7 +1500,7 @@ impl<'a> Draft<'a> {
             _turn: turn,
             unit,
             new,
-            area,
+            whose,
             head,
             intent,
             on_card,
@@ -1496,7 +1527,7 @@ pub struct Growing<'a> {
     back: &'a mut Unit,
     seq: u32,
     start: u32,
-    area: AreaId,
+    whose: (AreaId, Part),
     intent: u32,
     /// The run may come to this unit without letting a record go.
     clear: u32,
@@ -1523,21 +1554,6 @@ impl Growing<'_> {
     #[must_use]
     pub fn kept(&self) -> u32 {
         self.len
-    }
-
-    /// Whether a workout waits for this part to be closed.
-    #[must_use]
-    pub fn asked_for(&self) -> bool {
-        self.turn.as_ref().is_some_and(Turn::asked_for)
-    }
-
-    /// Resolves once a workout waits for this part to be closed, for whoever waits for more bytes to
-    /// give it.
-    pub async fn asked(&self) {
-        match &self.turn {
-            Some(turn) => turn.asked().await,
-            None => core::future::pending().await,
-        }
     }
 
     /// Its run with one chunk more.

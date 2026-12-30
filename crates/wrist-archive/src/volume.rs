@@ -11,10 +11,10 @@ use wrist_logic::time::civil_of_seconds;
 use wrist_workout::record::local_start;
 use wrist_workout::Nonce;
 
-use crate::archive::{Archive, Error, Record, What};
-use crate::card::{Card, Sector};
+use crate::archive::{Error, Record, What};
+use crate::card::Sector;
 use crate::sector::AreaId;
-use crate::shape::{is_marks, stream_units, units_of, UNIT_SECTORS};
+use crate::shape::{is_marks, stream_units, units_of, Part, UNIT_SECTORS};
 use crate::shared::{ErrorOf, Shared};
 use crate::turns::{Pin, Reader};
 
@@ -49,7 +49,7 @@ const DELETED: u8 = 0xE5;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct File {
     seq: u32,
-    /// The unit it starts at.
+    /// The unit it starts at, from the workouts' first.
     start: u32,
     len: u32,
     start_utc: u32,
@@ -72,14 +72,15 @@ impl File {
         sport: (0, 0),
     };
 
-    fn of(r: &Record) -> Self {
+    fn of(r: &Record, first: u32) -> Self {
         let (start_utc, nonce, zone_quarters, sport) = match r.what {
             What::Workout { header: h, .. } => {
                 (h.start_utc, Some(h.nonce), h.zone_quarters, (h.sport, h.sub_sport))
             }
             What::Capture { capture: c, .. } => (c.start_utc, None, c.zone_quarters, (0, 0)),
         };
-        Self { seq: r.seq, start: r.run.start, len: r.len, start_utc, nonce, zone_quarters, sport }
+        let start = first.saturating_add(r.run.start);
+        Self { seq: r.seq, start, len: r.len, start_utc, nonce, zone_quarters, sport }
     }
 
     /// Whether both are of one workout, and so have one name.
@@ -108,14 +109,61 @@ impl File {
     }
 }
 
-/// The volume over the newest records its table holds, as the archive stood when it was opened. They
-/// are kept from being let go for as long as it is there.
+/// Puts in `table` the newest of `archive`'s files it holds, the newest first, but for records that do
+/// not read; how many, and what keeps them from being let go. `first` is the unit its part starts at.
+async fn fill<S: Shared>(
+    archive: &S,
+    first: u32,
+    table: &mut [File],
+) -> Result<(usize, Option<Pin>), ErrorOf<S>> {
+    let (numbers, mut pin) = {
+        let mut a = archive.hold().await?;
+        let numbers = a.numbers();
+        let pin = match &numbers {
+            Some(all) => Some(a.pin(Reader::Drive, *all.start())?),
+            None => None,
+        };
+        (numbers, pin)
+    };
+    let (mut n, mut oldest) = (0usize, None);
+    for seq in numbers.into_iter().flatten().rev() {
+        if n >= table.len() {
+            break;
+        }
+        let record = archive.hold().await?.record(seq).await;
+        match record {
+            Ok(Some(r)) if r.len > 0 => {
+                let file = File::of(&r, first);
+                // `keep` may leave a workout in two records, the older short or not confirmed: the
+                // newest has the name.
+                let named = table.iter().take(n).any(|f| f.names_as(&file));
+                if let Some(f) = table.get_mut(n).filter(|_| !named) {
+                    *f = file;
+                    (n, oldest) = (n.saturating_add(1), Some(seq));
+                }
+            }
+            Ok(_) | Err(Error::Unread) => {}
+            Err(e) => return Err(e),
+        }
+        yield_now().await;
+    }
+    match (&mut pin, oldest) {
+        (Some(pin), Some(oldest)) => pin.raise(oldest),
+        _ => pin = None,
+    }
+    Ok((n, pin))
+}
+
+/// The volume over the records its table holds, as the archive stood when it was opened. They are
+/// kept from being let go for as long as it is there.
 #[derive(Debug)]
 pub struct Volume<'a> {
     /// By where they start.
     files: &'a [File],
-    _pin: Option<Pin>,
+    _pins: [Option<Pin>; 2],
     area: AreaId,
+    /// The unit the captures' part starts at.
+    captures: u32,
     /// Clusters the folder can take, and those it does.
     folder: u32,
     folder_used: u32,
@@ -124,53 +172,36 @@ pub struct Volume<'a> {
 }
 
 impl<'a> Volume<'a> {
-    /// The volume of `archive`'s files, the newest that `table` holds, but for records that do not
-    /// read. The archive is held for one record at a time.
+    /// The volume of the files of both parts of an archive, but for records that do not read: the
+    /// captures', and the newest workouts that the rest of `table` holds. A part is held for one
+    /// record at a time.
     ///
     /// # Errors
     ///
     /// The card's, or [`Error::InUse`] while there is another.
-    pub async fn open<S: Shared>(archive: &S, table: &'a mut [File]) -> Result<Self, ErrorOf<S>> {
-        let (area, units, numbers, mut pin) = {
-            let mut a = archive.hold().await?;
-            let numbers = a.numbers();
-            let pin = match &numbers {
-                Some(all) => Some(a.pin(Reader::Drive, *all.start())?),
-                None => None,
-            };
-            (a.area(), a.shape().units(), numbers, pin)
+    pub async fn open<S: Shared>(
+        workouts: &S,
+        captures: &S,
+        table: &'a mut [File],
+    ) -> Result<Self, ErrorOf<S>> {
+        let (area, shape) = {
+            let a = workouts.hold().await?;
+            (a.area(), a.shape())
         };
-        let (mut n, mut oldest) = (0usize, None);
-        for seq in numbers.into_iter().flatten().rev() {
-            if n >= table.len() {
-                break;
-            }
-            let record = archive.hold().await?.record(seq).await;
-            match record {
-                Ok(Some(r)) if r.len > 0 => {
-                    let file = File::of(&r);
-                    // `keep` may leave a workout in two records, the older short or not confirmed: the
-                    // newest has the name.
-                    let named = table.iter().take(n).any(|f| f.names_as(&file));
-                    if let Some(f) = table.get_mut(n).filter(|_| !named) {
-                        *f = file;
-                        (n, oldest) = (n.saturating_add(1), Some(seq));
-                    }
-                }
-                Ok(_) | Err(Error::Unread) => {}
-                Err(e) => return Err(e),
-            }
-            yield_now().await;
-        }
-        match (&mut pin, oldest) {
-            (Some(pin), Some(oldest)) => pin.raise(oldest),
-            _ => pin = None,
-        }
+        let first = shape.units_to_captures();
+        let units = first.saturating_add(shape.ring(Part::Captures).units());
+        let (of_captures, captures_pin) = fill(captures, first, table).await?;
+        let rest = table.get_mut(of_captures..).unwrap_or_default();
+        let (of_workouts, workouts_pin) = fill(workouts, 0, rest).await?;
+        let n = of_captures.saturating_add(of_workouts);
         let capacity = u32::try_from(table.len()).unwrap_or(u32::MAX);
         let files = table.get_mut(..n).unwrap_or_default();
-        // Oldest first.
+        // Oldest first, and the workouts before the captures.
         files.reverse();
-        sort_by_start(files, |f| f.start);
+        let (of_workouts, of_captures) =
+            files.split_at_mut_checked(of_workouts).unwrap_or_default();
+        sort_by_start(of_workouts, |f| f.start);
+        sort_by_start(of_captures, |f| f.start);
         // Only a card made on purpose holds files that share units: the first has them.
         let (mut n, mut end) = (0usize, 0);
         for i in 0..files.len() {
@@ -191,8 +222,9 @@ impl<'a> Volume<'a> {
         let folder = folder_for(capacity);
         let clusters = units.saturating_add(folder).saturating_add(1).max(FEWEST);
         Ok(Self {
-            _pin: pin,
+            _pins: [workouts_pin, captures_pin],
             area,
+            captures: first,
             folder,
             folder_used: folder_for(u32::try_from(n).unwrap_or(u32::MAX)),
             clusters,
@@ -237,12 +269,13 @@ impl<'a> Volume<'a> {
     /// # Errors
     ///
     /// The card's, [`Error::Length`] past the volume's end, or [`Error::NoSuchRecord`].
-    pub async fn read<C: Card>(
+    pub async fn read<S: Shared>(
         &self,
-        archive: &mut Archive<C>,
+        workouts: &S,
+        captures: &S,
         at: u32,
         out: &mut [Sector],
-    ) -> Result<(), Error<C::Error>> {
+    ) -> Result<(), ErrorOf<S>> {
         let n = u32::try_from(out.len()).map_err(|_| Error::Length)?;
         if at.checked_add(n).is_none_or(|end| end > self.sectors()) {
             return Err(Error::Length);
@@ -256,9 +289,16 @@ impl<'a> Volume<'a> {
                 core::mem::take(&mut rest).split_at_mut_checked(take).ok_or(Error::Length)?;
             match here {
                 Place::Card(f, sector) => {
-                    if archive.area() != self.area || !archive.is_kept(f.seq, f.start) {
+                    let (archive, first) = match f.start.checked_sub(self.captures) {
+                        Some(_) => (captures, self.captures),
+                        None => (workouts, 0),
+                    };
+                    let mut archive = archive.hold().await?;
+                    let start = f.start.saturating_sub(first);
+                    if archive.area() != self.area || !archive.is_kept(f.seq, start) {
                         return Err(Error::NoSuchRecord);
                     }
+                    let sector = sector.saturating_sub(first.saturating_mul(UNIT_SECTORS));
                     archive.index.read(sector, now).await?;
                 }
                 Place::Zero => now.fill(Sector::ZERO),
@@ -439,7 +479,7 @@ impl<'a> Volume<'a> {
     }
 }
 
-/// Sorts what is in the order it was written, which comes round to the area's start at most once:
+/// Sorts what is in the order it was written, which comes round to the part's start at most once:
 /// turned to begin there it is in order already, and is sorted in far fewer looks.
 fn sort_by_start<T>(files: &mut [T], mut start: impl FnMut(&T) -> u32) {
     let mut last = 0;
@@ -467,7 +507,7 @@ fn name(f: &File) -> Name {
 }
 
 enum Place {
-    /// This file's, and this sector of the archive's data.
+    /// This file's, and this sector from the workouts' first unit.
     Card(File, u32),
     /// In no file.
     Zero,

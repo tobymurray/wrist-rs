@@ -62,7 +62,7 @@ fn capture(a: &mut Archive<FakeCard>, len: usize, close: bool) -> Record {
     let capture =
         Capture { recording: 1, part: 0, kind: 7, start_utc: 1_798_057_805, zone_quarters: None };
     let seq = block_on(async {
-        let turn = a.turns().stream().await;
+        let turn = a.turns().turn().await;
         let mut g = a.open(turn, &mut units, capture).await.unwrap();
         for piece in bytes(len).chunks(512) {
             assert_eq!(a.grow(&mut g, piece).await, Ok(piece.len()));

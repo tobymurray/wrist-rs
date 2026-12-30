@@ -11,17 +11,22 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use embassy_futures::{block_on, yield_now};
-use wrist_archive::fake::Alone;
+use wrist_archive::fake::{size, Alone};
 use wrist_archive::{
     claim, look, next, room, Archive, AreaId, Capture, Card, End, Error, Facts, File, Found, Holds,
-    Listed, New, Raw, Reader as Who, Record, Search, Sector, Shape, Turns, Unit, Volume, What,
-    SECTOR,
+    Listed, New, Part, Raw, Reader as Who, Record, Search, Sector, Shape, Turns, Unit, Volume,
+    What, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
 use wrist_workout::{Header, Nonce};
 
 static TURNS: Turns = Turns::new();
+static CAPTURE_TURNS: Turns = Turns::new();
+/// The captures' part's slots and units.
+const CAPTURES: (u32, u32) = (3, 12);
+/// The sectors after the first part: those between the parts, and the captures'.
+const APART: u32 = 1024 + 16 + 8 * CAPTURES.1;
 
 pub const PLACE: u32 = 409_600;
 pub const AREA: [u8; 16] = [3; 16];
@@ -61,11 +66,17 @@ impl Geometry {
     }
 
     pub fn sectors(self) -> u32 {
-        self.data() + 8 * self.units
+        self.data() + 8 * self.units + APART
+    }
+
+    /// The sectors of the captures' index.
+    pub fn captures(self) -> Range<u32> {
+        let first = self.sectors() - 16 - 8 * CAPTURES.1;
+        first..first + 5 * CAPTURES.0
     }
 
     pub fn shape(self) -> Shape {
-        Shape::new(self.sectors(), self.slots).unwrap()
+        Shape::new(self.sectors(), self.slots, CAPTURES.0, CAPTURES.1).unwrap()
     }
 }
 
@@ -239,8 +250,8 @@ fn words(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-pub fn superblock_fields(place: u32, sectors: u32, slots: u32) -> Vec<u8> {
-    words(&[place, sectors, slots])
+pub fn superblock_fields(place: u32, sectors: u32, slots: u32, captures: (u32, u32)) -> Vec<u8> {
+    words(&[place, sectors, slots, captures.0, captures.1])
 }
 
 pub fn intent_fields(start: u32, units: u32, tail: u32, id: u32) -> Vec<u8> {
@@ -280,8 +291,22 @@ pub fn le(b: &[u8]) -> u32 {
     b.iter().rev().fold(0, |v, &b| v << 8 | u32::from(b))
 }
 
-fn data_of(shape: Shape) -> u32 {
-    (INDEX + 5 * shape.slots()).next_multiple_of(8)
+/// The first part, which takes captures too.
+fn mount(card: &Guard) -> impl Future<Output = Result<Archive<Guard>, Error<Infallible>>> {
+    Archive::mount(card.clone(), PLACE, card.sectors(), Part::Mixed, &TURNS)
+}
+
+fn mount_captures(card: &Guard) -> impl Future<Output = Result<Archive<Guard>, Error<Infallible>>> {
+    Archive::mount(card.clone(), PLACE, card.sectors(), Part::Captures, &CAPTURE_TURNS)
+}
+
+fn slots(a: &Archive<Guard>) -> u32 {
+    size(a).0
+}
+
+/// Where the first part's data starts.
+fn data_of(a: &Archive<Guard>) -> u32 {
+    (INDEX + 5 * slots(a)).next_multiple_of(8)
 }
 
 /// Where record `seq` has the two copies of its intent.
@@ -309,15 +334,13 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
     card.written();
     // Both copies of the superblock, and what is beside the first.
     let found = card.run(2 + 63, 0..INDEX, look(&mut card.clone(), PLACE, sectors)).unwrap();
-    let Ok(mut a) =
-        card.run(more, 0..sectors, Archive::mount(card.clone(), PLACE, sectors, &TURNS))
-    else {
+    let Ok(mut a) = card.run(more, 0..sectors, mount(card)) else {
         assert!(card.written().is_empty(), "a mount wrote");
         return None;
     };
     assert_eq!(found, Found::Archive(a.area()));
-    let (slots, units) = (a.shape().slots(), a.shape().units());
-    let data = data_of(a.shape());
+    let (slots, units) = size(&a);
+    let data = data_of(&a);
     assert!(data + 8 * units <= sectors);
     let index = INDEX..sectors;
 
@@ -378,18 +401,32 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
         assert!(piece[..n] == bytes_of(card, &mut a, r)[from.min(r.len) as usize..][..n]);
     }
 
+    let mut captures = card.run(more, 0..sectors, mount_captures(card)).unwrap();
+    let mut others = Vec::new();
+    let mut last = 0;
+    while let Some(listed) = block_on(next(&Alone::new(&mut captures), last)).unwrap() {
+        last = match listed {
+            Listed::Record(r) => {
+                bytes_of(card, &mut captures, &r);
+                others.push(r);
+                r.seq
+            }
+            Listed::Unread(seq) => seq,
+        };
+    }
+
     let mut files = vec![File::default(); table];
-    let volume = card.run(more, index, Volume::open(&Alone::new(&mut a), &mut files)).unwrap();
-    walk(card, &mut a, &volume, &list);
+    let volume = {
+        let (a, captures) = (Alone::new(&mut a), Alone::new(&mut captures));
+        card.run(2 * more, index, Volume::open(&a, &captures, &mut files)).unwrap()
+    };
+    walk(card, [&mut a, &mut captures], &volume, [&list, &others]);
     drop(volume);
     assert!(card.written().is_empty(), "reading wrote");
     Some((a, list))
 }
 
-async fn holds(
-    a: &mut Archive<Guard>,
-    header: Header,
-) -> Result<Holds, Error<Infallible>> {
+async fn holds(a: &mut Archive<Guard>, header: Header) -> Result<Holds, Error<Infallible>> {
     let mut search = Search::new(header);
     loop {
         if let Some(held) = a.holds_step(&mut search).await? {
@@ -407,7 +444,7 @@ fn bytes_of(card: &Guard, a: &mut Archive<Guard>, r: &Record) -> Vec<u8> {
 
 struct Reader<'a> {
     card: &'a Guard,
-    archive: &'a mut Archive<Guard>,
+    parts: [&'a mut Archive<Guard>; 2],
     volume: &'a Volume<'a>,
     data: Range<u32>,
 }
@@ -415,17 +452,25 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn sectors(&mut self, at: u32, n: u32) -> Vec<u8> {
         let mut out = vec![Sector([0xAA; SECTOR]); n as usize];
-        self.card.run(n, self.data.clone(), self.volume.read(self.archive, at, &mut out)).unwrap();
+        let [a, captures] = &mut self.parts;
+        let (a, captures) = (Alone::new(a), Alone::new(captures));
+        let read = self.volume.read(&a, &captures, at, &mut out);
+        self.card.run(n, self.data.clone(), read).unwrap();
         flat(&out)
     }
 }
 
 /// Reads the drive as a computer would, by what its own sectors say: no chain may leave the
 /// volume, loop, share a cluster or be shorter than its file, and each file is its record's.
-pub fn walk(card: &Guard, archive: &mut Archive<Guard>, volume: &Volume<'_>, list: &[Record]) {
-    let data = data_of(archive.shape())..card.sectors();
+pub fn walk(
+    card: &Guard,
+    parts: [&mut Archive<Guard>; 2],
+    volume: &Volume<'_>,
+    lists: [&[Record]; 2],
+) {
+    let data = data_of(parts[0])..card.sectors();
     let total = volume.sectors();
-    let mut r = Reader { card, archive, volume, data: data.clone() };
+    let mut r = Reader { card, parts, volume, data: data.clone() };
     let boot = r.sectors(0, 1);
     assert_eq!((le(&boot[11..13]), boot[13], boot[16]), (512, 8, 2));
     let (reserved, table) = (le(&boot[14..16]), le(&boot[36..40]));
@@ -488,16 +533,18 @@ pub fn walk(card: &Guard, archive: &mut Archive<Guard>, volume: &Volume<'_>, lis
         let clusters = chain(start(e));
         assert_eq!(clusters.len() as u32, len.div_ceil(4096), "a file's chain is not its length");
         let seq = u32::from_str_radix(std::str::from_utf8(&e[1..8]).unwrap(), 16).unwrap();
-        let record = list.iter().find(|r| r.seq & 0x0FFF_FFFF == seq).expect("a file of no record");
-        assert_eq!(record.len, len);
-        let mut held = vec![Sector::ZERO; clusters.len() * 8];
-        card.run(u32::MAX, data.clone(), r.archive.read(record, false, 0, &mut held)).unwrap();
-        let held = flat(&held);
-        assert!(bytes(&mut r, &clusters) == held, "file {seq} is not its record");
+        let got = bytes(&mut r, &clusters);
+        let is = |n: usize, r: &mut Reader| {
+            lists[n]
+                .iter()
+                .filter(|record| (record.seq & 0x0FFF_FFFF, record.len) == (seq, len))
+                .any(|record| bytes_of(card, r.parts[n], record) == got)
+        };
+        assert!(is(0, &mut r) || is(1, &mut r), "file {seq} is no record of its number");
     }
     assert!(ended || folder.len() % 4096 == 0);
     assert_eq!(files, volume.files());
-    assert!(files <= list.len());
+    assert!(files <= lists[0].len() + lists[1].len());
     let mut last = 2;
     for ((c, word), seen) in (0..).zip(fat.chunks_exact(4)).zip(&seen).skip(2) {
         assert_eq!(word != [0; 4], *seen, "cluster {c} is used by no file, or free in one");
@@ -524,7 +571,10 @@ pub fn walk(card: &Guard, archive: &mut Archive<Guard>, volume: &Volume<'_>, lis
     assert!(r.sectors(total - 9, 9).iter().all(|&b| b == 0));
     for (at, n) in [(total - 1, 2), (total, 1), (u32::MAX, 1)] {
         let mut out = vec![Sector::ZERO; n];
-        assert_eq!(card.run(0, 0..0, volume.read(r.archive, at, &mut out)), Err(Error::Length));
+        let [a, captures] = &mut r.parts;
+        let (a, captures) = (Alone::new(a), Alone::new(captures));
+        let read = volume.read(&a, &captures, at, &mut out);
+        assert_eq!(card.run(0, 0..0, read), Err(Error::Length));
     }
 }
 
@@ -535,7 +585,7 @@ fn pattern(n: u32, salt: u8) -> Vec<u8> {
 fn new(id: u32, fit: &[u8], raw: &[u8]) -> New {
     New {
         header: Header {
-            nonce: Nonce::new(id).unwrap(),
+            nonce: Nonce::new(id.clamp(1, u32::MAX - 1)).unwrap(),
             start_utc: 1_790_000_000u32.wrapping_add(id),
             zone_quarters: Some(-20),
             sport: 10,
@@ -557,12 +607,12 @@ fn append(
     new: New,
     bytes: &[u8],
 ) -> Result<u32, Error<Infallible>> {
-    let (slots, data) = (a.shape().slots(), data_of(a.shape()));
+    let (slots, data) = (slots(a), data_of(a));
     let all = 0..card.sectors();
     let most = more(card);
     let mut unit = NO_UNIT;
     card.written();
-    let turn = block_on(TURNS.workout());
+    let turn = block_on(TURNS.turn());
     let mut d = card.run(most, all.clone(), a.draft(turn, &mut unit, new))?;
     let begun = card.written();
     for piece in bytes.chunks(300) {
@@ -586,11 +636,11 @@ fn append(
 
 /// Confirms record `seq` as `new`: only its commit may be written.
 fn confirm(card: &Guard, a: &mut Archive<Guard>, seq: u32, new: New, bytes: &[u8]) {
-    let commit = intents(a.shape().slots(), seq)[0] + 1;
+    let commit = intents(slots(a), seq)[0] + 1;
     let mut unit = NO_UNIT;
     card.written();
     let done = card.run(u32::MAX, 0..card.sectors(), async {
-        let mut d = a.confirm(TURNS.workout().await, &mut unit, seq, new).await?;
+        let mut d = a.confirm(TURNS.turn().await, &mut unit, seq, new).await?;
         a.write(&mut d, bytes).await?;
         while !a.verify(&mut d).await? {}
         a.commit(d).await
@@ -618,7 +668,7 @@ fn contents(card: &Guard, a: &mut Archive<Guard>) -> Vec<(Record, Vec<u8>)> {
 /// dropped after so many polls. On a card only the archive wrote (`honest`), all that is still held
 /// is what it was, and what was marked reads.
 fn record(card: &Guard, a: &mut Archive<Guard>, id: u32, len: u32, how: u8, honest: bool) {
-    let (slots, data) = (a.shape().slots(), data_of(a.shape()));
+    let (slots, data) = (slots(a), data_of(a));
     let (all, most) = (0..card.sectors(), some(card) * (slots + 2));
     let before = if honest { contents(card, a) } else { Vec::new() };
     let pin = before
@@ -629,7 +679,7 @@ fn record(card: &Guard, a: &mut Archive<Guard>, id: u32, len: u32, how: u8, hone
     let mut units = [NO_UNIT; 2];
     let bytes = pattern(len, id as u8);
     card.written();
-    let turn = block_on(TURNS.stream());
+    let turn = block_on(TURNS.turn());
     let opened = card.run(most, all.clone(), a.open(turn, &mut units, capture));
     let mut kept = 0;
     let mut closed = None;
@@ -673,8 +723,7 @@ fn record(card: &Guard, a: &mut Archive<Guard>, id: u32, len: u32, how: u8, hone
     }
     for again in [false, true] {
         if again {
-            let sectors = card.sectors();
-            *a = block_on(Archive::mount(card.clone(), PLACE, sectors, &TURNS)).unwrap();
+            *a = block_on(mount(card)).unwrap();
         }
         let now = contents(card, a);
         for (r, held) in &before {
@@ -687,6 +736,24 @@ fn record(card: &Guard, a: &mut Archive<Guard>, id: u32, len: u32, how: u8, hone
         assert!(mine.map_or(0, |(r, _)| r.len) >= kept, "{kept} were kept");
         assert!(mine.is_none_or(|(r, now)| now[..r.len as usize] == bytes[..r.len as usize]));
     }
+}
+
+/// Records `len` bytes in the captures' part, and writes nothing in the other.
+fn capture(card: &Guard, a: &mut Archive<Guard>, id: u32, len: u32) {
+    let capture = Capture { recording: id, part: 1, kind: 0, start_utc: id, zone_quarters: None };
+    let mut units = [NO_UNIT; 2];
+    let bytes = pattern(len, id as u8);
+    card.written();
+    let turn = block_on(CAPTURE_TURNS.turn());
+    let mut g = block_on(a.open(turn, &mut units, capture)).unwrap();
+    for piece in bytes.chunks(1000) {
+        if block_on(a.grow(&mut g, piece)).unwrap() < piece.len() {
+            break;
+        }
+    }
+    block_on(a.close(&mut g, 60)).unwrap();
+    let first = card.sectors() - 16 - 8 * CAPTURES.1;
+    assert!(card.written().iter().all(|&at| at >= first), "the other part was written");
 }
 
 /// The recording a capture is of.
@@ -751,11 +818,7 @@ pub fn writing(
                     }
                     confirm(card, &mut a, seq, new, &bytes);
                 } else if append(card, &mut a, new, &bytes).is_err() {
-                    match card.run(
-                        more(card),
-                        0..sectors,
-                        Archive::mount(card.clone(), PLACE, sectors, &TURNS),
-                    ) {
+                    match card.run(more(card), 0..sectors, mount(card)) {
                         Ok(again) => a = again,
                         Err(_) => return,
                     }
@@ -766,7 +829,7 @@ pub fn writing(
                     Some(r) => r.seq,
                     None => v,
                 };
-                let slot = INDEX + 4 * (seq % a.shape().slots());
+                let slot = INDEX + 4 * (seq % slots(&a));
                 let done = card.run(more(card), 0..sectors, async {
                     let r = a.record(seq).await?.ok_or(Error::NoSuchRecord)?;
                     a.mark_exported(&r).await
@@ -776,12 +839,12 @@ pub fn writing(
             _ => {
                 let give_up = op & 0x80 != 0;
                 if give_up {
-                    let turn = block_on(TURNS.workout());
+                    let turn = block_on(TURNS.turn());
                     let _ = card.run(2 * more(card), 0..sectors, a.give_up_unread(turn));
                 } else {
                     let _ = card.run(more(card), 0..sectors, a.repair());
                 }
-                let slots = a.shape().slots();
+                let slots = slots(&a);
                 assert!(card.written().iter().all(|&at| {
                     SUPERBLOCKS.contains(&at)
                         || (0..slots).any(|slot| {
@@ -823,10 +886,15 @@ pub fn built(head: &mut In<'_>, body: &mut In<'_>) -> (Guard, usize) {
     let card = Guard::new(g.sectors());
     let mut unit = [Sector::ZERO; 8];
     block_on(claim(&mut card.clone(), PLACE, g.shape(), AreaId(AREA), &mut unit)).unwrap();
-    let mut a = block_on(Archive::mount(card.clone(), PLACE, g.sectors(), &TURNS)).unwrap();
+    let mut a = block_on(mount(&card)).unwrap();
+    let mut captures = block_on(mount_captures(&card)).unwrap();
     let mut top = 0;
     for id in 1..=u32::from(body.u8() % 64) {
         let how = body.u8();
+        if how & 31 == 31 {
+            capture(&card, &mut captures, id, u32::from(body.u8()) * 300 + 1);
+            continue;
+        }
         if how & 15 == 15 {
             let (len, how) = (body.u8(), body.u8());
             record(&card, &mut a, id, u32::from(len) * 300 + 1, how, true);
@@ -856,7 +924,7 @@ pub fn built(head: &mut In<'_>, body: &mut In<'_>) -> (Guard, usize) {
         let slot_at = |seq: u32| INDEX + 4 * if odd & 1 == 0 { seq % g.slots } else { slot };
         let within = |natural: u32| if odd & 2 == 0 { natural } else { u32::from(at >> 6) };
         let area = if odd >> 2 & 7 == 7 { [4; 16] } else { AREA };
-        let version = if odd >> 5 & 3 == 3 { 1 } else { 2 };
+        let version = if odd >> 5 & 3 == 3 { 2 } else { 3 };
         // The copy of what goes in a slot's first sector, unless one alone is asked for.
         let copy = |at: u32| {
             let slot = (at - INDEX) / 4;
@@ -878,14 +946,23 @@ pub fn built(head: &mut In<'_>, body: &mut In<'_>) -> (Guard, usize) {
                 put(slot_at(seq) + within(0), noise(seq));
             }
             1 => {
-                let (place, sectors, slots) = match at % 4 {
+                let mut captures = CAPTURES;
+                let (place, sectors, slots) = match at % 6 {
                     0 => (PLACE, g.sectors(), val(body, g, top, slot)),
                     1 => (PLACE, val(body, g, top, slot), g.slots),
                     2 => (val(body, g, top, slot), g.sectors(), g.slots),
+                    3 => {
+                        captures.0 = val(body, g, top, slot);
+                        (PLACE, g.sectors(), g.slots)
+                    }
+                    4 => {
+                        captures.1 = val(body, g, top, slot);
+                        (PLACE, g.sectors(), g.slots)
+                    }
                     _ => (PLACE, g.sectors(), g.slots),
                 };
                 let seq = if odd & 1 == 0 { 0 } else { seq };
-                let fields = superblock_fields(place, sectors, slots);
+                let fields = superblock_fields(place, sectors, slots, captures);
                 put(SUPERBLOCKS[usize::from(at >> 7)], sector(1, version, area, seq, &fields));
             }
             2 => {

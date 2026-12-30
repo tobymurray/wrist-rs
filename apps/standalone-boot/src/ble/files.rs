@@ -9,7 +9,7 @@ use embassy_time::{Duration, Instant, Timer};
 use wrist_archive::phone::{list, Phone};
 use wrist_bluenrg2::wake::ble::sync::{Answered, FileRequest};
 
-use crate::archive::Watch;
+use crate::archive::WORKOUTS;
 
 /// How long a workout no phone reads stays kept in the archive.
 const KEEP_FOR: Duration = Duration::from_secs(20);
@@ -36,9 +36,9 @@ pub async fn serve() -> ! {
         };
         let now = Instant::now().as_ticks();
         let answer = match request {
-            FileRequest::List(to, r) => to.answer(list(&Watch, r).await),
-            FileRequest::Read(to, r) => to.answer(phone.read(&Watch, r, now).await),
-            FileRequest::Ack(to, r) => to.answer(phone.ack(&Watch, r, now).await),
+            FileRequest::List(to, r) => to.answer(list(&WORKOUTS, r).await),
+            FileRequest::Read(to, r) => to.answer(phone.read(&WORKOUTS, r, now).await),
+            FileRequest::Ack(to, r) => to.answer(phone.ack(&WORKOUTS, r, now).await),
         };
         let mut sent = pin!(ANSWERED.send(answer));
         while let Either::Second(()) = select(&mut sent, expire(&mut phone)).await {}

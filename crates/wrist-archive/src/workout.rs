@@ -10,6 +10,7 @@ use wrist_workout::{Flash, Kept, Log, Scan, Scanned, Standing, Summary};
 use crate::archive::{Archive, Draft, Error, Holds, New, Record, Search, What};
 use crate::card::{Card, Unit};
 use crate::sector::{Facts, Raw};
+use crate::shape::Part;
 use crate::shared::{ErrorOf, Shared};
 
 /// Why a workout was not kept.
@@ -71,7 +72,9 @@ impl<E> NotKept<E> {
                 Then::NextThenAgain
             }
             Self::Archive(Error::Card(_)) => Then::StopThenAgain,
-            Self::Archive(Error::Unclaimed | Error::Version(_) | Error::Spent) => Then::Stop,
+            Self::Archive(
+                Error::Unclaimed | Error::Version(_) | Error::Spent | Error::WrongPart,
+            ) => Then::Stop,
         }
     }
 }
@@ -97,13 +100,16 @@ impl Again {
 }
 
 impl<C: Card> Archive<C> {
-    /// What it holds now, for the log to tell its marks by.
+    /// What it holds now, for the log to tell its marks by; `None` from the captures' part, whose
+    /// numbers are no workouts'.
     #[must_use]
-    pub fn standing(&self) -> Standing {
-        self.numbers().map_or(Standing::Nothing, |all| Standing::Holds {
-            area: self.area().digest(),
-            first: *all.start(),
-            last: *all.end(),
+    pub fn standing(&self) -> Option<Standing> {
+        (self.part() != Part::Captures).then(|| {
+            self.numbers().map_or(Standing::Nothing, |all| Standing::Holds {
+                area: self.area().digest(),
+                first: *all.start(),
+                last: *all.end(),
+            })
         })
     }
 
@@ -357,7 +363,7 @@ impl<S: Shared, N: Fn(u32) -> New, P: AsyncFn()> AsyncSink for &mut Writing<'_, 
     async fn begin(&mut self, fit_len: u32) -> Result<(), Self::Error> {
         if let Some(unit) = self.unit.take() {
             let new = (self.new)(fit_len);
-            let turn = self.archive.turns().workout().await;
+            let turn = self.archive.turns().turn().await;
             let mut archive = self.archive.hold().await?;
             self.to = Some(match self.held {
                 Some(seq) => archive.confirm(turn, unit, seq, new).await?,
