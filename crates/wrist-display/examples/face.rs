@@ -16,6 +16,7 @@
 //!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 clock workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:on workout.raw
+//!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:fix:9 workout.raw
 //!     cargo run -p wrist-display --example face -- workout warning 72 3 workout.raw
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 gps:searching:83 workout.raw
@@ -32,7 +33,7 @@
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
-    Recording, Restart, Status, System, Workout, EN_GB, FACES,
+    NextRoute, Recording, Restart, Status, System, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::symbols::{Mark, Shape, Symbol};
@@ -97,9 +98,9 @@ fn workout(form: &[String]) -> Workout {
             let unarchived = room == "unarchived";
             let room_s = arg(room).filter(|_| !unarchived).map(|r| r.parse().expect("seconds"));
             let route = route.first().map(|r| match r.as_str() {
-                "gps:on" => true,
-                "gps:off" => false,
-                _ => panic!("gps:on or gps:off"),
+                "gps:off" => NextRoute::Off,
+                "gps:on" => NextRoute::On(None),
+                looking => NextRoute::On(gnss(looking)),
             });
             strap(s, Recording::Ready { room_s, refused, route }).with_unarchived(unarchived)
         }

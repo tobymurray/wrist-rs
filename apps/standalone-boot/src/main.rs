@@ -756,12 +756,16 @@ fn now_ms() -> u64 {
 
 /// Change where the wearer is.
 fn nav<T>(f: impl FnOnce(&mut Nav) -> T) -> T {
-    NAV.lock(|n| {
+    let (out, workout) = NAV.lock(|n| {
         let mut nav = n.get();
         let out = f(&mut nav);
         n.set(nav);
-        out
-    })
+        (out, nav.holds(Page::Workout))
+    });
+    if !workout {
+        workout::page_gone();
+    }
+    out
 }
 
 /// The face over whatever is up, for the alarm's ring.
@@ -861,12 +865,10 @@ pub fn nav_now() -> (Nav, Option<Instant>) {
     ring_over();
     let pairing = pairing();
     let recording = workout::recording();
-    let (left, now, light) = NAV.lock(|n| {
-        let mut nav = n.get();
+    let (left, now, light) = nav(|nav| {
         let comparing = nav.comparing();
         let left = nav.tick(now_ms(), pairing, recording);
-        n.set(nav);
-        (left, (nav, nav.deadline_ms(pairing.ask(), recording).map(Instant::from_millis)), nav.comparing() != comparing)
+        (left, (*nav, nav.deadline_ms(pairing.ask(), recording).map(Instant::from_millis)), nav.comparing() != comparing)
     });
     if light {
         LIGHT_WAKE.signal(());
@@ -1259,6 +1261,9 @@ fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms }: Pushed, lit: b
     let (pressed, page) = nav(|n| (n.pressed(press, made_ms, now, pairing, recording), n.page()));
     if page != up {
         left_page(up);
+    }
+    if pressed.opened == Some(Page::Workout) {
+        workout::page_opened(NAV.lock(|n| n.get().workout_sport(recording)));
     }
     if pressed.opened == Some(Page::AlarmEditor) {
         alarm::open_editor();

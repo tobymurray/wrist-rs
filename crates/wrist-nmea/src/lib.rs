@@ -379,13 +379,15 @@ pub struct Fix {
     pub hdop_x10: Option<u16>,
     /// The position and when it came.
     last: Option<((i32, i32), u64)>,
+    /// When the first position came.
+    first_at: Option<u64>,
     /// When the last position came, kept once the fix is lost.
     fixed_at: Option<u64>,
 }
 
 impl Fix {
     /// Nothing heard yet.
-    pub const NONE: Self = Self { quality: 0, sats: 0, hdop_x10: None, last: None, fixed_at: None };
+    pub const NONE: Self = Self { quality: 0, sats: 0, hdop_x10: None, last: None, first_at: None, fixed_at: None };
 
     /// The sentences [`Fix::note`] reads.
     pub const READS: [Kind; 2] = [Kind::Gga, Kind::Rmc];
@@ -399,6 +401,7 @@ impl Fix {
                 self.hdop_x10 = gga.hdop_x10;
                 self.last = gga.position().map(|position| (position, now_ms));
                 self.fixed_at = self.last.map_or(self.fixed_at, |(_, at)| Some(at));
+                self.first_at = self.first_at.or(self.fixed_at);
             }
             Sentence::Rmc(rmc) if !rmc.valid => self.last = None,
             _ => {}
@@ -409,6 +412,12 @@ impl Fix {
     #[must_use]
     pub fn position(&self, now_ms: u64) -> Option<(i32, i32)> {
         self.current(now_ms).map(|(position, _)| position)
+    }
+
+    /// When the first position came, current or not.
+    #[must_use]
+    pub const fn first_at(&self) -> Option<u64> {
+        self.first_at
     }
 
     /// When the last position came, current or not.

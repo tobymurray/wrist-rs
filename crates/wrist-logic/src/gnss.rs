@@ -1,4 +1,4 @@
-//! What the receiver is doing while a workout records a route, as the wearer is told it.
+//! What the receiver is doing, as the wearer is told it.
 
 use core::num::NonZeroU8;
 

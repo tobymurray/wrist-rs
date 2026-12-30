@@ -1,5 +1,5 @@
 //! The AG3335M GNSS module in the Sensor 2 slot (`HARDWARE.md`, "Module connector pinout"),
-//! powered while a GPS workout wants it and read as NMEA over USART2.
+//! powered while [`crate::workout::wants_receiver`] and read as NMEA over USART2.
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -37,7 +37,7 @@ pub struct Pins {
     pub rx_dma: Peri<'static, peripherals::GPDMA1_CH5>,
 }
 
-/// A recording started or ended: the receiver follows whether one records a route.
+/// Whether the receiver is wanted may have changed ([`crate::workout::wants_receiver`]).
 static CONTROL_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 const DEFAULT_BAUD: u32 = 921_600;
 /// The accuracy claimed for the stored position, which is rounded and may be old.
@@ -59,7 +59,7 @@ pub fn available() -> bool {
     crate::modules::expected(crate::modules::Slot::Link2)
 }
 
-/// Looks again at whether a recording wants the receiver.
+/// Looks again at whether the receiver is wanted.
 pub fn wake() {
     CONTROL_CHANGED.signal(());
 }
@@ -163,6 +163,7 @@ pub fn take(taker: &mut Taker) -> Option<Receiver> {
         let fix = FIX.lock(|c| c.get());
         Receiver {
             on_since_ms: POWERED_AT_MS.lock(|c| c.get()),
+            first_fix_ms: fix.first_at(),
             band: Band::from_u8(POWERED_BAND.load(Ordering::Relaxed)),
             taken: taker.take(&fix, now),
             sats: fix.sats,
@@ -173,12 +174,12 @@ pub fn take(taker: &mut Taker) -> Option<Receiver> {
     })
 }
 
-/// Own the module for the life of the image, powering it during GPS cardio.
+/// Own the module for the life of the image, powering it while it is wanted.
 #[embassy_executor::task]
 pub async fn run(mut pins: Pins) -> ! {
     let uart = Uart::best_effort();
     loop {
-        while !crate::workout::recording_route() {
+        while !crate::workout::wants_receiver() {
             CONTROL_CHANGED.wait().await;
         }
         let mut config = usart::Config::default();
@@ -225,13 +226,13 @@ pub async fn run(mut pins: Pins) -> ! {
     }
 }
 
-/// Read and decode until the workout ends, doing what `startup`, for `band`, has due.
+/// Read and decode until it is no longer wanted, doing what `startup`, for `band`, has due.
 async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Band, mut startup: Startup) {
     let uart = Uart::best_effort();
     let mut lines = Lines::default();
     let mut chunk = [0u8; 1024];
     let mut kept = crate::rtc::reference();
-    while crate::workout::recording_route() {
+    while crate::workout::wants_receiver() {
         // One read lives across the setup's waits, so that a wait running out loses no bytes.
         let read = {
             let mut read = core::pin::pin!(rx.read_until_idle(&mut chunk));
@@ -244,7 +245,7 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, band: Ban
                     }
                 };
                 match select3(CONTROL_CHANGED.wait(), read.as_mut(), timeout).await {
-                    Either3::First(()) if !crate::workout::recording_route() => break None,
+                    Either3::First(()) if !crate::workout::wants_receiver() => break None,
                     Either3::First(()) => {}
                     Either3::Second(result) => break Some(result),
                     Either3::Third(()) => send_due(uart, tx, band, &mut startup, kept),

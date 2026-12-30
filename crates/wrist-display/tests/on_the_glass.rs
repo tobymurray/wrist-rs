@@ -9,7 +9,7 @@ use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
     compose, compose_about, compose_alarm_editor, compose_alarms, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
-    ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, System, Workout,
+    ChosenPage, PickerRow, PickerScan, NextRoute, Recording, Restart, Short, Status, System, Workout,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -347,11 +347,11 @@ fn workouts() -> Vec<(String, Recording)> {
     }
     all.push(("confirm".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true, route: None }));
     all.push(("confirm-route".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true, route: Some(Gnss::Fixed { sats: NonZeroU8::new(8) }) }));
-    for route in [false, true] {
+    for route in [NextRoute::Off, NextRoute::On(None), NextRoute::On(Some(Gnss::Silent))] {
         for refused in [None, Some(Refusal::Clock), Some(Refusal::Log)] {
-            all.push((format!("ready-route-{route}-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused, route: Some(route) }));
+            all.push((format!("ready-route-{route:?}-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused, route: Some(route) }));
         }
-        all.push((format!("ready-route-{route}-unmounted"), Recording::Ready { room_s: None, refused: None, route: Some(route) }));
+        all.push((format!("ready-route-{route:?}-unmounted"), Recording::Ready { room_s: None, refused: None, route: Some(route) }));
     }
     for left in [0, 4, 888] {
         all.push((format!("warning-{left}"), Recording::Warning { left }));

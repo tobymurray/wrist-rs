@@ -555,13 +555,21 @@ pub struct Workout {
     pub loss: Option<Loss>,
 }
 
+/// Whether the next recording takes a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextRoute {
+    Off,
+    /// The receiver, while it looks for its fix ahead of the start.
+    On(Option<Gnss>),
+}
+
 /// A workout being recorded, or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
     /// None is: the seconds one records before the log drops one it alone has, if the log is
     /// there, why a start tried from the page is refused, and whether the next records a route,
     /// if the page offers one.
-    Ready { room_s: Option<u32>, refused: Option<Refusal>, route: Option<bool> },
+    Ready { room_s: Option<u32>, refused: Option<Refusal>, route: Option<NextRoute> },
     /// None is, and a start warned that the log has room for about `left` more before it drops
     /// one it alone has.
     Warning { left: u32 },
@@ -671,8 +679,9 @@ const WORKOUT_ROUTE: [i32; 5] = [120, 142, 170, 192, 212];
 const WORKOUT_STOP: i32 = 124;
 const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 
-/// The strap's symbol over the title; before a workout the strap, the room for one or that one was
-/// not archived, and what Select does or why it did not, or once Select warned, the room for more;
+/// The strap's symbol over the title, and the receiver's while it is on; before a workout the
+/// strap, the room for one or that one was not archived, and what Select does or why it did not,
+/// or once Select warned, the room for more;
 /// during one the time since it started, the receiver if it records a route, the heart rate, the
 /// laps and how to stop it, or in its place that the log is nearly full or not saving; once Select is
 /// held, the stop's question; after one whose end is not yet seen, how it ended.
@@ -683,7 +692,7 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     let rower = w.rower;
     let rowing = rower.is_some();
     let pin = match w.recording {
-        Recording::Running { route: Some(state), .. } => Some(pin(state)),
+        Recording::Running { route: Some(state), .. } | Recording::Ready { route: Some(NextRoute::On(Some(state))), .. } => Some(pin(state)),
         _ => None,
     };
     match (pin, w.symbol.filter(|_| !rowing)) {
@@ -724,8 +733,8 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
             } else if let Some(s) = room_s {
                 b.at(faces.id, room_at, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
             }
-            if let Some(on) = route {
-                b.wrapped(faces.id, gps_at, |l| locale.message(l, if on { Msg::WorkoutGpsOn } else { Msg::WorkoutGpsOff }));
+            if let Some(next) = route {
+                b.wrapped(faces.id, gps_at, |l| locale.message(l, if next == NextRoute::Off { Msg::WorkoutGpsOff } else { Msg::WorkoutGpsOn }));
             }
             b.at(faces.id, hint_at, |l| match refused {
                 None => locale.message(l, rower.map_or(Msg::WorkoutSelectStarts, rower_hint)),

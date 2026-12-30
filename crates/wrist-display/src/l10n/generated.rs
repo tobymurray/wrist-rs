@@ -140,7 +140,7 @@ pub enum Msg {
     SystemGpsDual,
     /// `GPS L1, hold Select for L1+L5`
     SystemGpsL1,
-    // In its place while a route records with the other band: the band chosen, taken when the receiver next starts.
+    // In its place while the receiver tracks the other band: the band chosen, taken when the receiver next starts.
     /// `GPS L1+L5 from next start`
     SystemGpsDualNext,
     /// `GPS L1 from next start`

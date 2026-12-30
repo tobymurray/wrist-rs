@@ -749,6 +749,12 @@ impl Nav {
         self.path.latest_first().map(|step| step.page).find(|&under| stays(under, recording))
     }
 
+    /// `page` is up, or is given back once what covers it goes.
+    #[must_use]
+    pub fn holds(&self, page: Page) -> bool {
+        self.up.page == page || self.path.latest_first().any(|step| step.page == page)
+    }
+
     /// One step back at `now_ms`, to the page [`Nav::under`] gives.
     pub fn back(&mut self, now_ms: u64, recording: Option<Kind>) {
         self.pressed_at_ms = now_ms;
@@ -1049,6 +1055,10 @@ mod tests {
         Press { button, long: false }
     }
 
+    const fn long(button: LogicalButton) -> Press {
+        Press { button, long: true }
+    }
+
     #[test]
     fn an_old_key_is_counted_per_central_until_the_radio_is_off() {
         let (a, b) = (central(AddrKind::PUBLIC, 1), central(AddrKind::PUBLIC, 2));
@@ -1326,6 +1336,41 @@ mod tests {
         nav.ring(0);
         nav.ring_over(1_000);
         assert_eq!(nav.page(), Page::Sensor);
+    }
+
+    #[test]
+    fn a_page_is_held_while_covered_and_not_once_left() {
+        use LogicalButton::Back;
+        let opened = || {
+            let mut nav = Nav::new();
+            nav.press(long(LogicalButton::Select), 0, None);
+            nav
+        };
+        let mut nav = opened();
+        assert!(nav.holds(Page::Workout));
+        nav.ring(1_000);
+        assert!(nav.page() == Page::Face && nav.holds(Page::Workout));
+        assert!(nav.show(Page::Bluetooth, 2_000));
+        nav.ring(3_000);
+        assert!(nav.holds(Page::Workout), "under a ring over a pairing");
+        nav.ring_over(4_000);
+        assert_eq!(nav.page(), Page::Workout);
+        nav.press(short(Back), 5_000, None);
+        assert!(!nav.holds(Page::Workout));
+
+        let mut nav = opened();
+        nav.show(Page::Bluetooth, 1_000);
+        nav.press(long(Back), 2_000, None);
+        assert!(!nav.holds(Page::Workout), "left from what covered it");
+
+        let mut nav = opened();
+        assert_eq!(nav.tick(WORK_MS, None, None), Some(Page::Workout));
+        assert!(!nav.holds(Page::Workout), "its wait over");
+
+        let mut nav = opened();
+        nav.ring(1_000);
+        nav.to_face(2_000);
+        assert!(!nav.holds(Page::Workout));
     }
 
     /// A sensor chosen leads to the page that shows it, or back to where its picker was opened.
