@@ -528,7 +528,9 @@ class Judgements(unittest.TestCase):
         self.assertEqual((result['capture'], result['failed_to_establish']), ('ok', 1))
 
     def test_a_failed_capture_is_said_and_fails_the_run(self):
+        wait = subprocess.Popen.wait
         with tempfile.TemporaryDirectory() as d, fake_sudo(d, 'echo "sudo: a password is required" >&2; exit 1\n'), \
+                mock.patch.object(subprocess.Popen, 'wait', lambda p, timeout=None: wait(p)), \
                 mock.patch('sys.stdout', io.StringIO()) as shown:
             self.assertIsNone(suite.Linux().capture(Path(d) / 'btmon.btsnoop'))
         self.assertIn('btmon capture failed (exit 1: sudo: a password is required)', shown.getvalue())
