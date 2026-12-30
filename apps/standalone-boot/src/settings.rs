@@ -1,13 +1,13 @@
 //! Durable preferences.
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
-use wrist_logic::gnss::Band;
 use wrist_logic::maybe::Maybe;
+use wrist_logic::tuning::{Change, Tuning};
 use wrist_logic::wear::WearOrientation;
 use wrist_settings::{Error, Preferences, Store};
 
@@ -40,16 +40,16 @@ pub fn mount(uart: Uart) {
     uart.write_line("");
     crate::rtc::note_radio(store.value().radio);
     apply(store.value().wear);
-    BAND.store(store.value().band.to_u8(), Ordering::Relaxed);
     TABLE.store(store.value().table, Ordering::Relaxed);
+    hold(store.value().tuning);
     STORE.lock(|s| s.replace(Maybe::Full(store)));
 }
 
-/// The radio as noted, which is newer than its record where a save failed.
+/// The preferences in force, newer than the record where a save failed.
 #[must_use]
 pub fn preferences() -> Preferences {
     let saved = STORE.lock(|s| s.borrow().as_ref().map(Store::value)).unwrap_or_default();
-    Preferences { radio: crate::rtc::radio_noted(), ..saved }
+    Preferences { radio: crate::rtc::radio_noted(), wear: worn(), table: table(), tuning: tuning(), ..saved }
 }
 
 /// Writes what recovery did not read, once the image is kept: a new format's first record erases
@@ -58,7 +58,7 @@ pub async fn settle(uart: Uart) {
     change(|_| {}, uart).await;
 }
 
-/// Reports a failure; all but the radio change only once the record reads back.
+/// Reports a failure; the strap changes only once the record reads back.
 pub async fn change(f: impl FnOnce(&mut Preferences), uart: Uart) {
     let _writer = WRITER.lock().await;
     let mut value = preferences();
@@ -99,10 +99,8 @@ pub fn failure(uart: Uart, what: &str, e: Error<crate::bank2::Fault>) {
 
 /// How the watch is worn now, set only through [`wear`] and at mount.
 static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
-/// The receiver's band for its next power-on, set only through [`choose_band`] and at mount.
-static BAND: AtomicU8 = AtomicU8::new(Band::Dual.to_u8());
-/// The wear, the band or the table told changed.
-static CHANGED: Signal<ThreadModeRawMutex, ()> = Signal::new();
+/// Something here is not saved yet.
+static UNSAVED: Signal<ThreadModeRawMutex, ()> = Signal::new();
 static TABLE: AtomicU32 = AtomicU32::new(0);
 
 /// The GATT table every bond was last told of.
@@ -114,7 +112,7 @@ pub fn table() -> u32 {
 /// Every bond has been told of `t`; [`saves`] stores it.
 pub fn told(t: u32) {
     TABLE.store(t, Ordering::Relaxed);
-    CHANGED.signal(());
+    UNSAVED.signal(());
 }
 
 #[must_use]
@@ -127,38 +125,41 @@ fn apply(w: WearOrientation) {
     crate::wake_display();
 }
 
-/// Wears the watch `w` at once; [`saves`] stores the wear as it stands when it writes, so the
+/// Wears the watch `w` at once; [`saves`] stores it as it stands when it writes, so the
 /// last change is the one kept.
 pub fn wear(w: WearOrientation) {
     apply(w);
-    CHANGED.signal(());
+    UNSAVED.signal(());
 }
+
+/// The settings now, set only through [`tune`] and at mount.
+static TUNING: BlockingMutex<ThreadModeRawMutex, Cell<Tuning>> = BlockingMutex::new(Cell::new(Tuning::SUPPLIED));
 
 #[must_use]
-pub fn band() -> Band {
-    Band::from_u8(BAND.load(Ordering::Relaxed))
+pub fn tuning() -> Tuning {
+    TUNING.lock(|t| t.get())
 }
 
-/// Takes `b` at the receiver's next power-on, saved as the wear is.
-pub fn choose_band(b: Band) {
-    BAND.store(b.to_u8(), Ordering::Relaxed);
+fn hold(t: Tuning) {
+    TUNING.lock(|c| c.set(t));
+    crate::nav(|n| n.tuned(crate::gnss::available().then_some(t)));
     crate::wake_display();
-    CHANGED.signal(());
+}
+
+/// Changes a setting at once, saved as [`wear`] is.
+pub fn tune(change: Change) {
+    let mut t = tuning();
+    t.apply(change);
+    hold(t);
+    crate::tuned();
+    UNSAVED.signal(());
 }
 
 #[embassy_executor::task]
 pub async fn saves() -> ! {
     let uart = Uart::best_effort();
     loop {
-        CHANGED.wait().await;
-        change(
-            |p| {
-                p.wear = worn();
-                p.band = band();
-                p.table = table();
-            },
-            uart,
-        )
-        .await;
+        UNSAVED.wait().await;
+        change(|_| {}, uart).await;
     }
 }

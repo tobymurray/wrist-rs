@@ -101,7 +101,7 @@ pub enum Act {
     Lap,
     /// Stop the recording with this id.
     Stop(u32),
-    /// Record a route with the next start, or not, whichever it was not going to.
+    /// Turn the sport's GPS on or off.
     Route,
 }
 

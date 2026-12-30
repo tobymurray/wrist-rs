@@ -262,8 +262,8 @@ fn the_face_pins_the_receiver_beside_the_mark() {
 #[test]
 fn the_route_and_its_receiver_are_visible_on_the_workout_page() {
     let ready = |route| texts(&Workout::of(&live(72, None), Recording::Ready { room_s: Some(60), refused: None, route }));
-    assert_eq!(ready(Some(NextRoute::Off))[2..], ["72 bpm", "0 h 1 min left", "GPS off, hold Select", "for on", "Select starts"]);
-    assert_eq!(ready(Some(NextRoute::On(None)))[2..], ["72 bpm", "0 h 1 min left", "GPS on, hold Select", "for off", "Select starts"]);
+    assert_eq!(ready(Some(NextRoute::Off))[2..], ["72 bpm", "0 h 1 min left", "GPS off, Down to", "edit", "Select starts"]);
+    assert_eq!(ready(Some(NextRoute::On(None)))[2..], ["72 bpm", "0 h 1 min left", "GPS on, Down to", "edit", "Select starts"]);
     for (state, mark) in [(Gnss::Searching { s: 83 }, Mark::Hollow), (Gnss::Fixed { sats: None }, Mark::Solid)] {
         let looking = ready(Some(NextRoute::On(Some(state))));
         assert_eq!(looking[0], format!("{} {}", symbol(Shape::Heart, Mark::Solid), symbol(Shape::Gps, mark)));

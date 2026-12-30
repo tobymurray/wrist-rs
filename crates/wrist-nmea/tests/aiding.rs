@@ -144,3 +144,16 @@ fn the_commands_are_framed_and_checksummed() {
     // The example in the stock kernel's `AirohaBase.cpp`.
     assert!(line("PAIR600,45.000000,-30.000000,175.0,50.0,50.0,0,100.0").ends_with(b"*0D\r\n"));
 }
+
+/// The published protocol's examples, and every answer to a setting told.
+#[test]
+fn a_setting_is_sent_as_specified_and_its_answer_told() {
+    assert_eq!(Command::signal(15).bytes(), b"$PAIR058,15*1F\r\n");
+    assert_eq!(Command::horizon(5).bytes(), b"$PAIR072,5*26\r\n");
+    assert_eq!(Command::movement(1).bytes(), b"$PAIR080,1*2F\r\n");
+    let mut aiding = Aiding::default();
+    for (command, result) in [(58, 0), (72, 0), (80, 0), (80, 4)] {
+        let told = aiding.note(&parse(&line(&format!("PAIR001,{command:03},{result}"))).unwrap());
+        assert_eq!(told, Some(Told::Answer { command, result }));
+    }
+}

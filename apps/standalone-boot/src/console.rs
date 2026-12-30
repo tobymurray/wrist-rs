@@ -592,7 +592,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|notice|alarm|stop] flash survey|ecc-test|log-test gps [band [L1+L5|L1]] workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] set [<sport>] [<setting> [<choice>|default]|default] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|notice|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -611,7 +611,6 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   page stress: glyphs|churn|edge|full|pages in place of the page, held at a step or run every MS; off");
             uart.write_line("[usb]   press: a debounced press, as if from the button, or Up or Down held for some steps; never the hold to the reset");
             uart.write_line("[usb]   modules: what the display, link1 and GNSS slots' EEPROMs say");
-            uart.write_line("[usb]   gps band: L1 and L5, or L1 alone for less battery, taken at the receiver's next power-on and saved with the settings");
             uart.pace().await;
             uart.write_line("[usb]   flash survey: which pages hold anything or raise ECC errors, a CRC per region, and the flash controller's status; never writes flash");
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
@@ -684,7 +683,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             }
         }
         rest if rest == b"flash" || rest.starts_with(b"flash ") => crate::flash::command(&rest[5..], uart),
-        rest if rest == b"gps" || rest.starts_with(b"gps ") => crate::gnss::command(&rest[3..], uart),
+        b"gps" => crate::gnss::write_status(uart),
         rest if rest == b"workout" || rest.starts_with(b"workout ") => crate::workout::command(&rest[7..], uart).await,
         rest if rest.starts_with(b"staging ") => crate::update::staging_command(&rest[8..], uart),
         b"update revert" => update::REVERT.signal(()),
@@ -695,6 +694,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         b"ping" => uart.write_line("[usb] pong"),
         rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart).await,
         rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart),
+        rest if rest == b"set" || rest.starts_with(b"set ") => set(&rest[3..], uart),
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
@@ -764,6 +764,65 @@ async fn press(args: &[u8], uart: Uart) {
             }
         }
         _ => uart.write_line("[button] usage: press <up|down|back|select>|pin <tl|bl|tr|br> [long|hold [steps]]"),
+    }
+}
+
+/// `set [<sport>] [<setting> [<choice>|default]|default]`: the settings, for a sport or as every
+/// sport has them, each with its default and its choices, or one changed.
+fn set(args: &[u8], uart: Uart) {
+    use wrist_logic::tuning::{parse, Asked, Change, Scope, Setting};
+    let Some(asked) = core::str::from_utf8(args).ok().and_then(parse) else {
+        uart.write_str("[set] usage: set [cardio|...] [");
+        for s in Setting::ALL {
+            uart.write_str(s.definition().word);
+            uart.write_str("|");
+        }
+        return uart.write_line("default] [<choice>|default]");
+    };
+    let (scope, only) = match asked {
+        Asked::List(scope) => (scope, None),
+        Asked::Show(scope, s) => (scope, Some(s)),
+        Asked::Change(change) => {
+            crate::settings::tune(change);
+            match change {
+                Change::Set(scope, s, _) | Change::Clear(scope, s) => (scope, Some(s)),
+                Change::NextMode(scope) | Change::UseDefault(scope) => (scope, None),
+                Change::ToggleRoute(kind) => (Scope::Sport(kind), None),
+            }
+        }
+    };
+    let tuning = crate::settings::tuning();
+    if !crate::gnss::available() {
+        uart.write_line("[set] this watch has no GPS receiver: these do nothing on it");
+    }
+    if Setting::ALL.into_iter().all(|s| !scope.takes(s)) {
+        uart.write_line("[set] nothing to set for that sport");
+    }
+    for s in Setting::ALL.into_iter().filter(|&s| scope.takes(s) && only.is_none_or(|o| o == s)) {
+        let d = s.definition();
+        uart.write_str("[set] ");
+        if let Scope::Sport(kind) = scope {
+            uart.write_str(kind.word());
+            uart.write_str(" ");
+        }
+        uart.write_str(d.word);
+        uart.write_str(" ");
+        uart.write_str(d.choice(tuning.choice(scope, s)).word);
+        uart.write_str(", default ");
+        uart.write_str(d.choice(tuning.default_of(scope, s)).word);
+        uart.write_str(", of");
+        for c in d.choices {
+            uart.write_str(" ");
+            uart.write_str(c.word);
+        }
+        uart.write_str("; battery ");
+        match d.choice(tuning.choice(scope, s)).cost_ua {
+            Some(ua) => {
+                uart.write_u32(ua);
+                uart.write_line(" uA");
+            }
+            None => uart.write_line("not measured"),
+        }
     }
 }
 

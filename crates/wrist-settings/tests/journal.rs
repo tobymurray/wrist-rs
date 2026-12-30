@@ -1,8 +1,9 @@
 use wrist_flash::nor::fake::{FakeError, FakeFlash, Tear};
 use wrist_flash::plan::crc32;
-use wrist_logic::gnss::Band;
+use wrist_logic::pages::Kind;
+use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::WearOrientation;
-use wrist_settings::{Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
+use wrist_settings::{Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS, VERSION};
 
 const QUADS: usize = RECORD_QUADS as usize;
 
@@ -22,8 +23,13 @@ fn preference(n: u16) -> Preferences {
         radio: n.is_multiple_of(2),
         strap: Some(Strap { addr: [n.to_le_bytes()[0], n.to_le_bytes()[1], 3, 4, 5, 6], random: true }),
         wear: WearOrientation::LeftWrist,
-        band: Band::Dual,
         table: u32::from(n) << 16 | 0xA5,
+        tuning: {
+            let mut t = Tuning::default();
+            t.apply(Change::Set(Scope::Sport(Kind::Cardio), Setting::Horizon, u8::try_from(n % 5).unwrap()));
+            t.apply(Change::Set(Scope::Every, Setting::Signal, u8::try_from(n / 5 % 5).unwrap()));
+            t
+        },
     }
 }
 
@@ -126,9 +132,10 @@ fn rewrite(f: &mut FakeFlash, page: u16, slot: u16, mutate: impl FnOnce(&mut [u8
         quad.copy_from_slice(f.raw(page, slot * RECORD_QUADS + q).unwrap());
     }
     mutate(&mut b);
-    let crc = crc32(&b[..32]);
-    b[40..44].copy_from_slice(&crc.to_le_bytes());
-    b[44..48].copy_from_slice(&(!crc).to_le_bytes());
+    let summed = b.len() - 16;
+    let crc = crc32(&b[..summed]);
+    b[summed + 8..summed + 12].copy_from_slice(&crc.to_le_bytes());
+    b[summed + 12..].copy_from_slice(&(!crc).to_le_bytes());
     for (q, quad) in (0..RECORD_QUADS).zip(b.as_chunks::<16>().0) {
         f.raw(page, slot * RECORD_QUADS + q).unwrap().copy_from_slice(quad);
     }
@@ -174,7 +181,7 @@ fn invalid_fields_with_valid_crc_are_rejected() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 2), (30, 1), (31, 1)] {
+    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 1), (30, 1), (31, 1)] {
         let mut bad = f.clone();
         rewrite(&mut bad, 0, 0, |b| b[offset] = byte);
         assert_eq!(recover(&mut bad).damaged(), 1, "byte {offset}");
@@ -194,32 +201,6 @@ fn every_wear_survives_a_restart_and_only_a_change_writes() {
         s = recover(&mut f);
         assert_eq!(s.value(), p);
     }
-}
-
-#[test]
-fn every_band_survives_a_restart_and_only_a_change_writes() {
-    let mut f = FakeFlash::new(2, 1);
-    let mut s = recover(&mut f);
-    for band in Band::ALL.into_iter().rev() {
-        let p = Preferences { band, ..preference(1) };
-        save(&mut s, &mut f, p).unwrap();
-        let ops = f.ops();
-        save(&mut s, &mut f, p).unwrap();
-        assert_eq!(f.ops(), ops, "{band:?}");
-        s = recover(&mut f);
-        assert_eq!(s.value(), p);
-    }
-}
-
-/// A record from before the band holds zero where it is, which reads as the default.
-#[test]
-fn a_record_without_the_band_reads_as_both_bands() {
-    let mut f = FakeFlash::new(2, 1);
-    let mut s = recover(&mut f);
-    save(&mut s, &mut f, Preferences { band: Band::L1, ..preference(1) }).unwrap();
-    assert_eq!(f.raw(0, 1).unwrap()[9], 1);
-    rewrite(&mut f, 0, 0, |b| b[25] = 0);
-    assert_eq!(recover(&mut f).value(), preference(1));
 }
 
 #[test]
@@ -276,20 +257,19 @@ fn a_flash_error_fails_only_that_write() {
 fn golden_record_has_a_stable_byte_envelope() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
-    save(&mut s, &mut f, Preferences { radio: true, ..Preferences::default() }).unwrap();
-    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    assert_eq!(
-        f.raw(0, 1).unwrap(),
-        b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-    );
-    let mut head = [0; 32];
-    head[..16].copy_from_slice(f.raw(0, 0).unwrap());
-    head[16..].copy_from_slice(f.raw(0, 1).unwrap());
-    let crc = crc32(&head);
+    let mut tuning = Tuning::default();
+    tuning.apply(Change::Set(Scope::Every, Setting::Route, 1));
+    tuning.apply(Change::Set(Scope::Sport(Kind::Cardio), Setting::Horizon, 0));
+    save(&mut s, &mut f, Preferences { radio: true, tuning, ..Preferences::default() }).unwrap();
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 1).unwrap(), b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    // GPS on for every sport, and the horizon's first choice for Cardio.
+    assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    let crc = crc32(&[0, 1, 2].map(|q| *f.raw(0, q).unwrap()).concat());
     let mut tail = *b"SETDONE!\0\0\0\0\0\0\0\0";
     tail[8..12].copy_from_slice(&crc.to_le_bytes());
     tail[12..].copy_from_slice(&(!crc).to_le_bytes());
-    assert_eq!(f.raw(0, 2).unwrap(), &tail);
+    assert_eq!(f.raw(0, 3).unwrap(), &tail);
 }
 
 #[test]
@@ -450,4 +430,14 @@ fn a_record_this_version_reads_wins_over_the_note() {
     save(&mut recover(&mut f), &mut f, preference(1)).unwrap();
     let noted = Preferences { radio: true, ..Preferences::default() };
     assert_eq!(Store::recover(&mut f, noted).value(), preference(1));
+}
+
+/// A record keeps a setting and its choice by their places, so any change to these needs a new
+/// [`VERSION`], but for a setting's new choices after its others.
+#[test]
+fn a_saved_choice_is_still_the_one_it_was() {
+    let mut places = Setting::ALL;
+    places.sort_by_key(|s| *s as usize);
+    let words: Vec<_> = places.iter().map(|s| s.definition().choices.iter().map(|c| c.word).collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!((VERSION, words.join("; ").as_str()), (4, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30"));
 }

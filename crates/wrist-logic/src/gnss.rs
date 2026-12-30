@@ -89,26 +89,11 @@ pub enum Band {
 impl Band {
     pub const ALL: [Self; 2] = [Self::Dual, Self::L1];
 
-    /// As the console takes it and the log shows it.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Dual => "L1+L5",
             Self::L1 => "L1",
-        }
-    }
-
-    /// `L1+L5` or `L1`, in any case.
-    #[must_use]
-    pub fn parse(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|b| b.name().eq_ignore_ascii_case(word))
-    }
-
-    #[must_use]
-    pub const fn other(self) -> Self {
-        match self {
-            Self::Dual => Self::L1,
-            Self::L1 => Self::Dual,
         }
     }
 
@@ -143,20 +128,5 @@ impl Band {
             1 => Self::L1,
             _ => Self::Dual,
         }
-    }
-}
-
-/// The band chosen and the one tracked while the receiver is on, on a watch with the receiver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Gps {
-    pub chosen: Band,
-    pub tracking: Option<Band>,
-}
-
-impl Gps {
-    /// The receiver tracks another band than the one chosen, which it takes from its next power-on.
-    #[must_use]
-    pub fn later(self) -> bool {
-        self.tracking.is_some_and(|t| t != self.chosen)
     }
 }

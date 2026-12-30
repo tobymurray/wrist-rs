@@ -25,12 +25,12 @@ Installing replaces the watch's kernel, at your own risk.
 - Shows the time, the day and date, and the battery's charge.
 - Lights the face when you press a button. From the face, Down opens the glances (heart rate, alarms,
   battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The settings hold
-  the heart strap, the rowing machine, how the watch is worn, and the version. Up and Down go round
-  each of them, eight steps a second when held; Select opens the row marked, Back goes back one step,
-  and holding Back returns to the face. An arrow before a list's name says Back goes to another list
-  rather than to the face. While a workout records, Select on the face goes straight to
-  it; otherwise holding Select there opens the last sport. Left alone, a glance returns to
-  the face after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
+  GPS for every sport (on a watch with its module), the heart strap, the rower, how the watch is worn, and the version. Up and
+  Down go round each of them, eight steps a second when held; Select opens the row marked, Back goes
+  back one step, and holding Back returns to the face. An arrow before a list's name says Back goes
+  to another page rather than to the face. While a workout records, Select on the face goes straight
+  to it; otherwise holding Select there opens the last sport. Left alone, a glance returns to the
+  face after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
   sensor list, setting an alarm and a workout not yet started stay up for ten minutes, and a
   recording for as long as it runs. An alarm or a pairing covers whatever is up, then gives it back,
   except a sensor list, whose search it ends.
@@ -73,16 +73,19 @@ Installing replaces the watch's kernel, at your own risk.
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
   workout kinds as cardio training, squash under racket, volleyball with the generic sub-sport,
   and indoor rowing. A row also records distance, speed, stroke rate and power from a Concept2
-  PM5 chosen on its workout page or under the settings; [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
-  On watches with the GPS module, hold Select on the idle cardio workout page to toggle GPS, then tap
-  Select to start. The receiver looks for its fix from then, or from opening the page with GPS already
-  on, until you leave the page or it times out.
-  A hollow pin means searching and a solid pin means the watch has a fix.
-  GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.
-  From the console, use `workout start gps` to opt in and `gps` to check the receiver.
-  The receiver tracks L1 and L5 unless a long Select on the system page, or the console's
-  `gps band L1`, chooses L1 alone, which uses less battery. The choice is saved and taken at the
-  receiver's next start.
+  PM5 chosen on its workout page or under the settings;
+  [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
+  Down on a sport's page before a start sets it up: its sensors and, for cardio on a watch with
+  the GPS module, GPS off, on foot or faster. Advanced, its last row, has every setting of the
+  receiver, and its finer ones make GPS *custom*; a sport keeps only what it changes from
+  the settings every sport shares, and *use default* gives that up. One of them is the band: the
+  receiver tracks L1 and L5 unless *L1 only* is chosen, which uses less battery. Holding Select on cardio's
+  page is a shortcut to GPS on or off. The receiver looks for its fix from when the page opens with GPS
+  on, or GPS is turned on there, until you leave the page or it times out. A hollow pin means searching and a solid pin means the
+  watch has a fix. GPS cardio adds the route to the FIT file and powers the receiver down when
+  the session ends.
+  From the console, use `workout start gps` to opt in, `set` for the settings and `gps` to check
+  the receiver.
 - Keeps each finished workout in an archive on the watch's eMMC, and shows them to a computer as
   a read-only USB drive of FIT files ([INSTALL.md](release/INSTALL.md#workouts)).
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery

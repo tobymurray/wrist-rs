@@ -1,6 +1,6 @@
 use core::num::NonZeroU8;
 
-use wrist_logic::gnss::{Band, Gps, Heard, State, FIX_HOLDS_MS, SILENT_MS};
+use wrist_logic::gnss::{Band, Heard, State, FIX_HOLDS_MS, SILENT_MS};
 use wrist_nmea::{checksum, parse, Fix, Sentence, Startup, FIX_MAX_AGE_MS, L1_ONLY};
 
 const ON_AT: u64 = 10_000;
@@ -139,25 +139,10 @@ fn l1_is_tracked_only_once_the_receiver_takes_it() {
 }
 
 #[test]
-fn the_band_chosen_is_taken_later_only_while_the_receiver_tracks_another() {
-    for chosen in Band::ALL {
-        assert!(!Gps { chosen, tracking: None }.later());
-        assert!(!Gps { chosen, tracking: Some(chosen) }.later());
-        assert!(Gps { chosen, tracking: Some(chosen.other()) }.later());
-    }
-}
-
-#[test]
-fn a_band_reads_back_as_written_and_by_name() {
+fn a_band_reads_back_as_written() {
     for band in Band::ALL {
         assert_eq!(Band::from_u8(band.to_u8()), band);
-        assert_eq!(Band::parse(band.name()), Some(band));
-        assert_eq!(Band::parse(&band.name().to_lowercase()), Some(band));
-        assert_ne!(band.other(), band);
-        assert_eq!(band.other().other(), band);
     }
     assert_eq!(Band::L1.to_u8(), 1);
     assert_eq!(Band::from_u8(2), Band::Dual);
-    assert_eq!(Band::parse("L5"), None);
-    assert_eq!(Band::parse(""), None);
 }

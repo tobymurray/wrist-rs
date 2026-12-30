@@ -6,15 +6,18 @@ pub mod failures;
 mod journal;
 
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
-use wrist_logic::gnss::Band;
+use wrist_logic::tuning::{self, Tuning};
 use wrist_logic::wear::WearOrientation;
 
 use crate::journal::{Frame, Journal, Writing};
 
-pub const VERSION: u32 = 3;
-pub const RECORD_QUADS: u16 = 3;
+pub const VERSION: u32 = 4;
+pub const RECORD_QUADS: u16 = 4;
 pub const SLOTS: u16 = QUADS_PER_PAGE / RECORD_QUADS;
-const PAYLOAD: usize = 16;
+const PAYLOAD: usize = 32;
+/// Where in the payload [`Tuning::encode`]'s bytes are; those after are zeros.
+const TUNING: core::ops::Range<usize> = 16..16 + tuning::BYTES;
+const _: () = assert!(TUNING.end <= PAYLOAD && PAYLOAD == 16 * (RECORD_QUADS as usize - 2));
 const MAGIC: &[u8; 4] = b"WRST";
 const COMMIT: &[u8; 8] = b"SETDONE!";
 
@@ -30,9 +33,9 @@ pub struct Preferences {
     pub radio: bool,
     pub strap: Option<Strap>,
     pub wear: WearOrientation,
-    pub band: Band,
     /// The GATT table every bond was last told of, as `wrist_bluenrg2::gatt::fingerprint` gives it.
     pub table: u32,
+    pub tuning: Tuning,
 }
 
 fn payload(p: Preferences) -> [u8; PAYLOAD] {
@@ -43,8 +46,8 @@ fn payload(p: Preferences) -> [u8; PAYLOAD] {
         b[2..8].copy_from_slice(&s.addr);
     }
     b[8] = p.wear.to_u8();
-    b[9] = p.band.to_u8();
     b[10..14].copy_from_slice(&p.table.to_le_bytes());
+    b[TUNING].copy_from_slice(&p.tuning.encode());
     b
 }
 
@@ -57,8 +60,8 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
         radio: b[0] == 1,
         strap,
         wear: WearOrientation::from_u8(b[8]),
-        band: Band::from_u8(b[9]),
         table: u32::from_le_bytes(b[10..14].try_into().ok()?),
+        tuning: Tuning::decode(b[TUNING].try_into().ok()?)?,
     };
     // Only the canonical encoding of a value is a record.
     (payload(p) == *b).then_some(p)
@@ -67,7 +70,9 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
 const FRAME: Frame = Frame { magic: *MAGIC, version: VERSION };
 
 fn encode(p: Preferences, sequence: u64) -> [[u8; 16]; RECORD_QUADS as usize] {
-    let mut record = [[0; 16], payload(p), [0; 16]];
+    let payload = payload(p);
+    let [first, second] = [0, 16].map(|at| core::array::from_fn(|i| payload[at + i]));
+    let mut record = [[0; 16], first, second, [0; 16]];
     FRAME.seal(&mut record, sequence);
     record
 }
@@ -95,7 +100,7 @@ impl Store {
     pub fn recover<F: Flash>(flash: &mut F, otherwise: Preferences) -> Self {
         let mut value = otherwise;
         let journal = FRAME.recover(flash, &mut [[0; 16]; RECORD_QUADS as usize], &mut |payload| {
-            payload.first().and_then(decode_payload).map(|p| value = p).is_some()
+            payload.as_flattened().try_into().ok().and_then(decode_payload).map(|p| value = p).is_some()
         });
         Self { value, journal }
     }

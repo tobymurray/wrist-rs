@@ -189,11 +189,6 @@ workouts. A row takes more room a second in the same log as the other workouts, 
 `tools/wrist-fit.py` names its file `...-rowing-ID.fit`; `--dump-out FILE` also saves the raw
 log.
 
-`gps band [L1+L5|L1]` shows or sets the band the GPS receiver tracks, as a long Select on the
-system page changes it: L1 and L5 by default, or L1 alone for less battery. The choice is saved
-with the settings and taken at the receiver's next power-on, which the `[gps] on:` line names, and
-a workout's receiver line names each band it tracked.
-
 Two commands test the watch without touching it. `press <up|down|back|select> [long]` hands
 the button task a debounced press, as a released button does, and `press <up|down> hold [steps]`
 the steps of a held one, eight a second. Neither can stand in for the hold to the restart, which
@@ -204,6 +199,16 @@ or sets the wear (left wrist, right wrist with the sides swapped, or turned half
 lists the button each role is on, as Select on the system page cycles it. A new wear is saved
 with the settings and kept across restarts. `wear inverted` also turns the picture half a
 turn. A hold resets into the bootloader whatever the wear.
+`set` lists the GPS settings every sport shares, each with its default, its choices and what it
+costs the battery, if measured; `set cardio` lists a sport's own. `set cardio gps on`
+changes one, `set cardio gps default` gives that back, and `set cardio default` all of them. They are
+the rows the watch has under GPS, from the same definitions
+([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
+given them as a workout's page or its start powers it on, and one changed on that page at once; one
+changed while recording waits for the next workout. The console says how it answered, as
+`[gps] PAIR80 answered 0`: `PAIR80` for movement, `PAIR72` for the lowest satellite used and
+`PAIR58` for the weakest signal. `set band L1` has it track L1 alone for less battery; for
+another band it is turned off and on, and the `[gps] on:` line names the band; a workout's receiver line names each band it tracked.
 `page dump`
 writes the frame last drawn, upright whatever the wear, one run-length row a line, and
 [`tools/wrist-frame.py`](tools/wrist-frame.py) makes it a PNG. To compare it with the host's
