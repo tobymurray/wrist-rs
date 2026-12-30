@@ -16,7 +16,6 @@ use wrist_archive::{blank, keep, look, pass, Again, AreaId, Asks, Blank, Found, 
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_settings::failures::{Store, Text, Write};
-use wrist_workout::fit::{software_version, Creator, FitOptions};
 use wrist_workout::{Kept, Summary};
 
 use crate::archive::{self, Area, Error, WORKOUTS};
@@ -122,7 +121,7 @@ fn tell(unkept: bool) {
     }
 }
 
-/// The wearer marked a workout: what could not be kept may be no loss now.
+/// A workout was marked saved or given up: what could not be kept may be no loss now.
 pub async fn marked() {
     if unkept() && !workout::any_alone().await {
         tell(false);
@@ -234,8 +233,7 @@ fn may_pass(e: Error) -> bool {
 }
 
 async fn put(s: &Summary, unit: &mut Unit) -> Result<Kept, NotKept<disk::Error>> {
-    let options = FitOptions::new(Creator::una_watch(software_version(env!("CARGO_PKG_VERSION"))));
-    keep(&WORKOUTS, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
+    keep(&WORKOUTS, &mut { WORKOUT_LOG }, s, &workout::fit_options(), unit, yield_now).await
 }
 
 /// Lets a claim take the place of what is not blank.

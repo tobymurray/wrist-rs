@@ -16,6 +16,7 @@ use wrist_workout::Header;
 use crate::archive::{Archive, Error, Record, What};
 use crate::card::{Card, Sector, Unit};
 use crate::list::{page_by, Cursor, Entry, Logged, Page, Status};
+use crate::on_demand;
 use crate::sector::Raw;
 use crate::shared::{self, Listed, Progress, Shared, State};
 use crate::turns::{Pin, Reader};
@@ -52,6 +53,11 @@ fn named(h: Header, state: FileState) -> FileInfo {
 fn info(entry: &Entry, page: &Page) -> Option<FileInfo> {
     match entry {
         Entry::Stored(s) if s.recording => None,
+        Entry::Stored(s) if page.archive != Status::Ready && !s.marks.given_up => Some(FileInfo {
+            record: on_demand::RECORD,
+            synced: s.marks.saved,
+            ..named(s.header, FileState::OnDemand)
+        }),
         Entry::Stored(s) if s.marks.archived(&page.standing) => None,
         Entry::Stored(s) if s.marks.given_up => Some(named(s.header, FileState::Failed)),
         Entry::Stored(s) => Some(named(s.header, FileState::NotYet)),

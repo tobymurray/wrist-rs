@@ -1,18 +1,22 @@
 //! The watch's workouts served to phones through the sync service, one request at a time.
 
+use core::cell::RefCell;
+use core::pin::pin;
 use core::sync::atomic::AtomicBool;
 
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{with_deadline, Duration, Instant, Timer};
+use wrist_archive::on_demand::{self, Making, OnDemand};
 use wrist_archive::phone::{list, Phones};
 use wrist_ble::policy::phone::MAX_PHONES;
 use wrist_bluenrg2::wake::ble::sync::{Answered, FileRequest, Owed};
 use wrist_sync_proto::ErrorCode;
 
 use crate::archive::WORKOUTS;
-use crate::workout::Stored;
+use crate::bank2::WORKOUT_LOG;
+use crate::workout::{fit_options, Stored};
 
 /// How long a workout no phone reads stays kept in the archive.
 const KEEP_FOR: Duration = Duration::from_secs(20);
@@ -49,6 +53,12 @@ fn tell(answer: Answered) {
 #[embassy_executor::task]
 pub async fn serve() -> ! {
     let mut phones = Sessions::new();
+    let (making, options) = ([(); MAX_PHONES].map(|()| RefCell::new(Making::new())), fit_options());
+    let make = |making, id| on_demand::make(making, &Stored, WORKOUT_LOG, &options, id);
+    let first = pin!(None);
+    let second = pin!(None);
+    let [of_first, of_second] = &making;
+    let mut readers: [_; MAX_PHONES] = [OnDemand::new(of_first, first, make), OnDemand::new(of_second, second, make)];
     loop {
         let request = match select(ASKED.receive(), expire(&mut phones)).await {
             Either::First(request) => request,
@@ -67,10 +77,21 @@ pub async fn serve() -> ! {
                 let to = Owed::new(to, tell);
                 to.give(list(&Stored, &WORKOUTS, &r, late).await);
             }
+            FileRequest::Read(to, r) if r.record == on_demand::RECORD => {
+                let to = Owed::new(to, tell);
+                to.give(readers[who].read(&r, late).await);
+            }
             FileRequest::Read(to, r) => {
                 let to = Owed::new(to, tell);
                 let read = phones.read(&WORKOUTS, who, &r, now.as_ticks(), late);
                 to.give(with_deadline(limit, read).await.unwrap_or(Err(ErrorCode::Busy)));
+            }
+            FileRequest::Ack(to, r) if r.record == on_demand::RECORD => {
+                let to = Owed::new(to, tell);
+                let acked = with_deadline(limit, readers[who].ack(&Stored, &r, late)).await;
+                to.give(acked.unwrap_or(Err(ErrorCode::Busy)));
+                #[cfg(feature = "emmc-write")]
+                crate::keep::marked().await;
             }
             FileRequest::Ack(to, r) => {
                 let to = Owed::new(to, tell);

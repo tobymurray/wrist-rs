@@ -22,6 +22,7 @@ use wrist_ble::profiles::concept2::Sample as RowingSample;
 #[cfg(feature = "emmc-write")]
 use wrist_archive::NextToKeep;
 use wrist_archive::{each, newest, page, Cursor, Entry, Logged, Status, What};
+use wrist_workout::fit::{software_version, Creator, FitOptions};
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
 #[cfg(feature = "emmc-write")]
@@ -868,6 +869,11 @@ async fn lap(uart: Uart) {
     warn_loss(uart);
 }
 
+/// How a workout's file is made, by whoever makes it: the same bytes each time.
+pub fn fit_options() -> FitOptions<'static> {
+    FitOptions::new(Creator::una_watch(software_version(env!("CARGO_PKG_VERSION"))))
+}
+
 pub struct Stored;
 
 impl Logged for Stored {
@@ -928,19 +934,7 @@ pub fn unarchived() -> bool {
 /// Tells the log where the archive has the workout `s` lists; whether it holds that.
 #[cfg(feature = "emmc-write")]
 pub async fn mark_kept(s: &Summary, kept: Kept) -> bool {
-    set_mark(s, Mark::Kept(kept)).await.is_some_and(|marked| marked.is_ok())
-}
-
-/// Marks the workout `s` lists, and counts that in slices.
-async fn set_mark(s: &Summary, mark: Mark) -> Option<Result<(), Error<Fault>>> {
-    embassy_futures::yield_now().await;
-    let marked = with(|w| w.log.mark(s, mark));
-    loop {
-        embassy_futures::yield_now().await;
-        if with(|w| w.log.count_marks(SCAN_STEPS)) != Some(false) {
-            return marked;
-        }
-    }
+    wrist_archive::mark(&Stored, s, Mark::Kept(kept)).await.is_some_and(|marked| marked.is_ok())
 }
 
 async fn mark(uart: Uart, prefix: Prefix, what: Mark) {
@@ -953,7 +947,7 @@ async fn mark(uart: Uart, prefix: Prefix, what: Mark) {
         Pick::Several => return uart.say(format_args!("[workout] not marked: several start with {prefix}, give more digits")),
         Pick::One(s) => s,
     };
-    match set_mark(&s, what).await {
+    match wrist_archive::mark(&Stored, &s, what).await {
         None => not_mounted(uart),
         Some(Ok(())) => {
             let told = match what {

@@ -22,7 +22,7 @@ pub enum Mark {
     /// An archive has it. True for as long as that archive is the one there is and holds the record
     /// ([`Standing::holds`]).
     Kept(Kept),
-    /// It was copied to a computer.
+    /// It was copied off the watch.
     Saved,
     /// It is not to be archived, and may be lost.
     GivenUp,

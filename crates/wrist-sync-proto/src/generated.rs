@@ -1875,7 +1875,7 @@ pub mod wrist_ {
             /// Of a file given more than once, the last `READY` holds, in this list or a later one, until the
             /// client holds those bytes or is answered `NOT_FOUND`. Any other state holds only for the list it
             /// came in, beside a `READY` one and not in its place: every list gives it again, or counts it in
-            /// `unread`. The last page's `archive` says which can be read.
+            /// `unread`. The last page's `archive` says whether the `READY` ones can be read.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct FileList {
                 /// At most 5 items.
@@ -2219,8 +2219,8 @@ pub mod wrist_ {
                 pub r#crc32: u32,
                 /// Where the watch keeps it, to give back in `ReadFile` and `AckFile`.
                 pub r#record: u32,
-                /// Some client has acknowledged these bytes. Not a reason to leave them: a client goes by what it
-                /// holds.
+                /// Some client has acknowledged these bytes, or, of an `ON_DEMAND` file, the log has it as copied
+                /// off, by a client or not. Not a reason to leave them: a client goes by what it holds.
                 pub r#synced: bool,
                 /// An `ACTIVITY`'s, as FIT numbers them; 0 is FIT's generic. Known in every state.
                 pub r#sport: u32,
@@ -3944,10 +3944,10 @@ pub mod wrist_ {
                 /// All it holds is listed. Only now can a `READY` file be read or acknowledged; an `ON_DEMAND` one
                 /// can whatever this says.
                 pub const Ready: Self = Self(1);
-                /// The watch has none: files stay `NOT_YET`.
+                /// The watch has none: files are `ON_DEMAND`, but for those given up.
                 pub const Unclaimed: Self = Self(2);
-                /// It does not answer: files in it are not listed, and this list says nothing of them. No event says
-                /// that it answers again: list again later.
+                /// It does not answer: files that only it has are not listed, and this list says nothing of them.
+                /// The others are as if there were none. No event says that it answers again: list again later.
                 pub const Failing: Self = Self(3);
             }
             impl core::default::Default for Archive {
@@ -4022,7 +4022,8 @@ pub mod wrist_ {
                 /// it again, as `READY` if it then reads.
                 pub const Failed: Self = Self(3);
                 /// It can be read, though the watch has not made it yet: its size and CRC come with its last chunk,
-                /// and may be others the next time.
+                /// and may be others the next time. A client that holds the file, by its `id`, need not read it
+                /// again.
                 pub const OnDemand: Self = Self(4);
             }
             impl core::default::Default for FileState {
@@ -4066,10 +4067,12 @@ pub mod wrist_ {
                 /// A request other than `Hello` came before `Hello`.
                 pub const NoHello: Self = Self(4);
                 /// The watch cannot answer now: more than 4 requests are waiting, the card is away or in use, or a
-                /// file's check is not done. The client sends the same request again after a second, and after 10 in
-                /// a row it ends the sync. A file that ended a sync this way, or whose read or acknowledgement had no
-                /// answer, if only because the link dropped, is asked for after all others in later syncs, the one
-                /// longest ago first, until it has another answer.
+                /// file is not checked or made yet. The client sends the same request again after a second, and after
+                /// 10 in a row it ends the sync. A file that ended a sync this way, or whose read or acknowledgement
+                /// had no answer, if only because the link dropped, is asked for after all others in later syncs, the
+                /// one longest ago first, until it has another answer. But an `ON_DEMAND` file that ended one with
+                /// `BUSY` is the first asked for in the next: the watch goes on making it, and starts again if another
+                /// comes between.
                 pub const Busy: Self = Self(5);
                 /// No file of that id is in that record: the watch has dropped it, or lists it anew from the
                 /// client's cursor. Never for a file that only does not read, or a card that does not answer.
@@ -4077,8 +4080,8 @@ pub mod wrist_ {
                 /// The file's bytes are not those acknowledged. A `READY` file is listed anew if the watch has other
                 /// bytes of it now; an `ON_DEMAND` one can be read again.
                 pub const Differs: Self = Self(7);
-                /// The watch has the file, and it does not read, or its bytes are not those of its CRC. The watch
-                /// looks before it gives the first of the bytes. They may read another time.
+                /// The watch has the file, and it does not read, its bytes are not those of its CRC, or it cannot be
+                /// made. The watch looks before it gives the first bytes of a `READY` one. They may read another time.
                 /// To an `AckFile`: its record does not read, or the watch could not write that the client has it.
                 /// The client still owes it, and sends it again in the next sync.
                 pub const Damaged: Self = Self(8);

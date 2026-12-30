@@ -8,7 +8,7 @@ use embassy_futures::select::{select, Either};
 use embassy_futures::yield_now;
 
 use wrist_workout::marks::Area;
-use wrist_workout::{Flash, Header, Log, Scanned, Standing, Summary, WorkoutId};
+use wrist_workout::{Flash, Header, Log, Mark, Scanned, Standing, Summary, WorkoutId};
 
 use crate::archive::{Archive, Error, Record, What};
 use crate::card::Card;
@@ -48,6 +48,23 @@ pub async fn each<L: Logged, T>(
     }
 }
 
+/// [`Log::mark`], then [`Log::count_marks`] to its end, yielding on the way; `None` if the log is not
+/// mounted.
+pub async fn mark<L: Logged>(
+    log: &L,
+    s: &Summary,
+    mark: Mark,
+) -> Option<Result<(), wrist_workout::Error<<L::Flash as Flash>::Error>>> {
+    yield_now().await;
+    let marked = log.with(|log| log.mark(s, mark));
+    loop {
+        yield_now().await;
+        if log.with(|log| log.count_marks(L::STEPS)) != Some(false) {
+            return marked;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     /// The log has it, being recorded or not, and no mark says that an archive that lists it does.
@@ -76,7 +93,7 @@ impl Entry {
 pub enum Status {
     Ready,
     Unclaimed,
-    /// It does not answer, or this build does not read it: the list says nothing of what it has.
+    /// It does not answer, or this build does not read it: the list says nothing of what only it has.
     Failing,
 }
 
