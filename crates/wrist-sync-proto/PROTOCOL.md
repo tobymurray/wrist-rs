@@ -74,8 +74,8 @@ with the request's `id` in `to`, or an `Event`.
 4. **Give a request 10 seconds** from its last byte; the watch answers within 8, if only `BUSY`. With
    no answer, or `NO_HELLO`, begin again: a new start frame, `Hello`, and the request. Do that once in
    a connection; the next time, disconnect. Every request is safe to repeat. If it was a file's read or
-   acknowledgement that had no answer, if only because the link dropped, treat that file as a `BUSY`
-   one, below.
+   acknowledgement that had no answer, if only because the link dropped, ask for that file after all
+   others in later syncs, until it has another answer.
 5. **Stop if you are replaced.** Once your last `Hello` has been answered, a `HelloReply` to an `id`
    that was no `Hello` of yours means another program has taken over the connection. Before that,
    ignore it: the watch answers `Hello`s in order, and it is an earlier program's. Leave the link up
@@ -86,7 +86,7 @@ with the request's `id` in `to`, or an `Event`.
 
 | Code | What to do |
 |---|---|
-| `BUSY` | Send the same again after a second. After 10 in a row, end the sync. If it was for a file, ask for that one after all others in later syncs, until it has another answer. |
+| `BUSY` | Send the same again after a second. After 10 in a row, end the sync. If it was for a file, ask for that one after all others in later syncs, until it has another answer; but for an `ON_DEMAND` one, first in the next. |
 | `NOT_FOUND` | The file is not where it was. Forget it: if the watch still has it, a later list gives it again. |
 | `DAMAGED` | The watch has the file and can't read it now: ask once in each later sync. To an `AckFile`: it can't read the file's record or could not write that you have the file, though it may have. Acknowledge again in the next sync. |
 | `DIFFERS` | The bytes acknowledged are not the watch's. Keep your copy, and stop wanting the file: a later list gives it again if the watch has other bytes. |
@@ -121,6 +121,8 @@ stop.
 - Ask for the newest first, but last for those that were `BUSY` ten times or had no answer, the one
   that was so longest ago before the others. Write that order down too, or one file could keep the
   rest from coming.
+- An `ON_DEMAND` file that was `BUSY` ten times is the first to ask for in the next sync: the watch
+  goes on making it, and starts again if another comes between. Write that down too.
 - A file missing from a list is no reason to delete your copy.
 - `FilesChanged` says that files became `READY` since your last list began, whatever came of it: list
   again.

@@ -162,6 +162,10 @@ class NoAnswer(SyncError):
     link dropped before it did."""
 
 
+class Busy(NoAnswer):
+    """The watch was busy each time."""
+
+
 class Unanswered(asyncio.TimeoutError):
     """A request went, and its answer did not come in time."""
 
@@ -321,7 +325,7 @@ class Session:
                     raise
                 busy += 1
                 if busy == BUSY_TRIES:
-                    raise NoAnswer('the watch is busy: run again later')
+                    raise Busy('the watch is busy: run again later')
                 await asyncio.sleep(BUSY_WAIT_S)
                 continue
             self.answers += 1
@@ -436,8 +440,9 @@ def stored(path):
 
 class Folder:
     """What is held, and what is kept in the state file: the list's cursor; the files owed, listed
-    READY and not yet both held and acknowledged; the wrong downloads of those on demand; and the files
-    the watch had no answer for, to ask for `last`, the longest ago first."""
+    READY and not yet both held and acknowledged; the wrong downloads of those on demand; the files the
+    watch had no answer for, to ask for `last`, the longest ago first; and the one on demand it is still
+    making, to ask for `first`, as it starts again if another comes between."""
 
     def __init__(self, path, today=lambda: date.today().isoformat()):
         self.path = path
@@ -446,6 +451,7 @@ class Folder:
         self.owed = {}
         self.wrong = {}
         self.last = []
+        self.first = None
         # Those there at the start or written since: one deleted meanwhile is missed by the next run.
         self.seen = set(self.names())
         try:
@@ -459,7 +465,8 @@ class Folder:
             wrong = {int(id, 16): {'tries': int(o['tries']), 'day': str(o['day'])}
                      for id, o in state['wrong'].items()}
             last = [int(id, 16) for id in state['last']]
-            self.owed, self.wrong, self.last = owed, wrong, last
+            first = state['first'] and int(state['first'], 16)
+            self.owed, self.wrong, self.last, self.first = owed, wrong, last, first
             # The list gives a file once: the cursor holds only while the others it gave are held.
             if state['others'] == self.others(owed):
                 self.cursor = cursor
@@ -492,7 +499,8 @@ class Folder:
         state = {'cursor': self.cursor.hex(), 'others': self.others(self.owed),
                  'owed': {f'{id:016x}': o for id, o in self.owed.items()},
                  'wrong': {f'{id:016x}': o for id, o in self.wrong.items()},
-                 'last': [f'{id:016x}' for id in self.last]}
+                 'last': [f'{id:016x}' for id in self.last],
+                 'first': self.first and f'{self.first:016x}'}
         write_whole(self.path / STATE, json.dumps(state, indent=1).encode())
 
     @staticmethod
@@ -530,8 +538,13 @@ class Folder:
             on_demand = listing.on_demand
             self.wrong = {id: o for id, o in self.wrong.items() if id in on_demand}
             self.last = [id for id in self.last if id in self.owed or id in on_demand]
+            self.first = self.first if self.first in on_demand else None
         self.cursor = listing.cursor
         self.save()
+
+    def answered(self, id):
+        self.last = [i for i in self.last if i != id]
+        self.first = None if self.first == id else self.first
 
 
 class Wrong(Exception):
@@ -710,25 +723,30 @@ async def sync(session, folder, prefixes=(), ack=False, say=print):
         say("the watch's archive does not answer: run again later")
         ok = False
     # Newest first, but those without an answer after all others, or one could keep them from coming.
-    turns = {id: n for n, id in enumerate(folder.last)}
+    turns = {id: n for n, id in enumerate(folder.last)} | {folder.first: -2}
     try:
         for id in sorted(asked, key=lambda id: (turns.get(id, -1), -began[id])):
             before = session.answers
+            refused = making = False
             try:
-                refused = False
                 if id in archived:
                     fine, refused = await fetch(session, folder, id, ack, bool(prefixes), say)
                     ok &= fine
                 if id in on_demand and (id not in archived or refused):
+                    making = True
                     ok &= await fetch_on_demand(session, folder, on_demand[id], ack, bool(prefixes), say)
-            except NoAnswer:
-                folder.last = [i for i in folder.last if i != id] + [id]
+            except NoAnswer as e:
+                folder.answered(id)
+                if making and isinstance(e, Busy):
+                    folder.first = id
+                else:
+                    folder.last.append(id)
                 raise
             except Refused as e:
                 say(f'{digits(id)}: {e}')
                 ok = False
-            if id in turns and session.answers > before:
-                folder.last.remove(id)
+            if session.answers > before:
+                folder.answered(id)
     finally:
         folder.save()
     for id in chosen if prefixes else files:

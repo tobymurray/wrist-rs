@@ -176,6 +176,7 @@ class Watch:
         self.damaged = set()
         self.spoilt = set()  # damaged on their way
         self.busy = {}  # by whole name, the kind of request always answered BUSY
+        self.making, self.need, self.left = None, 0, 0  # the ON_DEMAND file, and how often it is BUSY first
         self.unread = 0
         self.requests = [2, 3, 4, 5, 6]
         self.protocol = 2
@@ -245,6 +246,11 @@ class Watch:
         if self.busy.get(r.id) == kind:
             return error(pb.BUSY)
         if self.log.get(r.id) == pb.ON_DEMAND and r.record == 0:
+            if self.making != r.id:
+                self.making, self.left = r.id, self.need
+            if self.left:
+                self.left -= 1
+                return error(pb.BUSY)
             data = body(1000, self.renders)
             if kind == 'ack_file':
                 if (r.size, r.crc32) != (len(data), zlib.crc32(data)):
@@ -690,20 +696,53 @@ class Sync(unittest.TestCase):
         del watch.busy[named(3)]
         self.assertEqual(self.run_busy(watch), (False, [3, 4]))
 
-    def test_an_on_demand_file_and_one_archived_wait_for_each_other_only_once(self):
-        for busy in (1, 2):
-            with self.subTest(busy=busy):
+    def test_an_archived_file_always_busy_lets_one_on_demand_come(self):
+        watch = Watch({named(2): body(10)}, {named(1): pb.ON_DEMAND})
+        watch.busy = {named(2): 'read_file'}
+        self.assertEqual([self.run_busy(watch) for _ in range(3)], [(False, [2]), (False, [1, 2]), (False, [2])])
+        self.assertEqual(list(self.saved()), ['a0000001'])
+
+    def test_an_on_demand_file_still_being_made_is_asked_for_first(self):
+        for ack in (False, True):
+            with self.subTest(ack=ack):
                 self.anew()
-                watch = Watch({named(1): body(10)}, {named(2): pb.ON_DEMAND})
-                watch.busy = {named(busy): 'read_file'}
-                self.run_busy(watch)
-                self.run_busy(watch)
-                self.assertEqual(list(self.saved()), [f'a000000{3 - busy}'])
-                self.assertEqual(self.run_busy(watch), (False, [busy]))
-                watch.log, watch.area = {}, 2
-                watch.records.clear()
-                self.run_busy(watch)
-                self.assertEqual(len(self.state()['last']), busy == 1)
+                watch = Watch(log={named(i): pb.ON_DEMAND for i in (1, 2)})
+                watch.need = 14
+                self.assertEqual(self.run_busy(watch, ack=ack), (False, [2]))
+                watch.log[named(3)] = pb.ON_DEMAND
+                watch.add(named(4), body(10))
+                self.assertEqual(self.run_busy(watch, ack=ack), (False, [2, 4, 3]))
+                self.assertEqual(self.run_busy(watch, ack=ack), (False, [3, 1]))
+                self.assertEqual(self.run_busy(watch, ack=ack), (True, [1]))
+                self.assertEqual((len(self.saved()), self.state()['first'], self.state()['last']), (4, None, []))
+
+    def test_an_on_demand_file_held_and_not_acknowledged_is_first_too(self):
+        watch = Watch(log={named(i): pb.ON_DEMAND for i in (1, 2)})
+        self.assertTrue(self.sync(watch))
+        watch.need, watch.making = 14, None
+        got = [self.run_busy(watch, ack=True) for _ in range(3)]
+        self.assertEqual(got, [(False, [2]), (False, [2, 1]), (True, [1])])
+        self.assertEqual(len(watch.synced), 2)
+
+    def test_an_on_demand_file_without_any_answer_is_last(self):
+        watch = Watch(log={named(i): pb.ON_DEMAND for i in (1, 2)})
+        watch.busy = {named(2): 'read_file'}
+        self.run_busy(watch)
+        self.assertEqual((self.state()['first'], self.state()['last']), (f'{named(2):016x}', []))
+        watch.busy, watch.faults = {}, [('read_file', 'silent')] * 2
+        with self.assertRaisesRegex(wrist_sync.SyncError, 'did not answer read_file'):
+            self.sync(watch)
+        self.assertEqual((self.state()['first'], self.state()['last']), (None, [f'{named(2):016x}']))
+        self.assertEqual(self.run_busy(watch), (True, [1, 2]))
+
+    def test_one_the_archive_cannot_give_is_first_only_while_it_is_made(self):
+        watch = Watch({named(1): body(10), named(2): body(10)}, {named(2): pb.ON_DEMAND})
+        watch.damaged, watch.need = {named(2)}, 14
+        self.assertEqual(self.run_busy(watch), (False, [2]))
+        self.assertEqual(self.state()['first'], f'{named(2):016x}')
+        watch.damaged, watch.busy = set(), {named(2): 'read_file'}
+        self.assertEqual(self.run_busy(watch), (False, [2]))
+        self.assertEqual((self.state()['first'], self.state()['last']), (None, [f'{named(2):016x}']))
 
     def test_a_file_never_answered_keeps_none_from_coming(self):
         for kind in ('read_file', 'ack_file'):
@@ -1040,13 +1079,15 @@ class Sync(unittest.TestCase):
         self.run_busy(watch)
         folder = wrist_sync.Folder(self.out)
         folder.wrong = {named(2): {'tries': 2, 'day': self.day}}
+        folder.last = [named(2)]
         folder.save()
         before = self.state()
-        self.assertEqual((len(before['owed']), before['last']), (1, [f'{named(3):016x}']))
+        self.assertEqual((len(before['owed']), before['first']), (1, f'{named(3):016x}'))
         log, watch.log, watch.unread = watch.log, {}, 3
         self.sync(watch)
         after = self.state()
-        self.assertEqual([after[k] for k in ('wrong', 'last')], [before[k] for k in ('wrong', 'last')])
+        for k in ('wrong', 'last', 'first'):
+            self.assertEqual(after[k], before[k])
         self.assertEqual(list(after['owed']), list(before['owed']))
         self.assertFalse(any('no longer' in s for s in self.said))
         watch.log, watch.unread, watch.busy, watch.damaged = log, 0, {}, set()
