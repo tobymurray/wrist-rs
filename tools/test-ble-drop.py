@@ -17,9 +17,10 @@ class Unblocks(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         d = Path(self.dir.name)
         self.calls = d / 'calls'
-        (d / 'rfkill').write_text(f'#!/bin/sh\necho "$1" >> {self.calls}\n')
+        (d / 'rfkill').write_text(f'#!/bin/sh\necho "$1" >> {self.calls}\n'
+                                  '[ "$1" != block ] || [ -z "$SIGNAL" ] || kill -"$SIGNAL" $PPID\n')
         (d / 'rfkill').chmod(0o755)
-        self.env = {**os.environ, 'PATH': f'{d}{os.pathsep}{os.environ["PATH"]}'}
+        self.env = {**os.environ, 'SIGNAL': '', 'PATH': f'{d}{os.pathsep}{os.environ["PATH"]}'}
 
     def tearDown(self):
         self.dir.cleanup()
@@ -40,11 +41,16 @@ class Unblocks(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             p = self.run_drop('30')
             end = time.time() + 10
-            while not self.calls.exists() and time.time() < end:
+            while not (self.calls.exists() and self.calls.read_text()) and time.time() < end:
                 time.sleep(0.05)
             p.send_signal(sig)
             p.wait(10)
             self.assertEqual(self.calls_made(), ['block', 'unblock'], sig)
+
+    def test_a_drop_terminated_as_it_blocks_unblocks(self):
+        self.env['SIGNAL'] = 'TERM'
+        self.run_drop('30').wait(10)
+        self.assertEqual(self.calls_made(), ['block', 'unblock'])
 
 
 if __name__ == '__main__':
