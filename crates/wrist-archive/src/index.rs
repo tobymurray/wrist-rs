@@ -311,6 +311,11 @@ impl<C: Card> Index<C> {
         &self.card
     }
 
+    #[cfg(feature = "fake")]
+    pub fn card_mut(&mut self) -> &mut C {
+        &mut self.card
+    }
+
     pub fn into_inner(self) -> C {
         self.card
     }

@@ -619,7 +619,8 @@ fn a_record_that_does_not_read_is_not_said_to_be_gone() {
     for bad in [vec![slot(5) + 1], intents(SLOTS, 5).to_vec()] {
         reads.borrow_mut().bad = bad;
         assert_eq!(block_on(a.record(5)), Err(Error::Unread));
-        assert_eq!(common::next(&mut a, 4), Ok(Some(Listed::Unread(5))));
+        let named = block_on(a.header(5)).unwrap();
+        assert_eq!(common::next(&mut a, 4), Ok(Some(Listed::Unread(5, named))));
         assert_eq!(common::export(&mut a, 5), Err(Error::Unread));
         assert_eq!(list(&mut a).1, [5]);
         reads.borrow_mut().bad.clear();
@@ -1496,6 +1497,57 @@ fn a_number_tried_twice_is_the_second_workouts() {
                 assert_eq!(held.last(), Some(&(if cut { n } else { n + 1 })), "{n} {repair}");
                 a = mount(a.into_inner().card, &reads).unwrap();
                 assert_eq!(ids(&mut a), held, "{n} {repair}");
+            }
+        }
+    }
+}
+
+/// The newest's number is taken by a record that lets go of none that reads.
+#[test]
+fn those_before_one_given_up_with_the_newest_stay() {
+    for dead in 1..=5 {
+        let mut card = card_of(6);
+        for seq in [dead, 6] {
+            let [first, copy] = intents(SLOTS, seq);
+            for at in [first, first + 1, copy] {
+                card.kill(at);
+            }
+        }
+        let mut a = mount(card, &Rc::default()).unwrap();
+        assert_eq!(common::give_up(&mut a), Ok(2));
+        let left: Vec<u32> = (1..=5).filter(|&seq| seq != dead).collect();
+        assert_eq!((ids(&mut a), list(&mut a).1), (left, vec![]), "{dead} dead");
+    }
+}
+
+/// Up to three of the newest, and the second of three with a commit that reads.
+#[test]
+fn no_number_given_up_is_used_again_however_many_of_the_newest_do_not_read() {
+    for (n, dead) in [3, 6, 12].into_iter().flat_map(|n| [(n, 2), (n, 3)]) {
+        for (told, cut) in (0..14).flat_map(|cut| [(false, cut), (true, cut)]) {
+            for tear in Tear::ALL {
+                let mut card = card_of(n);
+                for seq in n + 1 - dead..=n {
+                    let [first, copy] = intents(SLOTS, seq);
+                    card.kill(first);
+                    card.kill(copy);
+                    if !(told && dead == 3 && seq == n - 1) {
+                        card.kill(first + 1);
+                    }
+                }
+                card.cut_after(cut, tear);
+                let reads = Rc::<RefCell<Reads>>::default();
+                let mut a = mount(card, &reads).unwrap();
+                let whole = common::give_up(&mut a).is_ok();
+                let mut card = a.into_inner().card;
+                assert_ne!(card.power_on(), whole);
+                let mut a = mount(card, &reads).unwrap();
+                common::give_up(&mut a).unwrap();
+                let what = format!("{n} appended, {dead} dead, {told}, cut {cut}, {tear:?}");
+                // It has its place still.
+                let left = if told && dead == 3 { vec![n - 1] } else { vec![] };
+                assert_eq!(list(&mut a).1, left, "{what}");
+                assert!(keep(&mut a, n + 1).unwrap() > n, "{what}");
             }
         }
     }

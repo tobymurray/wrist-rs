@@ -620,6 +620,10 @@ pub fn card<C: Card>(archive: &Archive<C>) -> &C {
     archive.index.card()
 }
 
+pub fn card_mut<C: Card>(archive: &mut Archive<C>) -> &mut C {
+    archive.index.card_mut()
+}
+
 /// The slots and the units of `archive`'s part.
 #[must_use]
 pub fn size<C: Card>(archive: &Archive<C>) -> (u32, u32) {

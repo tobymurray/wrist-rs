@@ -137,7 +137,7 @@ impl fmt::Display for Told {
             None if marks.places(Mark::Kept(Kept { area: Area([0; 8]), seq: 0 })).is_empty() => {
                 f.write_str("not known to be archived, its marks spent")?;
             }
-            None => f.write_str("not archived")?,
+            None => f.write_str("not marked archived")?,
         }
         if marks.saved {
             f.write_str(", saved")?;
@@ -238,15 +238,15 @@ mod tests {
         let holds = Standing::Holds { area: A, first: 5, last: 9 };
         let spent = |used| Marks { used, ..Marks::default() };
         for (marks, archive, told) in [
-            (Marks::default(), holds, "not archived"),
+            (Marks::default(), holds, "not marked archived"),
             (kept(A, 7), holds, "archived as 7"),
             (kept(A, 7), Standing::Unread, "archived as 7 by its mark alone"),
-            (kept(A, 4), holds, "not archived"),
-            (kept(B, 7), holds, "not archived"),
+            (kept(A, 4), holds, "not marked archived"),
+            (kept(B, 7), holds, "not marked archived"),
             (Marks { saved: true, ..kept(A, 7) }, holds, "archived as 7, saved"),
-            (Marks { saved: true, ..Marks::default() }, holds, "not archived, saved"),
-            (Marks { given_up: true, ..Marks::default() }, holds, "not archived, given up"),
-            (spent(MARKS - 2), holds, "not archived"),
+            (Marks { saved: true, ..Marks::default() }, holds, "not marked archived, saved"),
+            (Marks { given_up: true, ..Marks::default() }, holds, "not marked archived, given up"),
+            (spent(MARKS - 2), holds, "not marked archived"),
             (spent(MARKS - 1), holds, "not known to be archived, its marks spent"),
         ] {
             assert_eq!(marks.told(archive).to_string(), told);

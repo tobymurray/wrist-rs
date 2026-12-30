@@ -784,21 +784,22 @@ class GateScript(unittest.TestCase):
         self.assertIn('CRC', gate.fit_problem(whole[:-3] + b'd' + whole[-2:]))
         self.assertEqual(gate.fit_problem(bytes(20)), 'no FIT header')
 
-    LISTED = ('[archive] 7: workout 5b20e7d4, cardio, 2026-12-28 09:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n'
-              '[archive] 8: workout 3fa9c01b, squash, 2026-12-28 10:30:00, 30 s, 500 bytes of FIT, 320 of log\r\n')
+    LISTED = ('[workout] 5b20e7d4 cardio: 2026-12-28 09:30:00 -05:00, 0:00:30, heart rate none, archived as 7, copied off\r\n'
+              '[workout] 3fa9c01b squash: 2026-12-28 10:30:00 -05:00, 0:00:30, heart rate 99 avg 120 max, archived as 8\r\n'
+              '[workout] 2 listed\r\n')
 
     KEPT = '[archive] workout 3fa9c01b kept as 8 in 90 ms'
 
-    def archive_gate(self, d, listed, check='[archive] checked: 2 whole, 0 not\r\n', stop=KEPT):
-        """A Gate whose watch answers `archive list` with each of `listed` in turn, and `archive check`
-        with `check`; the failed checks."""
+    def archive_gate(self, d, listed, check='[archive] checked: 2 whole, 0 not\r\n', stop=KEPT, captures=''):
+        """A Gate whose watch answers `workout list all` with each of `listed` in turn, `archive
+        captures` with `captures` and `archive check` with `check`; the failed checks."""
         g = gate.Gate(argparse.Namespace())
         g.out = Path(d)
         listed, failed = iter(listed), []
         answers = {'archive claim': '[archive] claimed', 'workout stop': stop,
                    'workout start': '[workout] 3fa9c01b (cardio) started at 2026-12-28 10:30:00',
-                   'archive check': check, 'drive': '[drive] off'}
-        g.cmd = lambda text, *a, **k: next(listed) if text == 'archive list' else answers.get(text, '')
+                   'archive check': check, 'archive captures': captures, 'drive': '[drive] off'}
+        g.cmd = lambda text, *a, **k: next(listed) if text == 'workout list all' else answers.get(text, '')
         g.log = g.save = g.unmount = lambda *a: None
         g.booted, g.ask = lambda: '', lambda *a: True
         g.check = lambda step, ok, what: ok or failed.append(what)
@@ -816,7 +817,7 @@ class GateScript(unittest.TestCase):
             g, failed = self.archive_gate(d, [self.LISTED], stop='[archive] workout 5b20e7d4 kept as 7 in 90 ms\n[archive] workout 3fa9c01b not kept: Gone')
             g.step24()
             self.assertIn('workout 3fa9c01b kept as None', failed)
-            g, failed = self.archive_gate(d, ['[archive] 8: does not read\r\n'])
+            g, failed = self.archive_gate(d, ['[workout] 3fa9c01b squash: 2026-12-28 10:30:00 -05:00, archived as 8, which does not read\r\n'])
             g.step24()
             self.assertEqual(failed, ['and listed after a restart'])
 
@@ -851,8 +852,8 @@ class GateScript(unittest.TestCase):
 
     def test_step_26_counts_a_capture_beside_a_workout_of_its_number(self):
         with tempfile.TemporaryDirectory() as d:
-            both = self.LISTED + '[archive] capture 8: recording 1 part 0, of kind 7, 2026-12-28 23:00:00, cut, 5000 bytes\r\n'
-            g, failed = self.archive_gate(d, [both], '[archive] checked: 3 whole, 0 not')
+            capture = '[archive] capture 8: recording 1 part 0, of kind 7, 2026-12-28 23:00:00, cut, 5000 bytes\r\n'
+            g, failed = self.archive_gate(d, [self.LISTED], '[archive] checked: 3 whole, 0 not', captures=capture)
             g.step26()
             self.assertEqual(failed, [])
 
@@ -861,7 +862,7 @@ class GateScript(unittest.TestCase):
             g, failed = self.archive_gate(d, [self.LISTED])
             g.step26()
             self.assertEqual(failed, [])
-            g, failed = self.archive_gate(d, ['[archive] empty'], '[archive] checked: 0 whole, 0 not')
+            g, failed = self.archive_gate(d, ['[workout] 0 listed'], '[archive] checked: 0 whole, 0 not')
             g.step26()
             self.assertEqual(len(failed), 1)
             for check, wrong in [('[archive] 8: does not read\n[archive] checked: 1 whole, 1 not', '1 whole, 1 not'),

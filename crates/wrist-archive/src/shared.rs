@@ -6,6 +6,7 @@ use core::ops::{ControlFlow, DerefMut};
 use embassy_futures::yield_now;
 
 use wrist_flash::plan::crc32_continue;
+use wrist_workout::Header;
 
 use crate::archive::{Archive, Error, Record, Room, What};
 use crate::card::{Card, Sector, Unit};
@@ -35,8 +36,20 @@ pub type ErrorOf<S> = Error<<<S as Shared>::Card as Card>::Error>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Listed {
     Record(Record),
-    /// This one does not read now, and may be held.
-    Unread(u32),
+    /// This one does not read now, and may be held: whose workout it is, if that reads.
+    Unread(u32, Option<Header>),
+}
+
+/// Record `seq`, if there is one or may be.
+pub(crate) async fn look<C: Card>(
+    a: &mut Archive<C>,
+    seq: u32,
+) -> Result<Option<Listed>, Error<C::Error>> {
+    match a.record(seq).await {
+        Ok(record) => Ok(record.map(Listed::Record)),
+        Err(Error::Unread) => Ok(Some(Listed::Unread(seq, a.header(seq).await?))),
+        Err(e) => Err(e),
+    }
 }
 
 /// The oldest record held after `seq`: from 0, every record in turn, those that do not read too.
@@ -55,12 +68,10 @@ pub async fn next<S: Shared>(archive: &S, seq: u32) -> Result<Option<Listed>, Er
         if seq > *numbers.end() {
             return Ok(None);
         }
-        match a.record(seq).await {
-            Ok(Some(r)) => return Ok(Some(Listed::Record(r))),
-            Ok(None) => last = seq,
-            Err(Error::Unread) => return Ok(Some(Listed::Unread(seq))),
-            Err(e) => return Err(e),
+        if let Some(listed) = look(&mut a, seq).await? {
+            return Ok(Some(listed));
         }
+        last = seq;
         drop(a);
         yield_now().await;
     }

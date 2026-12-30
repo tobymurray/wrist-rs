@@ -21,17 +21,19 @@ use wrist_nmea::Taker;
 use wrist_ble::profiles::concept2::Sample as RowingSample;
 #[cfg(feature = "emmc-write")]
 use wrist_archive::NextToKeep;
+use wrist_archive::{each, newest, page, Cursor, Entry, Logged, Status, What};
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
 #[cfg(feature = "emmc-write")]
 use wrist_workout::Kept;
-use wrist_workout::{Ending, Error, Log, Mark, NotAPrefix, Nonce, Pick, Prefix, Scanned, Standing, Summary, WorkoutId};
+use wrist_workout::{Ending, Error, Header, Log, Mark, NotAPrefix, Nonce, Pick, Prefix, Standing, Summary, WorkoutId};
 
 use wrist_display::glass::pages::{NextRoute, Recording};
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
 use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Ended, Loss, Notice, Page, Pressed, Refusal, RowerState};
 
+use crate::archive::WORKOUTS;
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
 use crate::uart::Uart;
@@ -146,7 +148,7 @@ fn changed() {
     crate::power::workout_changed();
 }
 
-/// How many of the newest activities `workout list` shows.
+/// How many of the newest workouts `workout list` shows.
 const LISTED: usize = 16;
 
 /// Quad-words a scan reads between yields.
@@ -586,6 +588,7 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"stop" => stop(uart, None).await,
         b"lap" => lap(uart).await,
         b"list" => list(uart).await,
+        b"list all" => list_all(uart).await,
         b"dump" => dump(uart).await,
         rest => {
             let kind = rest.strip_prefix(b"start ").and_then(|word| Kind::from_word(word.trim_ascii()));
@@ -616,7 +619,7 @@ pub fn write_usage(uart: Uart) {
         }
         out.write_str(kind.word());
     }
-    out.write_line("|gps]|stop|lap|list|dump|mark saved|given-up <id>]");
+    out.write_line("|gps]|stop|lap|list [all]|dump|mark saved|given-up <id>]");
 }
 
 fn write_nonce(uart: Uart, nonce: Nonce) {
@@ -863,21 +866,14 @@ async fn lap(uart: Uart) {
     warn_loss(uart);
 }
 
-/// Hands `found` every stored activity, oldest first, a slice of the log between yields, after
-/// `begin`; begins again if the ring takes a page the scan had not passed. False if unmounted.
-async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&mut T, &Summary)) -> bool {
-    loop {
-        begin(acc);
-        let Some(mut scan) = with(|w| w.log.scan()) else { return false };
-        embassy_futures::yield_now().await;
-        loop {
-            match with(|w| w.log.scan_step(&mut scan, SCAN_STEPS, |s| found(acc, s))) {
-                None => return false,
-                Some(Scanned::Done) => return true,
-                Some(Scanned::PageTaken) => break,
-                Some(Scanned::More) => embassy_futures::yield_now().await,
-            }
-        }
+pub struct Stored;
+
+impl Logged for Stored {
+    type Flash = Region;
+    const STEPS: u16 = SCAN_STEPS;
+
+    fn with<R>(&self, f: impl FnOnce(&mut Log<Region>) -> R) -> Option<R> {
+        with(|w| f(&mut w.log))
     }
 }
 
@@ -911,7 +907,7 @@ pub async fn any_alone() -> bool {
 async fn count(which: impl Fn(&Summary, &Standing) -> bool) -> u32 {
     let archive = with(|w| w.log.archive()).unwrap_or_default();
     let mut n = 0;
-    each_activity(&mut n, |n| *n = 0, |n, s| *n += u32::from(!s.recording && which(s, &archive))).await;
+    each(&Stored, &mut n, |n| *n = 0, |n, s| *n += u32::from(!s.recording && which(s, &archive))).await;
     n
 }
 
@@ -947,7 +943,7 @@ async fn set_mark(s: &Summary, mark: Mark) -> Option<Result<(), Error<Fault>>> {
 
 async fn mark(uart: Uart, prefix: Prefix, what: Mark) {
     let mut picked = Pick::None;
-    if !each_activity(&mut picked, |p| *p = Pick::None, |p, s| p.take(prefix, s)).await {
+    if !each(&Stored, &mut picked, |p| *p = Pick::None, |p, s| p.take(prefix, s)).await {
         return not_mounted(uart);
     }
     let s = match picked {
@@ -974,46 +970,66 @@ async fn mark(uart: Uart, prefix: Prefix, what: Mark) {
 }
 
 async fn list(uart: Uart) {
-    let mut acc: ([Option<Summary>; LISTED], u32) = ([None; LISTED], 0);
-    let listed = each_activity(
-        &mut acc,
-        |(newest, count)| (*newest, *count) = ([None; LISTED], 0),
-        |(newest, count), s| {
-            newest.rotate_left(1);
-            newest[LISTED - 1] = Some(*s);
-            *count = count.saturating_add(1);
-        },
-    )
-    .await;
-    if !listed {
-        return not_mounted(uart);
-    }
-    let (newest, count) = acc;
-    uart.write_str("[workout] ");
-    uart.write_u32(count);
-    uart.write_str(" stored");
-    let shown = u32::try_from(LISTED).unwrap_or(u32::MAX);
-    if count > shown {
-        uart.write_str(", the newest ");
-        uart.write_u32(shown);
-        uart.write_str(" listed");
-    }
+    let Some(newest) = newest::<_, _, LISTED>(&Stored, &WORKOUTS).await else { return not_mounted(uart) };
+    let mut out = uart.lines();
+    let _ = write!(out, "[workout] {}", newest.stored);
+    out.write_str(match newest.archive {
+        Status::Ready => " in the log and not marked archived",
+        _ => " in the log",
+    });
     if let Some(left) = room_left(Kind::Cardio.into()) {
-        uart.write_str("; room for about ");
-        uart.write_u32(left);
-        uart.write_str(" more cardio before one neither archived nor saved is dropped");
+        let _ = write!(out, "; room for about {left} more cardio before one neither archived nor saved is dropped");
     }
     let dropped = with(|w| w.log.dropped_alone()).unwrap_or(0);
     if dropped > 0 {
-        uart.write_str("; ");
-        uart.write_u32(dropped);
-        uart.write_str(" neither archived nor saved dropped since mount");
+        let _ = write!(out, "; {dropped} neither archived nor saved dropped since mount");
     }
-    uart.write_line("");
-    for s in newest.iter().flatten() {
+    if newest.unread > 0 {
+        let _ = write!(out, "; {} of the archive's newest do not read", newest.unread);
+    }
+    out.write_line("");
+    let mut listed = 0;
+    for entry in newest.entries() {
         crate::console::make_room().await;
-        write_summary(uart, s);
+        write_entry(uart, entry, newest.standing);
+        uart.pace().await;
+        listed += 1;
     }
+    write_listed(uart, newest.archive, listed, listed == LISTED);
+}
+
+/// One archived whose mark does not say so is listed twice, from the log and from the archive, and so
+/// is what was listed before the archive failed.
+async fn list_all(uart: Uart) {
+    let (mut cursor, mut listed) = (Cursor::default(), 0);
+    let archive = loop {
+        let Some(page) = page(&Stored, &WORKOUTS, cursor).await else { return not_mounted(uart) };
+        for entry in page.entries() {
+            crate::console::make_room().await;
+            write_entry(uart, entry, page.standing);
+            uart.pace().await;
+            listed += 1;
+        }
+        if !page.more {
+            break page.archive;
+        }
+        cursor = page.cursor;
+    };
+    write_listed(uart, archive, listed, false);
+}
+
+fn write_listed(uart: Uart, archive: Status, listed: usize, newest: bool) {
+    let mut out = uart.lines();
+    let _ = write!(out, "[workout] {listed} listed");
+    if newest {
+        out.write_str(", the newest: `workout list all` has every one");
+    }
+    out.write_str(match archive {
+        Status::Ready => "",
+        Status::Unclaimed => "; there is no archive",
+        Status::Failing => "; the archive does not read now, and what only it has is not among them",
+    });
+    out.write_line("");
 }
 
 /// Every quad-word of the log that is not erased, then the activity being recorded, as
@@ -1039,13 +1055,41 @@ async fn dump(uart: Uart) {
 }
 
 /// `[workout] 3fa9c01b cardio: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.
-fn write_summary(uart: Uart, s: &Summary) {
-    let h = &s.header;
-    uart.write_str("[workout] ");
-    write_nonce(uart, h.nonce);
-    uart.write_str(" ");
-    uart.write_str(Kind::name_of(h.sport, h.sub_sport));
-    uart.write_str(": ");
+fn write_entry(uart: Uart, entry: &Entry, standing: Standing) {
+    match entry {
+        Entry::Stored(s) => {
+            write_began(uart, &s.header);
+            write_figures(uart, s.duration, s.heart_rate, s.laps);
+            let mut out = uart.lines();
+            let _ = write!(out, ", {} s sampled", s.samples);
+            if s.clock_steps != 0 {
+                let _ = write!(out, ", clock stepped {:+} s", s.clock_steps);
+            }
+            if s.damaged > 0 {
+                let _ = write!(out, ", damaged {}", s.damaged);
+            }
+            let _ = write!(out, ", {}, {}", if s.recording { "recording" } else { ending(s.ending) }, s.marks.told(standing));
+        }
+        Entry::Archived(r) => {
+            if let What::Workout { header, facts, .. } = &r.what {
+                write_began(uart, header);
+                write_figures(uart, facts.duration, facts.heart_rate, facts.laps);
+            }
+            let _ = write!(uart.lines(), ", archived as {}{}", r.seq, if r.exported { ", copied off" } else { "" });
+        }
+        Entry::Dead(seq, header) => {
+            write_began(uart, header);
+            let _ = write!(uart.lines(), "archived as {seq}, which does not read");
+        }
+        Entry::Unread(seq) => {
+            let _ = write!(uart.lines(), "[workout] archived as {seq}, which does not read or say whose it is");
+        }
+    }
+    uart.write_line("");
+}
+
+fn write_began(uart: Uart, h: &Header) {
+    let _ = write!(uart.lines(), "[workout] {} {}: ", h.nonce, Kind::name_of(h.sport, h.sub_sport));
     rtc::write_civil(uart, rtc::civil_of_seconds(local_start(h.start_utc, h.zone_quarters)));
     match h.zone_quarters {
         Some(q) => {
@@ -1055,37 +1099,18 @@ fn write_summary(uart: Uart, s: &Summary) {
         None => uart.write_str(" zone unknown"),
     }
     uart.write_str(", ");
-    write_duration(uart, s.duration);
-    uart.write_str(", ");
-    uart.write_u32(s.samples);
-    uart.write_str(" s sampled, heart rate ");
-    match s.heart_rate {
-        Some((avg, max)) => {
-            uart.write_u32(u32::from(avg));
-            uart.write_str(" avg ");
-            uart.write_u32(u32::from(max));
-            uart.write_str(" max");
-        }
-        None => uart.write_str("none"),
+}
+
+fn write_figures(uart: Uart, duration: u32, heart_rate: Option<(u8, u8)>, laps: u32) {
+    write_duration(uart, duration);
+    let mut out = uart.lines();
+    let _ = match heart_rate {
+        Some((avg, max)) => write!(out, ", heart rate {avg} avg {max} max"),
+        None => write!(out, ", heart rate none"),
+    };
+    if laps > 0 {
+        let _ = write!(out, ", laps {laps}");
     }
-    if s.laps > 0 {
-        uart.write_str(", laps ");
-        uart.write_u32(s.laps);
-    }
-    if s.clock_steps != 0 {
-        uart.write_str(", clock stepped ");
-        write_i64(uart, s.clock_steps);
-        uart.write_str(" s");
-    }
-    if s.damaged > 0 {
-        uart.write_str(", damaged ");
-        uart.write_u32(s.damaged);
-    }
-    uart.write_str(", ");
-    uart.write_str(if s.recording { "recording" } else { ending(s.ending) });
-    let archive = with(|w| w.log.archive()).unwrap_or_default();
-    let _ = write!(uart.lines(), ", {}", s.marks.told(archive));
-    uart.write_line("");
 }
 
 /// `h:mm:ss`.

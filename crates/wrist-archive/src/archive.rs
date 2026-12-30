@@ -664,6 +664,22 @@ impl<C: Card> Archive<C> {
         Ok(Some(Record { seq, len, crc, exported, what, run, whose: self.index.whose() }))
     }
 
+    /// Whose workout record `seq` was begun for, if one of its intents says, for one that does not read
+    /// ([`Self::record`]).
+    ///
+    /// # Errors
+    ///
+    /// The card's.
+    pub async fn header(&mut self, seq: u32) -> Result<Option<Header>, Error<C::Error>> {
+        match self.index.intent(seq).await {
+            Ok(Some(Begun { intent: Intent { run, of: Of::Workout(header), .. }, .. })) => {
+                Ok(self.is_kept(seq, run.start).then_some(header))
+            }
+            Ok(_) | Err(Error::Unread) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The last chunk marked of the cut capture `b` began, past any whose data is not what its mark
     /// tells of; `None` if there is none.
     async fn last_chunk(&mut self, b: &Begun) -> Result<Option<Chunk>, Error<C::Error>> {
@@ -882,33 +898,38 @@ impl<C: Card> Archive<C> {
             return Err(Error::Pinned);
         }
         let mut gone = 0u32;
-        let begun = self.head.map(|h| h.tail..=h.seq);
-        // One a lap before the newer has its slot: a commit blanked there would say the newer never
-        // was, before its number is taken. It goes when that is.
-        let newer =
-            self.head.filter(|_| self.newer == Newer::Unread).map(|h| h.seq.saturating_add(1));
-        let shared = newer.and_then(|seq| seq.checked_sub(self.index.ring.slots()));
-        for seq in begun.into_iter().flatten() {
-            match self.index.start(seq).await {
-                Ok(_) => {}
-                Err(Error::Unread) if self.turns.pinned().is_some_and(|pin| seq >= pin) => {
-                    return Err(Error::Pinned);
-                }
-                Err(Error::Unread) => {
-                    if Some(seq) != shared {
-                        self.index.blank_commit(seq).await?;
+        loop {
+            let newer = self.newer == Newer::Unread;
+            // The slots from the oldest's on may be those of newer ones that do not read: a commit
+            // blanked there would say that one never was, before its number is taken. These go by the
+            // tail.
+            let mut oldest = newer;
+            for seq in self.head.map(|h| h.tail..=h.seq).into_iter().flatten() {
+                match self.index.start(seq).await {
+                    Ok(start) => oldest &= start.is_none(),
+                    Err(Error::Unread) if self.turns.pinned().is_some_and(|pin| seq >= pin) => {
+                        return Err(Error::Pinned);
                     }
-                    gone = gone.saturating_add(1);
+                    Err(Error::Unread) => {
+                        match &mut self.head {
+                            Some(h) if oldest => h.tail = seq.saturating_add(1),
+                            _ => self.index.blank_commit(seq).await?,
+                        }
+                        gone = gone.saturating_add(1);
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
             }
-        }
-        if self.newer == Newer::Unread {
+            if !newer {
+                break;
+            }
             // Its number is taken before its commit says there was none.
             let (head, lost) = self.plan(1).await?;
             self.begin(&turn, head, lost, Of::Nothing).await?;
             self.index.blank_commit(head.seq).await?;
             gone = gone.saturating_add(1);
+            // There may be another after it.
+            self.find_newest().await?;
         }
         Ok(gone)
     }

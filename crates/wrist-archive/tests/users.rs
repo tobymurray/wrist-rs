@@ -164,7 +164,7 @@ async fn sync<S: Shared, T: Future<Output = ()>>(
     let (mut copies, mut unread) = (BTreeMap::new(), Vec::new());
     while let Some(listed) = next(archive, last).await? {
         let r = match listed {
-            Listed::Unread(seq) => {
+            Listed::Unread(seq, _) => {
                 last = seq;
                 unread.push(seq);
                 continue;
