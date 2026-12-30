@@ -3,13 +3,14 @@ use std::convert::Infallible;
 
 use wrist_sync_proto::frame::{Dropped, Received, Receiver, Sender, HEADER};
 use wrist_sync_proto::link::{
-    Discarded, Full, Incoming, Phone, Request, RequestId, Serves, TransmitError, Unsent, Watch,
-    MAX_MESSAGE, QUEUE,
+    Discarded, Full, Incoming, Phone, ReplyTo, Request, RequestId, Serves, TransmitError, Unsent,
+    Watch, MAX_MESSAGE, QUEUE,
 };
 use wrist_sync_proto::{
     decode, encode, AckFile, Archive, Error, ErrorCode, Event, Event_, FileAcked, FileChunk,
-    FileEnd, FileInfo, FileKind, FileList, FileState, FromWatch, FromWatch_, Hello, HelloReply,
-    ListFiles, Malformed, Ping, Pong, ReadFile, Reply, Reply_, ToWatch, ToWatch_, PROTOCOL,
+    FileEnd, FileInfo, FileKind, FileList, FileState, FilesChanged, FromWatch, FromWatch_, Hello,
+    HelloReply, ListFiles, Malformed, Ping, Pong, ReadFile, Reply, Reply_, ToWatch, ToWatch_,
+    PROTOCOL,
 };
 
 const VALUE: usize = 20;
@@ -729,6 +730,94 @@ fn a_file_is_listed_read_and_acknowledged() {
         phone.next_incoming(),
         Some(Incoming::Reply { to: ack, body: Reply_::Body::Acked(FileAcked {}) })
     );
+}
+
+/// How many times `phone` is told that files changed; the rest of what it is told is dropped.
+fn told(watch: &mut Watch, phone: &mut Phone) -> usize {
+    assert_eq!(watch_to_phone(watch, phone), []);
+    let event = Incoming::Event(Event_::Body::FilesChanged(FilesChanged {}));
+    std::iter::from_fn(|| phone.next_incoming()).filter(|i| *i == event).count()
+}
+
+/// `phone` asks for a list, which the firmware takes up.
+fn begin_list(phone: &mut Phone, watch: &mut Watch) -> ReplyTo<FileList> {
+    phone.request(ToWatch_::Request::ListFiles(ListFiles::default())).unwrap();
+    assert_eq!(phone_to_watch(phone, watch), []);
+    let Some(Request::ListFiles(to, _)) = watch.next_request() else { panic!() };
+    to
+}
+
+#[test]
+fn a_phone_is_told_once_that_files_changed() {
+    let (mut phone, mut watch, _) = connected_serving(FILES);
+    for _ in 0..2 {
+        assert!(!watch.pending());
+        watch.files_changed();
+        watch.files_changed();
+        assert!(watch.pending());
+        assert_eq!(told(&mut watch, &mut phone), 1);
+        assert_eq!(told(&mut watch, &mut phone), 0);
+    }
+}
+
+#[test]
+fn a_watch_that_says_nothing_of_changes_names_no_event_for_them() {
+    let (mut phone, mut watch, reply) = connected_serving(Serves::default());
+    assert_eq!(reply.events[..], [15]);
+    watch.files_changed();
+    assert_eq!(told(&mut watch, &mut phone), 0);
+}
+
+#[test]
+fn only_a_phone_that_said_hello_since_is_told_that_files_changed() {
+    let mut watch = Watch::new("0.7.0".try_into().unwrap(), FILES);
+    watch.files_changed();
+    assert!(!watch.pending());
+    let mut phone = new_phone(hello());
+    phone_to_watch(&mut phone, &mut watch);
+    assert_eq!(told(&mut watch, &mut phone), 0);
+
+    watch.files_changed();
+    let to = begin_list(&mut phone, &mut watch);
+    watch.files_changed();
+    let refused = Hello { protocol_min: 99, protocol_max: 99, ..hello() };
+    for (id, hello) in [(100, hello()), (200, refused)] {
+        let mut phone = Phone::new(hello, u16::try_from(id).unwrap() * 100, id);
+        phone_to_watch(&mut phone, &mut watch);
+        assert_eq!(told(&mut watch, &mut phone), 0);
+    }
+    assert_eq!(watch.reply(to, Err(ErrorCode::Busy)), Err(Unsent::Stale));
+    watch.files_changed();
+    assert!(!watch.pending());
+}
+
+#[test]
+fn a_list_has_what_changed_before_it_and_not_after() {
+    let (mut phone, mut watch, _) = connected_serving(FILES);
+    watch.files_changed();
+    let to = begin_list(&mut phone, &mut watch);
+    assert!(!watch.pending());
+    watch.reply(to, Ok(FileList::default())).unwrap();
+    assert_eq!(told(&mut watch, &mut phone), 0);
+
+    let to = begin_list(&mut phone, &mut watch);
+    watch.files_changed();
+    watch.reply(to, Ok(FileList::default())).unwrap();
+    assert_eq!(told(&mut watch, &mut phone), 1);
+}
+
+#[test]
+fn a_change_waits_for_room() {
+    let (_, mut watch, _) = connected_serving(FILES);
+    for _ in 0..QUEUE {
+        watch.event(Event_::Body::Malformed(Malformed {})).unwrap();
+    }
+    watch.files_changed();
+    let said = watch_said(&mut watch);
+    let changed = Event { body: Some(Event_::Body::FilesChanged(FilesChanged {})) };
+    assert_eq!(said.len(), QUEUE + 1);
+    assert_eq!(said[QUEUE], FromWatch { kind: Some(FromWatch_::Kind::Event(changed)) });
+    assert!(!watch.pending());
 }
 
 #[test]

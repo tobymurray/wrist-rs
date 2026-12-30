@@ -1869,6 +1869,10 @@ impl Link<'_> {
 
     /// File requests handed to [`files::serve`], and its answers handed back.
     fn files_tick(&mut self) {
+        // Before an answer lets the phone's next request begin, whose list then has them.
+        if files::CHANGED.swap(false, Ordering::Relaxed) {
+            self.sync.files_changed(self.shadow.state());
+        }
         while let Ok(answered) = files::ANSWERED.try_receive() {
             self.sync.reply(self.shadow.state(), answered);
         }

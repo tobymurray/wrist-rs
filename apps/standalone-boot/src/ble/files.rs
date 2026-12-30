@@ -1,5 +1,7 @@
 //! The watch's workouts served to phones through the sync service, one request at a time.
 
+use core::sync::atomic::AtomicBool;
+
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -20,6 +22,15 @@ pub static ASKED: Channel<CriticalSectionRawMutex, FileRequest, 1> = Channel::ne
 
 /// Its answer, for the session.
 pub static ANSWERED: Channel<CriticalSectionRawMutex, Answered, 1> = Channel::new();
+
+/// Workouts were archived, and the sessions are to say so.
+pub static CHANGED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "emmc-write")]
+pub fn changed() {
+    CHANGED.store(true, core::sync::atomic::Ordering::Relaxed);
+    super::wake();
+}
 
 type Sessions = Phones<MAX_PHONES>;
 

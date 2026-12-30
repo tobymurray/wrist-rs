@@ -129,8 +129,5 @@ fn the_watch_names_the_schemas_requests_and_events() {
         oneof.fields().map(|f| f.number()).collect()
     };
     assert_eq!(reply.requests[..], numbers("wrist.sync.v2.ToWatch", "request"));
-    // It sends no `FilesChanged`.
-    let events: Vec<_> =
-        numbers("wrist.sync.v2.Event", "body").into_iter().filter(|&n| n != 1).collect();
-    assert_eq!(reply.events[..], events);
+    assert_eq!(reply.events[..], numbers("wrist.sync.v2.Event", "body"));
 }
