@@ -1982,6 +1982,14 @@ class Straps(unittest.TestCase):
         self.assertEqual(strap.last(), '!! no adapter hci0')
         self.assertIsNone(asyncio.run(suite.Strap('hci0').stop()))
 
+    def test_a_strap_started_where_ctrl_c_is_ignored_still_stops_by_it(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN))
+        strap = suite.Strap('hci0')
+        with mock.patch.object(strap, 'argv', lambda: [sys.executable, '-c', FAKE_STRAP]):
+            self.assertTrue(asyncio.run(strap.start()))
+            self.assertEqual(asyncio.run(strap.stop()), 3)
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+
     def test_a_strap_that_advertises_only_after_its_time_is_not_started(self):
         strap = suite.Strap('hci0')
         late = 'import time; time.sleep(0.6); print("-- advertising HR-SIM (0x180D)", flush=True); time.sleep(30)'
