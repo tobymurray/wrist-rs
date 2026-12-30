@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use embedded_graphics::draw_target::DrawTarget;
 use incised_text::{chars, Face, Style};
-use wrist_logic::workout::route::Sketch;
+use crate::glass::art::Art;
 use inscribed_disc::geometry::lit_start;
 use inscribed_disc::{Abgr2222, Surface};
 
@@ -148,7 +148,7 @@ impl Font {
         Self { face, figures: face }
     }
 
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         core::ptr::eq(self.face, other.face) && core::ptr::eq(self.figures, other.figures)
     }
 
@@ -379,14 +379,6 @@ pub struct Fill {
     pub colour: Abgr2222,
 }
 
-/// A route's line, `at` its picture's top left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Trace {
-    pub sketch: Sketch,
-    pub at: (i32, i32),
-    pub colour: Abgr2222,
-}
-
 pub const MAX_FILLS: usize = 13;
 
 pub type Fills = [Option<Fill>; MAX_FILLS];
@@ -399,14 +391,14 @@ pub struct Glass {
     /// One colour to the round edge.
     ground: Abgr2222,
     fills: Fills,
-    trace: Option<Trace>,
+    art: Option<Art>,
 }
 
 impl Glass {
     /// Nothing on `colour`.
     #[must_use]
     pub const fn plain(colour: Abgr2222) -> Self {
-        Self { lines: [None; MAX_LINES], n: 0, ground: colour, fills: [None; MAX_FILLS], trace: None }
+        Self { lines: [None; MAX_LINES], n: 0, ground: colour, fills: [None; MAX_FILLS], art: None }
     }
 
     #[must_use]
@@ -422,13 +414,13 @@ impl Glass {
 
     /// Over the fills and under the lines.
     #[must_use]
-    pub const fn trace(&self) -> Option<&Trace> {
-        self.trace.as_ref()
+    pub const fn art(&self) -> Option<&Art> {
+        self.art.as_ref()
     }
 
-    /// `trace` in place of any before it.
-    pub fn draw_trace(&mut self, trace: Trace) {
-        self.trace = Some(trace);
+    /// `art` in place of any before it.
+    pub const fn put_art(&mut self, art: Art) {
+        self.art = Some(art);
     }
 
     /// `fill` over those before it.
@@ -491,8 +483,8 @@ impl Glass {
 
     /// The columns where this glass can differ from `before` over the same background: the ink of
     /// the characters that changed or moved in a line that kept its font, baseline and paint, the
-    /// ink of both versions of any other line, the fills and the traces that differ, and every
-    /// column without `before` or with a different ground.
+    /// ink of both versions of any other line, the fills and the parts of the art that differ, and
+    /// every column without `before` or with a different ground.
     #[must_use]
     pub fn changed_columns(&self, before: Option<&Self>) -> [bool; WIDTH as usize] {
         crate::glass::scene::Scene::of(self).changed_columns(before.map(crate::glass::scene::Scene::of).as_ref())

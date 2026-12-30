@@ -133,7 +133,8 @@ fn days(draft: Draft, at: Clock, look: Look) -> (Glass, Short) {
     choose(&Choosing {
         place: Place::Utilities,
         does: Some(Icon::Accept),
-        count: Some((STEPS - 1, STEPS)),
+        // Large, the days either side take its place.
+        count: (!look.large || marked.is_none()).then_some((STEPS - 1, STEPS)),
         around: marked.map_or((None, None), |at| around(at, Days::CHOICES.len())),
         chosen: marked.unwrap_or(Days::CHOICES.len()),
         head: &|l| locale.message(l, Msg::AlarmsDays),

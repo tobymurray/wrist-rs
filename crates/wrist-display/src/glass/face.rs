@@ -1,19 +1,22 @@
-//! The face, hours over minutes beside the strip, and the alarm that covers it.
+//! The faces, and the alarm that covers them.
 
+use crate::glass::art::{Art, Dial, Sky};
 use crate::glass::icons::Icon;
-use crate::glass::pages::{Short, Status};
+use crate::glass::lists::face;
+use crate::glass::pages::{Date, Short, Status};
 use crate::glass::scheme::{Paint, Place};
 use crate::glass::sheet::{Look, Sheet, BACK_ROW, HUGE, LARGE, SELECT_ROW, SMALL, TITLE};
-use crate::glass::text::{Across, Glass, Line};
+use crate::glass::text::{Across, Glass, Line, Overflow};
 use crate::glass::{HEIGHT, WIDTH};
 use crate::l10n::{Clock, Msg, Sink};
 use wrist_logic::record::LOW_PCT;
+use wrist_logic::tuning::Worn;
 
 const MIDDLE: i32 = HEIGHT.cast_signed() / 2;
-/// Under the hours, and under the minutes.
+/// Under [`Worn::Rail`]'s hours, and under its minutes.
 const HOURS: i32 = 116;
 const MINUTES: i32 = 200;
-/// Across the top, what the wearer has to see to.
+/// Across the top, what the wearer has to see to, or the name of the face they are choosing.
 const CAP: core::ops::Range<i32> = 0..38;
 const CAP_TEXT: i32 = 32;
 /// The date's two lines on the strip, by their middles.
@@ -23,7 +26,47 @@ const DAY: i32 = 133;
 const BELL: i32 = BACK_ROW;
 
 #[must_use]
-pub fn compose_face(s: &Status, look: Look) -> (Glass, Short) {
+pub fn compose_face(worn: Worn, s: &Status, look: Look) -> (Glass, Short) {
+    let (paint, base) = (look.scheme.alarm, look.scheme.base);
+    let cap = if s.missed {
+        Some((Msg::FaceMissed, paint))
+    } else if s.see_bluetooth {
+        Some((Msg::FaceBluetooth, base.reversed()))
+    } else {
+        // Last: the time not showing says it too.
+        (s.clock.is_none() || s.date.is_some_and(|d| !d.named())).then_some((Msg::FaceSet, base.reversed()))
+    };
+    laid_out(worn, s, cap, look)
+}
+
+/// The face the wearer is on while they choose one, its name across the top.
+#[must_use]
+pub fn compose_choosing(worn: Worn, s: &Status, look: Look) -> (Glass, Short) {
+    laid_out(worn, s, Some((face(worn), look.scheme.utilities)), look)
+}
+
+fn laid_out(worn: Worn, s: &Status, cap: Option<(Msg, Paint)>, look: Look) -> (Glass, Short) {
+    let top = if cap.is_some() { CAP.end } else { 0 };
+    let mut sheet = match worn {
+        Worn::Rail => rail(s, look),
+        Worn::Horizon => horizon(s, top, look),
+        Worn::Swiss => swiss(s, top, look),
+    };
+    if let Some((msg, paint)) = cap {
+        sheet.band(0..WIDTH.cast_signed(), CAP, paint);
+        sheet.line(SMALL, CAP_TEXT, (Across::Middle(MIDDLE), paint), |l| look.locale.message(l, msg));
+    }
+    sheet.done()
+}
+
+fn two(part: Option<u8>) -> impl FnOnce(&mut Line) -> Result<(), Overflow> {
+    move |l| match part {
+        Some(n) => l.two_digits(n),
+        None => l.push_verbatim("--"),
+    }
+}
+
+fn rail<'a>(s: &Status, look: Look<'a>) -> Sheet<'a> {
     let mut sheet = Sheet::new(look);
     let locale = look.locale;
     let place = if s.recording { Place::Start } else { Place::Face };
@@ -52,28 +95,68 @@ pub fn compose_face(s: &Status, look: Look) -> (Glass, Short) {
         sheet.on_strip(SMALL, WEEKDAY, strip, |l| locale.weekday(l, date));
         sheet.on_strip(TITLE, DAY, strip, |l| l.number(date.day.into()));
     }
-
-    let two = |part: Option<u8>| move |l: &mut Line| match part {
-        Some(n) => l.two_digits(n),
-        None => l.push_verbatim("--"),
-    };
     let (edge, base) = (sheet.edge(), sheet.base());
     sheet.line(HUGE, HOURS, (edge, base), two(s.clock.map(|c| c.h)));
     sheet.line(HUGE, MINUTES, (edge, Paint { ink: look.scheme.second, ..base }), two(s.clock.map(|c| c.m)));
+    sheet
+}
 
-    let cap = if s.missed {
-        Some((Msg::FaceMissed, look.scheme.alarm))
-    } else if s.see_bluetooth {
-        Some((Msg::FaceBluetooth, base.reversed()))
-    } else {
-        // Last: the time not showing says it too.
-        (s.clock.is_none() || s.date.is_some_and(|d| !d.named())).then_some((Msg::FaceSet, base.reversed()))
-    };
-    if let Some((msg, paint)) = cap {
-        sheet.band(0..WIDTH.cast_signed(), CAP, paint);
-        sheet.line(SMALL, CAP_TEXT, (Across::Middle(MIDDLE), paint), |l| locale.message(l, msg));
+/// What a face with no strip says besides the time and the date, one thing at a time.
+fn aside(sheet: &mut Sheet, s: &Status, (x, y): (i32, i32), paint: Paint) {
+    let (how, locale) = ((Across::Middle(x), paint), sheet.look.locale);
+    match s.soc_pct {
+        Some(pct) if pct <= LOW_PCT => sheet.centred(SMALL, y, how, |l| locale.message(l, Msg::RecordInPercent { n: pct.into() })),
+        _ if s.recording => sheet.icon(Icon::Go, (x, y), paint),
+        _ if s.alarm || s.missed => sheet.icon(Icon::Bell, (x, y), paint),
+        _ => {}
     }
-    sheet.done()
+}
+
+fn minute(s: &Status) -> Option<u16> {
+    s.clock.map(|c| u16::from(c.h) * 60 + u16::from(c.m))
+}
+
+fn day(l: &mut Line, look: Look, date: Date) -> Result<(), Overflow> {
+    look.locale.weekday(l, date)?;
+    l.push_verbatim(" ")?;
+    l.number(date.day.into())
+}
+
+fn horizon<'a>(s: &Status, top: i32, look: Look<'a>) -> Sheet<'a> {
+    /// The sky ends here, and the sea begins.
+    const LINE: i32 = 98;
+    const SEA: i32 = 172;
+    let base = look.scheme.base;
+    let mut sheet = Sheet::over(look, base);
+    let sea = look.scheme.glances;
+    sheet.band(0..WIDTH.cast_signed(), SEA..HEIGHT.cast_signed(), sea);
+    sheet.band(0..WIDTH.cast_signed(), LINE - 2..LINE, base.reversed());
+    if let Some(minute) = minute(s) {
+        sheet.art(Art::Sky(Sky { minute, horizon: LINE - 2, top, paint: base, sun: look.scheme.face.ground }));
+    }
+    aside(&mut sheet, s, (MIDDLE, if top > 0 { 82 } else { 74 }), base);
+    sheet.centred(LARGE, i32::midpoint(LINE, SEA), (Across::Middle(MIDDLE), base), |l| match s.clock {
+        Some(c) => look.locale.time(l, c),
+        None => l.push_verbatim("--:--"),
+    });
+    if let Some(date) = s.date.filter(|d| d.named()) {
+        sheet.line(TITLE, 208, (Across::Middle(MIDDLE), sea), |l| day(l, look, date));
+    }
+    sheet
+}
+
+fn swiss<'a>(s: &Status, top: i32, look: Look<'a>) -> Sheet<'a> {
+    let base = look.scheme.base;
+    // Larger words would meet the hands.
+    let mut sheet = Sheet::over(Look { large: false, ..look }, base);
+    let dial = Dial { minute: minute(s), top, paint: base, hub: look.scheme.face.ground };
+    sheet.art(Art::Dial(dial));
+    let at = dial.clear_of_the_hands(None);
+    if let Some(date) = s.date.filter(|d| d.named()) {
+        sheet.centred(SMALL, at.1, (Across::Middle(at.0), base), |l| day(l, look, date));
+    }
+    aside(&mut sheet, s, dial.clear_of_the_hands(Some(at)), base);
+    sheet
 }
 
 /// A battery as full as it is, its middle at `y` on the strip.

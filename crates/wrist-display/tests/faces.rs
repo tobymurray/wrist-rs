@@ -1,17 +1,19 @@
-//! The face at every time and date, and the alarm over it.
+//! Every face at every time and date, and the alarm over it.
 
-use wrist_display::glass::face::{compose_face, compose_ringing};
+use wrist_display::glass::face::{compose_choosing, compose_face, compose_ringing};
 use wrist_display::glass::pages::{Status, BUILT_IN, EN_GB};
+use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::text::Glass;
 use wrist_display::l10n::{Clock, Date};
 use wrist_logic::record::LOW_PCT;
+use wrist_logic::tuning::{Change, Scope, Setting, Tuning, Worn};
 
 mod rules;
 
-use rules::{check, ink, looks, repaints, SIDES};
+use rules::{check, check_whole, ink, looks, repaints, SIDES};
 
 #[allow(clippy::unnecessary_wraps, reason = "the status takes one")]
 const fn at(h: u8, m: u8) -> Option<Clock> {
@@ -55,21 +57,28 @@ fn times() -> impl Iterator<Item = Status> {
     })
 }
 
+fn kept(worn: Worn, (glass, short): (Glass, u8), what: &str, look: Look) {
+    assert_eq!(short, 0, "{what} is cut");
+    if worn == Worn::Rail { check(what, &glass, look) } else { check_whole(what, &glass) }
+}
+
 #[test]
 fn every_face_keeps_the_layout() {
     for l in BUILT_IN {
         looks(l, &mut |name, look| {
-            for s in states() {
-                let (glass, short) = compose_face(&s, look);
-                assert_eq!(short, 0, "{s:?}, {name} is cut");
-                check(&format!("{s:?}, {name}"), &glass, look);
+            for worn in Worn::ALL {
+                for s in states() {
+                    kept(worn, compose_face(worn, &s, look), &format!("{worn:?}, {s:?}, {name}"), look);
+                }
+                kept(worn, compose_choosing(worn, &status(), look), &format!("{worn:?} chosen, {name}"), look);
             }
         });
-        let look = Look::new(Side::Right, l);
-        for s in times() {
-            let (glass, short) = compose_face(&s, look);
-            assert_eq!(short, 0, "{s:?} is cut");
-            check(&format!("{s:?}"), &glass, look);
+        for (worn, large) in Worn::ALL.into_iter().flat_map(|w| [(w, false), (w, true)]) {
+            let look = Look { large, ..Look::new(Side::Right, l) };
+            // With everything they can say, and a notice over them.
+            for s in times().flat_map(|s| [s, Status { soc_pct: Some(12), missed: true, ..s }]) {
+                kept(worn, compose_face(worn, &s, look), &format!("{worn:?}, large {large}, {s:?}"), look);
+            }
         }
     }
 }
@@ -99,7 +108,7 @@ fn words(g: &Glass) -> Vec<&str> {
 #[test]
 fn the_face_says_only_what_is_news() {
     let look = Look::new(Side::Right, &EN_GB);
-    let read = |s: Status| words(&compose_face(&s, look).0).join(" ");
+    let read = |s: Status| words(&compose_face(Worn::Rail, &s, look).0).join(" ");
     assert_eq!(read(status()), "Sat 26 16 27");
     assert_eq!(read(Status { soc_pct: Some(9), ..status() }), "9 Sat 26 16 27");
     assert_eq!(read(Status { soc_pct: Some(LOW_PCT), ..status() }), format!("{LOW_PCT} Sat 26 16 27"));
@@ -107,6 +116,17 @@ fn the_face_says_only_what_is_news() {
     assert_eq!(read(Status { see_bluetooth: true, ..status() }), "Sat 26 16 27 Bluetooth");
     assert_eq!(read(Status { clock: None, date: None, see_bluetooth: true, ..status() }), "-- -- Bluetooth", "the dashes say the clock is not set");
     assert_eq!(read(EMPTY), "-- -- -- set time");
+    let read = |worn, s: Status| words(&compose_face(worn, &s, look).0).join(" ");
+    for (worn, time) in [(Worn::Horizon, "16:27 "), (Worn::Swiss, "")] {
+        assert_eq!(read(worn, status()), format!("{time}Sat 26"));
+        assert!(read(worn, Status { soc_pct: Some(9), ..status() }).contains("9 %"));
+        assert!(read(worn, Status { soc_pct: Some(9), recording: true, ..status() }).contains("9 %"), "before that it records");
+        assert!(read(worn, Status { missed: true, ..status() }).ends_with("missed"));
+        assert!(read(worn, EMPTY).ends_with("set time"));
+        let marked = |recording, alarm| compose_face(worn, &Status { recording, alarm, ..status() }, look).0;
+        assert_eq!(marked(true, true), marked(true, false), "that it records before an alarm");
+        assert!(marked(true, false) != marked(false, true) && marked(true, false) != marked(false, false));
+    }
     assert_eq!(words(&compose_ringing(status().clock, look).0), ["alarm", "16:27", "any button stops"]);
 }
 
@@ -121,17 +141,22 @@ fn the_stressed_face_is_whole() {
 fn a_second_later_the_face_is_the_same() {
     let look = Look::new(Side::Right, &EN_GB);
     let later = Status { clock: Some(Clock { h: 16, m: 27, s: 59 }), ..status() };
-    assert_eq!(compose_face(&status(), look).0, compose_face(&later, look).0);
+    for worn in Worn::ALL {
+        assert_eq!(compose_face(worn, &status(), look).0, compose_face(worn, &later, look).0);
+    }
 }
 
 #[test]
 fn repainting_a_face_leaves_what_a_whole_render_draws() {
     let white = Scheme::ALL[0].white();
     let mut frames = Vec::new();
-    for look in [Look { scheme: Scheme::ALL[0], side: SIDES[0], locale: &EN_GB, under: false }, Look { scheme: &white, side: SIDES[1], locale: &EN_GB, under: false }] {
-        frames.extend(states().iter().step_by(5).map(|s| compose_face(s, look).0));
+    for look in [Look { scheme: *Scheme::ALL[0], side: SIDES[0], locale: &EN_GB, under: false, large: false }, Look { scheme: white, side: SIDES[1], locale: &EN_GB, under: false, large: true }] {
+        for worn in Worn::ALL {
+            frames.extend(states().iter().step_by(11).map(|s| compose_face(worn, s, look).0));
+            // Minute after minute, where only the hands or the sun move.
+            frames.extend(times().skip(355).take(12).chain(times().step_by(97)).map(|s| compose_face(worn, &s, look).0));
+        }
         frames.push(compose_ringing(status().clock, look).0);
-        frames.extend(times().step_by(97).map(|s| compose_face(&s, look).0));
     }
     repaints(&frames);
 }
@@ -140,8 +165,36 @@ fn repainting_a_face_leaves_what_a_whole_render_draws() {
 #[test]
 fn a_low_battery_is_seen_whether_or_not_a_workout_is_recorded() {
     let drawn = |soc_pct, recording| {
-        let (glass, _) = compose_face(&Status { soc_pct: Some(soc_pct), recording, ..status() }, Look::new(Side::Right, &EN_GB));
+        let (glass, _) = compose_face(Worn::Rail, &Status { soc_pct: Some(soc_pct), recording, ..status() }, Look::new(Side::Right, &EN_GB));
         glass.fills().iter().flatten().count() > 1
     };
     assert_eq!([(9, false), (9, true), (84, false), (84, true)].map(|(pct, recording)| drawn(pct, recording)), [true, true, true, false]);
+}
+
+/// A minute redraws little more of the glass than the hands cross.
+#[test]
+fn a_minute_later_only_what_moved_is_redrawn() {
+    let look = Look::new(Side::Right, &EN_GB);
+    let columns = |from, to| {
+        let of = |m| Scene::of(&compose_face(Worn::Swiss, &Status { clock: at(6, m), ..status() }, look).0);
+        of(to).changed_columns(Some(&of(from))).iter().filter(|&&c| c).count()
+    };
+    assert_eq!(columns(1, 1), 0);
+    assert!((1..60).contains(&columns(1, 2)), "{}", columns(1, 2));
+}
+
+#[test]
+fn the_settings_say_how_it_looks() {
+    let look = |setting, value| {
+        let mut tuning = Tuning::default();
+        tuning.apply(Change::Set(Scope::Every, setting, value));
+        let look = Look::of(&tuning, Side::Left, &EN_GB);
+        assert!(look.side == Side::Left && !look.under);
+        (look.scheme, look.large)
+    };
+    let [coral, distinct] = Scheme::ALL.map(|s| *s);
+    assert_eq!(look(Setting::Text, 0), (coral, false));
+    assert_eq!(look(Setting::Text, 1), (coral, true));
+    assert_eq!(look(Setting::Colours, 1), (distinct, false));
+    assert_eq!(look(Setting::Ground, 1), (coral.white(), false));
 }

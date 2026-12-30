@@ -3,13 +3,17 @@
 //! where a list has them.
 
 use wrist_ble::policy::status::PhoneStatus;
-use wrist_logic::pages::{Item, Kind, Page, Target};
+use wrist_logic::app::ScreenId;
+use wrist_logic::pages::{Item, Kind, Nav, Page, Selects, Target};
+use wrist_logic::screens::Arrange;
 use wrist_logic::time::alarms::Summary;
-use wrist_logic::tuning::{Mode, Scope, Setting, Tuning};
+use wrist_logic::tuning::{Colours, Ground, Mode, Scope, Setting, TextSize, Tuning, Worn};
 use wrist_logic::wear::WearOrientation;
+use wrist_logic::workout::{HEART, LAP, LAPS, OVERVIEW, ROUTE, RUN, WHOLE};
 
+use crate::glass::face::compose_choosing;
 use crate::glass::icons::Icon;
-use crate::glass::pages::Short;
+use crate::glass::pages::{Short, Status};
 use crate::glass::scheme::Place;
 use crate::glass::sheet::{Look, Sheet, NEAR, SMALL, TITLE};
 use crate::glass::text::{Glass, Line, Overflow};
@@ -17,6 +21,10 @@ use crate::l10n::{Clock, Locale, Msg};
 
 /// The band of the row chosen, in the middle of the glass.
 pub(super) const BAND: core::ops::Range<i32> = 84..156;
+/// The same for large text, which has the glass to itself, and its lines.
+const WIDE_BAND: core::ops::Range<i32> = 70..170;
+const WIDE_NAME: i32 = 114;
+const WIDE_VALUE: i32 = 151;
 /// The heading's ground, at the top of the glass.
 const CAP: core::ops::Range<i32> = 0..46;
 /// The baselines, one for each line whatever its letters, so that nothing jumps as the rows go by.
@@ -63,6 +71,10 @@ const fn setting(s: Setting) -> Msg {
         Setting::Horizon => Msg::TuningHorizon,
         Setting::Signal => Msg::TuningSignal,
         Setting::MaxHeart => Msg::TuningMaxHeart,
+        Setting::Face => Msg::LookFace,
+        Setting::Ground => Msg::LookGround,
+        Setting::Colours => Msg::LookColours,
+        Setting::Text => Msg::LookText,
     }
 }
 
@@ -81,6 +93,27 @@ fn choice(s: Setting, at: u8) -> Msg {
         Setting::Horizon => Msg::TuningDegrees { n: value.into() },
         Setting::Signal => Msg::TuningDecibels { n: value.into() },
         Setting::MaxHeart => Msg::RecordInBpm { n: value.into() },
+        Setting::Face => face(Worn::of(value)),
+        Setting::Ground => match Ground::of(value) {
+            Ground::Dark => Msg::LookDark,
+            Ground::White => Msg::LookWhite,
+        },
+        Setting::Colours => match Colours::of(value) {
+            Colours::Coral => Msg::LookCoral,
+            Colours::Distinct => Msg::LookDistinct,
+        },
+        Setting::Text => match TextSize::of(value) {
+            TextSize::Normal => Msg::LookNormal,
+            TextSize::Large => Msg::LookLarge,
+        },
+    }
+}
+
+pub(super) const fn face(worn: Worn) -> Msg {
+    match worn {
+        Worn::Rail => Msg::LookRail,
+        Worn::Horizon => Msg::LookHorizon,
+        Worn::Swiss => Msg::LookSwiss,
     }
 }
 
@@ -107,8 +140,33 @@ const fn page(p: Page) -> Msg {
         Page::SetUp(_) => Msg::ListGps,
         Page::Advanced(_) => Msg::ListAdvanced,
         Page::Edit(_, s) => setting(s),
+        Page::Display => Msg::ListDisplay,
+        Page::Screens(_) => Msg::ListScreens,
+        Page::Screen(_, id) => screen(id),
         // The last three are neither a row nor a list.
         Page::SportPicker | Page::Face | Page::Battery | Page::Workout => Msg::ListStart,
+    }
+}
+
+const fn screen(id: ScreenId) -> Msg {
+    match id {
+        OVERVIEW => Msg::ScreenOverview,
+        LAP => Msg::ScreenLap,
+        LAPS => Msg::ScreenLaps,
+        RUN => Msg::ScreenPace,
+        HEART => Msg::RecordHeartRate,
+        WHOLE => Msg::ScreenDistance,
+        ROUTE => Msg::ScreenRoute,
+        _ => Msg::ScreenClock,
+    }
+}
+
+const fn arrange(how: Arrange) -> Msg {
+    match how {
+        Arrange::Show => Msg::ScreenShow,
+        Arrange::Hide => Msg::ScreenHide,
+        Arrange::Earlier => Msg::ScreenEarlier,
+        Arrange::Later => Msg::ScreenLater,
     }
 }
 
@@ -118,8 +176,10 @@ fn name(row: Item) -> Msg {
         Item::Sport(kind) => sport(kind),
         Item::Mode(_) => Msg::ListGps,
         Item::Setting(_, s) => setting(s),
-        Item::UseDefault(_) => Msg::ListUseDefault,
-        Item::Choice(s, at) => choice(s, at),
+        Item::UseDefault(_) | Item::OwnScreens(_) => Msg::ListUseDefault,
+        Item::Choice(_, s, at) => choice(s, at),
+        Item::Screen(_, id) => screen(id),
+        Item::Arrange(_, _, how) => arrange(how),
         // The Bluetooth page words its own.
         Item::Radio | Item::Pairing => Msg::ListBluetooth,
     }
@@ -156,9 +216,17 @@ fn value(l: &mut Line, locale: &Locale, row: Item, v: &Values) -> Result<bool, O
             mode(v.tuning.mode(Scope::Sport(kind)))
         }
         Item::Setting(scope, s) => choice(s, v.tuning.choice(scope, s)),
-        Item::UseDefault(Scope::Every) => Msg::ListAsSupplied,
+        Item::UseDefault(Scope::Every) | Item::OwnScreens(_) => Msg::ListAsSupplied,
         Item::UseDefault(Scope::Sport(kind)) if kind.wants_gps() => Msg::TuningTheDefault,
         Item::UseDefault(Scope::Sport(_)) => Msg::ListAsEverySport,
+        Item::Screen(kind, id) | Item::Arrange(kind, id, _) => match v.tuning.screens().place(kind, id) {
+            Some(at) => {
+                let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                Msg::ScreenPlace { n: count(at + 1), of: count(v.tuning.screens().shown(kind).len()) }
+            }
+            None => Msg::ScreenHidden,
+        },
+        Item::Open(Page::Display) => choice(Setting::Face, v.tuning.choice(Scope::Every, Setting::Face)),
         Item::Open(_) | Item::Sport(_) | Item::Choice(..) | Item::Radio | Item::Pairing => return Ok(false),
     };
     locale.message(l, msg).map(|()| true)
@@ -166,7 +234,7 @@ fn value(l: &mut Line, locale: &Locale, row: Item, v: &Values) -> Result<bool, O
 
 const fn place(page: Page) -> Place {
     match page {
-        Page::SportPicker | Page::SetUp(Scope::Sport(_)) | Page::Advanced(Scope::Sport(_)) | Page::Edit(Scope::Sport(_), _) => Place::Start,
+        Page::SportPicker | Page::SetUp(Scope::Sport(_)) | Page::Advanced(Scope::Sport(_)) | Page::Edit(Scope::Sport(_), _) | Page::Screens(_) | Page::Screen(..) => Place::Start,
         _ => Place::Utilities,
     }
 }
@@ -192,20 +260,23 @@ pub(super) fn choose<'a>(c: &Choosing, look: Look<'a>) -> Sheet<'a> {
     let mut sheet = Sheet::new(look);
     let base = sheet.base();
     sheet.strip(c.place, c.does, c.count, None);
-    sheet.band(sheet.free(), BAND, base.reversed());
+    // Large, the one chosen has the glass where the strip counts the rest.
+    let alone = look.large && (c.count.is_some() || c.around == (None, None));
+    let (band, on, under) = if alone { (WIDE_BAND, WIDE_NAME, WIDE_VALUE) } else { (BAND, NAME, VALUE) };
+    sheet.band(sheet.free(), band, base.reversed());
     heading(&mut sheet, c.place, c.head);
     let mut said = Line::new();
     let has = (c.value)(&mut said);
-    sheet.fitted(&[TITLE, NEAR, SMALL], if has == Ok(false) { ALONE } else { NAME }, base.reversed(), |l| (c.name)(l, c.chosen));
+    sheet.fitted(&[TITLE, NEAR, SMALL], if has == Ok(false) { ALONE } else { on }, base.reversed(), |l| (c.name)(l, c.chosen));
     if has != Ok(false) {
-        sheet.fitted(&[SMALL], VALUE, base.reversed(), |l| {
+        sheet.fitted(&[SMALL], under, base.reversed(), |l| {
             *l = said;
             has.map(|_| ())
         });
     }
     let (before, after) = c.around;
     for (at, baseline) in [(before, BEFORE), (after, AFTER)] {
-        if let Some(at) = at {
+        if let Some(at) = at.filter(|_| !alone) {
             sheet.fitted(&[NEAR, SMALL], baseline, base, |l| (c.name)(l, at));
         }
     }
@@ -233,15 +304,29 @@ const fn title(up: Page) -> Msg {
     }
 }
 
+/// The page `nav` has up, whose rows are the pages' own: a list, or a setting's choices with the
+/// one marked as it would be, worn while it is ([`Nav::trying`]).
+#[must_use]
+pub fn compose_rows(nav: &Nav, values: &Values, status: &Status, look: Look) -> (Glass, Short) {
+    let Some((rows, at)) = nav.rows() else { return Sheet::new(look).done() };
+    let tried = nav.trying(values.tuning);
+    let look = Look { under: look.under, ..Look::of(&tried, look.side, look.locale) };
+    match nav.page() {
+        Page::Edit(_, Setting::Face) => compose_choosing(tried.face(), status, look),
+        Page::Edit(scope, setting) => compose_edit(scope, setting, at, &values.tuning, look),
+        up => compose_list(up, &rows, at, values, look),
+    }
+}
+
 /// `rows` of the list `up` with the one at `marked` chosen.
 #[must_use]
 pub fn compose_list(up: Page, rows: &[Item], marked: usize, values: &Values, look: Look) -> (Glass, Short) {
     let Some(&row) = rows.get(marked) else { return Sheet::new(look).done() };
     let locale = look.locale;
-    let does = match row {
-        Item::Mode(_) => Icon::Next,
-        Item::UseDefault(_) | Item::Choice(..) | Item::Radio | Item::Pairing => Icon::Accept,
-        Item::Open(_) | Item::Sport(_) | Item::Setting(..) => Icon::Open,
+    let does = match row.selects(&values.tuning) {
+        Selects::Opens(_) => Icon::Open,
+        Selects::Steps(_) => Icon::Next,
+        Selects::Takes(_) | Selects::Radio | Selects::Pairing => Icon::Accept,
     };
     choose(&Choosing {
         place: place(up),
@@ -280,12 +365,16 @@ pub fn compose_edit(scope: Scope, s: Setting, on: usize, tuning: &Tuning, look: 
             locale.message(l, choice(s, default)).map(|()| true)
         },
     }, look);
-    if d.free() {
+    let cost = d.choice(draft).cost_ua;
+    // Large text has room for one line, and "not measured" alone would not say of what.
+    if d.free() || look.large && cost.is_none() {
         return sheet.done();
     }
     let how = (sheet.edge(), sheet.base());
-    sheet.line(SMALL, BATTERY, how, |l| locale.message(l, Msg::TuningBattery));
-    sheet.line(SMALL, COST, how, |l| match d.choice(draft).cost_ua {
+    if !look.large {
+        sheet.line(SMALL, BATTERY, how, |l| locale.message(l, Msg::TuningBattery));
+    }
+    sheet.line(SMALL, COST, how, |l| match cost {
         Some(ua) => locale.message(l, Msg::TuningCost { ua }),
         None => locale.message(l, Msg::TuningNotMeasured),
     });

@@ -23,17 +23,19 @@ Integers are little endian.
 | 25 | 1 | Zero |
 | 26 | 4 | The GATT table every bond was last told of, `wrist_bluenrg2::gatt::fingerprint` |
 | 30 | 2 | Zero |
-| 32 | 16 | The settings, `Tuning::encode`: every sport's, then each sport's for GPS, a half-byte a setting, the low half first: its choice's place, from 1, or 0 where it changes nothing |
-| 48 | 8 | `SETDONE!` |
-| 56 | 4 | CRC-32/ISO-HDLC over bytes 0–47 (`wrist_flash::plan::crc32`) |
-| 60 | 4 | Complement of the CRC |
+| 32 | 18 | The settings, `Tuning::encode`: every sport's, then each sport's for GPS, a half-byte a setting, the low half first: its choice's place, from 1, or 0 where it changes nothing |
+| 50 | 30 | Each sport's screens in the wearer's order, `Screens::encode`: a half-byte a screen, its number, 0 after the last; all 0 for a sport left as it is supplied |
+| 80 | 8 | `SETDONE!` |
+| 88 | 4 | CRC-32/ISO-HDLC over bytes 0–79 (`wrist_flash::plan::crc32`) |
+| 92 | 4 | Complement of the CRC |
 
 The last quad-word is programmed last, then the whole record is read back. A record is used
-only when its envelope, CRC and every field are canonical. Another version is not a record:
-change `VERSION` with the format, and a watch with the old one starts from what the
-caller gives. A field
-that reads as its default when zero, as the wear does, extends the format without a new
-version: older records read the same, and older firmware refuses a record that sets it.
+only when its envelope, CRC and every field are canonical, but for a sport's screens: one
+the sport has not is left out, and the rest of the record stands. Another version is not a
+record: change `VERSION` with the format, and a watch with the old one starts from what the
+caller gives. A field that reads as its default when zero, as the wear does, extends the
+format without a new version: older records read the same, and older firmware refuses a
+record that sets it. A screen it does not know it only leaves out.
 
 ## Recovery and writes
 

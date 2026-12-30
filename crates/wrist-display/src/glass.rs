@@ -1,6 +1,7 @@
 //! The watch's pages, as bytes for the panel driver.
 
 pub mod alarms;
+pub mod art;
 mod blit;
 pub mod bluetooth;
 pub mod dump;

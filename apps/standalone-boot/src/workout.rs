@@ -66,7 +66,7 @@ impl Session {
     }
 
     fn activity(&self) -> Activity {
-        self.progress.activity(crate::ble::strap() != Strap::Off)
+        self.progress.activity(crate::ble::strap() != Strap::Off, crate::settings::tuning().screens())
     }
 
     fn ended(&self, elapsed: u32) -> Ended {

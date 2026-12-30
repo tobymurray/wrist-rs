@@ -1,6 +1,8 @@
 use wrist_flash::nor::fake::{FakeError, FakeFlash, Tear};
 use wrist_flash::plan::crc32;
 use wrist_logic::pages::Kind;
+use wrist_logic::screens::Chosen;
+use wrist_logic::workout::{screen_word, Activity};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::WearOrientation;
 use wrist_settings::{Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS, VERSION};
@@ -188,6 +190,33 @@ fn invalid_fields_with_valid_crc_are_rejected() {
     }
 }
 
+/// A later image may give a sport other screens than the one that wrote the record.
+#[test]
+fn a_list_of_screens_the_sport_has_not_costs_nothing_else() {
+    let kept = |list: [u8; 4]| {
+        let mut f = FakeFlash::new(2, 1);
+        let mut s = recover(&mut f);
+        let mut p = preference(1);
+        p.tuning.apply(Change::Screens(Kind::Cardio, Chosen::named(Kind::Cardio, ["clock", "lap"].into_iter()).unwrap()));
+        save(&mut s, &mut f, p).unwrap();
+        assert_eq!(f.raw(0, 3).unwrap()[2], 0x26, "Cardio's");
+        rewrite(&mut f, 0, 0, |b| b[50..54].copy_from_slice(&list));
+        let s = recover(&mut f);
+        assert_eq!((s.damaged(), s.value().strap), (0, p.strap));
+        assert_eq!(s.value().tuning.value(Scope::Sport(Kind::Cardio), Setting::Horizon), p.tuning.value(Scope::Sport(Kind::Cardio), Setting::Horizon));
+        s.value().tuning.screens().shown(Kind::Cardio).to_vec()
+    };
+    let own = Activity::screens(Kind::Cardio);
+    let number = |word| own.iter().find(|&&id| screen_word(id) == word).unwrap().0.to_le_bytes()[0];
+    let (clock, lap) = (number("clock"), number("lap"));
+    assert_eq!(kept([lap << 4 | clock, 15, 0, 0]).iter().map(|&id| screen_word(id)).collect::<Vec<_>>(), ["clock", "lap"]);
+    let mut whole = [0; 4];
+    for (at, id) in own.iter().enumerate() {
+        whole[at / 2] |= id.0.to_le_bytes()[0] << (4 * (at % 2));
+    }
+    assert_eq!(kept(whole), own);
+}
+
 #[test]
 fn every_wear_survives_a_restart_and_only_a_change_writes() {
     let mut f = FakeFlash::new(2, 1);
@@ -260,16 +289,20 @@ fn golden_record_has_a_stable_byte_envelope() {
     let mut tuning = Tuning::default();
     tuning.apply(Change::Set(Scope::Every, Setting::Route, 1));
     tuning.apply(Change::Set(Scope::Sport(Kind::Cardio), Setting::Horizon, 0));
+    tuning.apply(Change::Screens(Kind::Cardio, Chosen::named(Kind::Cardio, ["clock", "lap"].into_iter()).unwrap()));
     save(&mut s, &mut f, Preferences { radio: true, tuning, ..Preferences::default() }).unwrap();
-    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(f.raw(0, 1).unwrap(), b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    // GPS on for every sport, and the horizon's first choice for Cardio.
-    assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    let crc = crc32(&[0, 1, 2].map(|q| *f.raw(0, q).unwrap()).concat());
+    // GPS on for every sport, and the horizon's first choice for Cardio; then Cardio's
+    // screens, its clock (6) and its lap (2).
+    assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 3).unwrap(), b"\x00\x00\x26\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 4).unwrap(), &[0; 16]);
+    let crc = crc32(&[0, 1, 2, 3, 4].map(|q| *f.raw(0, q).unwrap()).concat());
     let mut tail = *b"SETDONE!\0\0\0\0\0\0\0\0";
     tail[8..12].copy_from_slice(&crc.to_le_bytes());
     tail[12..].copy_from_slice(&(!crc).to_le_bytes());
-    assert_eq!(f.raw(0, 3).unwrap(), &tail);
+    assert_eq!(f.raw(0, 5).unwrap(), &tail);
 }
 
 #[test]
@@ -432,12 +465,19 @@ fn a_record_this_version_reads_wins_over_the_note() {
     assert_eq!(Store::recover(&mut f, noted).value(), preference(1));
 }
 
-/// A record keeps a setting and its choice by their places, so any change to these needs a new
-/// [`VERSION`], but for a setting's new choices after its others.
+/// A record keeps a setting, its choice, a sport and a screen by their numbers, so any change to
+/// these needs a new [`VERSION`], but for what is added after the others.
 #[test]
 fn a_saved_choice_is_still_the_one_it_was() {
     let mut places = Setting::ALL;
     places.sort_by_key(|s| *s as usize);
     let words: Vec<_> = places.iter().map(|s| s.definition().choices.iter().map(|c| c.word).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!((VERSION, words.join("; ").as_str()), (5, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220"));
+    assert_eq!((VERSION, words.join("; ").as_str()), (6, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220; rail horizon swiss; dark white; coral distinct; normal large"));
+    let mut sports = Kind::ALL.map(|k| (k as usize, k.word()));
+    sports.sort_unstable();
+    assert_eq!(sports, [(0, "cardio"), (1, "running"), (2, "squash"), (3, "volleyball"), (4, "rowing")]);
+    let mut screens: Vec<_> = Kind::ALL.iter().flat_map(|&k| Activity::screens(k)).map(|&id| (id.0, screen_word(id))).collect();
+    screens.sort_unstable();
+    screens.dedup();
+    assert_eq!(screens, [(1, "overview"), (2, "lap"), (3, "pace"), (4, "heart"), (5, "distance"), (6, "clock"), (7, "laps"), (8, "route")]);
 }

@@ -339,6 +339,20 @@ fn the_picker_keeps_the_layout_whatever_a_sensor_is_called() {
     }
 }
 
+/// A strip that does not count a list's rows leaves its neighbours to say there are more.
+#[test]
+fn large_text_still_says_there_are_other_rows() {
+    let look = Look { large: true, ..look() };
+    let heard = [row("Polar H10 1234", false), row("Polar H10 5678", false)];
+    assert!(words(&compose_picker(&Picker::window(&heard, 0, PickerScan::Done), look)).contains(&"Polar H10 5678"));
+    let alarm = Alarm::new(7, 0, Days::EVERY_DAY).unwrap();
+    assert!(words(&compose_alarm_editor(&View::List(Rows::list(&among(alarm), ListRow::At(alarm.at)), None), look)).contains(&"07:01 daily"));
+    let days = |days| compose_alarm_editor(&View::Setting(Draft { of: None, at: 420, days, field: Field::Days }), look);
+    let page = days(Days::WEEKDAYS);
+    assert!(words(&page).contains(&"daily") && words(&page).contains(&"Sat-Sun"));
+    assert!(days(Days::from_bits(5).unwrap()).0.lines().any(|l| l.text() == "3"), "with none either side, the step");
+}
+
 /// What tells two straps of one make apart is always read whole.
 #[test]
 fn a_straps_number_is_whole_under_the_cursor() {
@@ -447,8 +461,8 @@ fn the_system_pages_and_the_restart_keep_the_layout() {
 fn repainting_from_page_to_page_leaves_what_a_whole_render_draws() {
     let white = Scheme::ALL[0].white();
     let mut frames = Vec::new();
-    for (scheme, side) in [(Scheme::ALL[0], SIDES[0]), (&white, SIDES[1])] {
-        let look = Look { scheme, side, locale: &EN_GB, under: false };
+    for (scheme, side) in [(*Scheme::ALL[0], SIDES[0]), (white, SIDES[1])] {
+        let look = Look { scheme, side, locale: &EN_GB, under: false, large: false };
         frames.extend(session().into_iter().map(|s| compose_sensor(&Sensor::of(&core(s)), AT, look).0));
         frames.extend(alarm_pages(Alarm { at: 425, on: true, days: Days::ONCE }, look).into_iter().map(|p| p.0));
         frames.extend(phones().map(|phone| compose_bluetooth(&Bluetooth { phone, ..LINKED }, OnBluetooth::Rows(0), look).0));

@@ -1,5 +1,6 @@
-//! A workout's screens as they usually look, dark and light and worn on either wrist: the
-//! pictures `examples/workouts.rs` writes, and the sums `drawn/workout.txt` keeps of them.
+//! A workout's screens as they usually look, dark and light, worn on either wrist and in large
+//! text: the pictures `examples/workouts.rs` writes, and the sums `drawn/workout.txt` keeps of
+//! them.
 
 use std::num::NonZeroU8;
 
@@ -12,9 +13,10 @@ use wrist_display::l10n::Clock;
 use wrist_logic::app::{Key, ScreenId, Visit};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
+use wrist_logic::screens::Chosen;
 use wrist_logic::workout::{Activity, Command, Ended, EndedBy, Far, Laps, Loss, Offer, Refusal, RowerState, route::{Route, Sketch}, CLOCK, HEART, LAP, LAPS, ROUTE, RUN, WHOLE};
 
-pub const RUNNING: Activity = Activity { kind: Kind::Running, paused: false, heart: true, far: true, laps: true, route: true };
+pub const RUNNING: Activity = Activity { kind: Kind::Running, paused: false, heart: true, far: true, laps: true, route: true, chosen: Chosen::NONE };
 const FIX: Option<Gnss> = Some(Gnss::Fixed { sats: NonZeroU8::new(9) });
 
 /// A lap of a park.
@@ -80,8 +82,8 @@ pub fn shown() -> Vec<(String, Glass)> {
     let row_with = |offer| Ready { kind: Kind::Rowing, offer, gps: None, ..ready };
     let white = Scheme::ALL[0].white();
     let mut all = Vec::new();
-    for (name, scheme, side) in [("dark", Scheme::ALL[0], Side::Right), ("light", &white, Side::Right), ("left", Scheme::ALL[0], Side::Left)] {
-        let look = Look { scheme, side, locale: &EN_GB, under: true };
+    for (name, scheme, side, large) in [("dark", *Scheme::ALL[0], Side::Right, false), ("light", white, Side::Right, false), ("left", *Scheme::ALL[0], Side::Left, false), ("large", *Scheme::ALL[0], Side::Right, true)] {
+        let look = Look { scheme, side, locale: &EN_GB, under: true, large };
         let readies = [
             ("start, finding GPS", ready),
             ("start", Ready { gps: FIX, ..ready }),

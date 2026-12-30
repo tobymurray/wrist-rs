@@ -928,6 +928,9 @@ class Gate:
             whole(lambda: left_alone([('Down', page) for page in cycle], 'battery', 30, 'the charge, its level and on USB'))
             whole(lambda: left_alone(about, 'about', 60,
                                      f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}'))
+            whole(lambda: self.ask(8, 'Up twice, Select, Up three times, Select twice: a face with its name over it, Down shows the other two in turn, '
+                                      'and holding Back returns to the face worn before?', console.unbroken))
+            whole(lambda: self.ask(8, 'Up twice, Select, Up three times, Select, Down: on ground, Select turns the watch white, and again dark?', console.unbroken))
             whole(alarm)
             start = whole(started)
             self.check(8, start is not None and start < began, 'the watch did not restart during the presses')

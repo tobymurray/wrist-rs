@@ -8,13 +8,15 @@ use core::ops::Range;
 
 use incised_text::faces as shared;
 use wrist_logic::pages::LogicalButton;
+use wrist_logic::tuning::{TextSize, Tuning};
 use wrist_logic::workout::route::{Sketch, WIDE};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 
+use crate::glass::art::{Art, Trace};
 use crate::glass::icons::{self, Icon};
 use crate::glass::pages::Short;
 use crate::glass::scheme::{self, Paint, Place, Scheme};
-use crate::glass::text::{ink_width, ink_rows, within, Across, Fill, Font, Glass, Line, Overflow, Trace};
+use crate::glass::text::{ink_width, ink_rows, within, Across, Fill, Font, Glass, Line, Overflow};
 use crate::glass::{faces, HEIGHT, WIDTH};
 use crate::l10n::{Locale, Msg, Sink};
 
@@ -53,6 +55,8 @@ pub const LARGE: Font = Font::new(&faces::ATKINSON_EXTRABOLD_76_FIGURES);
 pub const CLOCK: Font = Font::new(&faces::ATKINSON_EXTRABOLD_54_CLOCK);
 /// A second figure, in the narrower rows over and under the first.
 pub const SECOND: Font = Font::new(&faces::ATKINSON_EXTRABOLD_40_CLOCK);
+/// Words, for a wearer who asked for large ones.
+pub const BIG: Font = Font::new(&faces::ATKINSON_EXTRABOLD_35_ASCII);
 /// Words, and the least for anything read while moving.
 pub const TITLE: Font = Font { face: &shared::ATKINSON_BOLD_28_LATIN, figures: &shared::ATKINSON_BOLD_28_FIGURES };
 /// Words beside a larger line, and those too long for [`TITLE`].
@@ -60,7 +64,7 @@ pub const NEAR: Font = Font::new(&shared::ATKINSON_BOLD_23_LATIN);
 /// The least for anything.
 pub const SMALL: Font = Font::new(&shared::ATKINSON_BOLD_20_ASCII);
 /// Every size, the largest first.
-pub const FONTS: [Font; 7] = [HUGE, LARGE, CLOCK, SECOND, TITLE, NEAR, SMALL];
+pub const FONTS: [Font; 8] = [HUGE, LARGE, CLOCK, SECOND, BIG, TITLE, NEAR, SMALL];
 
 /// The side Select and Back are on, as the wearer sees the watch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,18 +87,38 @@ impl Side {
 /// How a screen looks, whatever it shows.
 #[derive(Clone, Copy)]
 pub struct Look<'a> {
-    pub scheme: &'a Scheme,
+    pub scheme: Scheme,
     pub side: Side,
     pub locale: &'a Locale,
     /// Back goes to a page under this one, which its heading's arrow says, and not to the face.
     pub under: bool,
+    /// Words a size larger where there is room, and fewer of them.
+    pub large: bool,
 }
 
 impl<'a> Look<'a> {
     /// The default, with Select and Back on `side`.
     #[must_use]
     pub const fn new(side: Side, locale: &'a Locale) -> Self {
-        Self { scheme: &scheme::CORAL, side, locale, under: false }
+        Self { scheme: scheme::CORAL, side, locale, under: false, large: false }
+    }
+
+    /// The wearer's.
+    #[must_use]
+    pub fn of(tuning: &Tuning, side: Side, locale: &'a Locale) -> Self {
+        let large = match tuning.text() {
+            TextSize::Normal => false,
+            TextSize::Large => true,
+        };
+        Self { scheme: Scheme::of(tuning), large, ..Self::new(side, locale) }
+    }
+
+    /// `font`, or for large text the size over it; figures have none.
+    #[must_use]
+    pub fn sized(&self, font: Font) -> Font {
+        const WORDS: [Font; 4] = [SMALL, NEAR, TITLE, BIG];
+        let over = WORDS.iter().position(|f| f.same(&font)).and_then(|at| WORDS.get(at + 1));
+        over.copied().filter(|_| self.large).unwrap_or(font)
     }
 }
 
@@ -202,7 +226,9 @@ impl<'a> Sheet<'a> {
 
     fn takes(&self, font: Font, baseline: i32, across: Across, (line, pushed): &Pushed) -> bool {
         let (room, margin) = self.room(across);
-        pushed.is_ok() && within(&font, baseline, across, line, (&room, margin))
+        // Words with a letter the largest lack are a size smaller.
+        let whole = |c: char| font.figures.glyph(c).is_some() || !font.same(&BIG);
+        pushed.is_ok() && line.as_str().chars().all(whole) && within(&font, baseline, across, line, (&room, margin))
     }
 
     /// The middle for text `wide` on the strip: its axis, or as far past it as keeps wide text off the
@@ -221,7 +247,14 @@ impl<'a> Sheet<'a> {
 
     /// The line `f` pushes, on `baseline`.
     pub fn line(&mut self, font: Font, baseline: i32, how: (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-        self.put(font, baseline, how, &pushed(f));
+        self.put_sized(font, |_| baseline, how, &pushed(f));
+    }
+
+    /// `line` in the size over `font` for large text, where it fits, else in `font`.
+    fn put_sized(&mut self, font: Font, baseline: impl Fn(Font) -> i32, how: (Across, Paint), line: &Pushed) {
+        let large = self.look.sized(font);
+        let font = if self.look.large && self.takes(large, baseline(large), how.0, line) { large } else { font };
+        self.put(font, baseline(font), how, line);
     }
 
     fn put(&mut self, font: Font, baseline: i32, (across, paint): (Across, Paint), (line, pushed): &Pushed) {
@@ -235,8 +268,11 @@ impl<'a> Sheet<'a> {
     /// [`Sheet::line`] with its ink's middle on row `middle`.
     pub fn centred(&mut self, font: Font, middle: i32, how: (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
         let line = pushed(f);
-        let rows = ink_rows(&font, &line.0);
-        self.put(font, middle - i32::midpoint(rows.start, rows.end), how, &line);
+        let baseline = |font| {
+            let rows = ink_rows(&font, &line.0);
+            middle - i32::midpoint(rows.start, rows.end)
+        };
+        self.put_sized(font, baseline, how, &line);
     }
 
     /// [`Sheet::centred`] on the strip.
@@ -276,13 +312,14 @@ impl<'a> Sheet<'a> {
     }
 
     /// [`Sheet::fitted`], its baseline by the font it is in.
-    pub fn fitted_on(&mut self, fonts: &[Font], baseline: fn(Font) -> i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+    pub fn fitted_on(&mut self, fonts: &[Font], baseline: impl Fn(Font) -> i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
         self.put_fitted(fonts, &baseline, paint, &pushed(f));
     }
 
     fn put_fitted(&mut self, fonts: &[Font], baseline: &dyn Fn(Font) -> i32, paint: Paint, line: &Pushed) {
         let edge = self.edge();
-        let font = fonts.iter().find(|&&font| self.takes(font, baseline(font), edge, line)).or(fonts.last()).copied().unwrap_or(SMALL);
+        let first = fonts.first().filter(|_| self.look.large).map(|&font| self.look.sized(font));
+        let font = first.iter().chain(fonts).find(|&&font| self.takes(font, baseline(font), edge, line)).or(fonts.last()).copied().unwrap_or(SMALL);
         self.put(font, baseline(font), (edge, paint), line);
     }
 
@@ -313,28 +350,37 @@ impl<'a> Sheet<'a> {
     /// counts.
     pub fn figure(&mut self, over: impl FnOnce(&mut Line) -> Result<(), Overflow>, f: impl FnOnce(&mut Line) -> Result<(), Overflow>, caption: Msg) {
         self.fitted(&[TITLE, NEAR, SMALL], OVER, self.paint, over);
-        self.figure_band(&[LARGE], f, caption);
+        self.put_figure(&[LARGE], &pushed(f), caption, (74..166, 156));
     }
 
-    /// The figure `f` pushes in the first of `fonts` it fits in, on a band with what it counts.
+    /// The figure `f` pushes in the first of `fonts` it fits in, on a band with what it counts; the
+    /// band is taller for large text, whose screen has no line over it.
     pub fn figure_band(&mut self, fonts: &[Font], f: impl FnOnce(&mut Line) -> Result<(), Overflow>, caption: Msg) {
-        const BAND: Range<i32> = 74..166;
-        const CAPTION: i32 = 156;
+        self.put_figure(fonts, &pushed(f), caption, if self.look.large { (66..172, 161) } else { (74..166, 156) });
+    }
+
+    /// On the rows `band`, what it counts on the baseline `under`.
+    fn put_figure(&mut self, fonts: &[Font], figure: &Pushed, caption: Msg, (band, under): (Range<i32>, i32)) {
         /// A smaller figure stands as far from the band's edge above as the largest does.
         fn baseline(font: Font) -> i32 {
             const FIGURE: i32 = 134;
             FIGURE - (tall(LARGE) - tall(font)) / 2
         }
         let (paint, locale) = (self.paint.reversed(), self.look.locale);
-        self.band(self.free(), BAND, paint);
-        self.fitted_on(fonts, baseline, paint, f);
-        self.fitted(&[SMALL], CAPTION, paint, |l| locale.message(l, caption));
+        self.band(self.free(), band, paint);
+        self.put_fitted(fonts, &baseline, paint, figure);
+        self.fitted(&[SMALL], under, paint, |l| locale.message(l, caption));
+    }
+
+    /// `art` over the bands and under the lines.
+    pub const fn art(&mut self, art: Art) {
+        self.glass.put_art(art);
     }
 
     /// `sketch` from row `top` down, on the text's edge, over the bands and under the lines.
     pub fn trace(&mut self, sketch: Sketch, top: i32, paint: Paint) {
         let left = self.beside_edge(WIDE.into());
-        self.glass.draw_trace(Trace { sketch, at: (left, top), colour: paint.ink });
+        self.art(Art::Trace(Trace { sketch, at: (left, top), colour: paint.ink }));
     }
 
     /// The first column of something `wide` that starts or ends at the text's edge.

@@ -1,5 +1,6 @@
 use wrist_logic::power::ChargeNow;
 use wrist_display::glass::face::compose_face;
+use wrist_logic::tuning::Worn;
 use wrist_display::glass::system::compose_about;
 use wrist_display::glass::pages::{compose_battery, render, About, Clock, Date, Status, EN_GB};
 use wrist_display::glass::stress::{compose_stress, Stress};
@@ -18,7 +19,7 @@ fn glass(h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
         soc_pct,
         ..Status::default()
     };
-    compose_face(&status, LOOK).0
+    compose_face(Worn::Rail, &status, LOOK).0
 }
 
 fn pixels(g: &Glass) -> Vec<u8> {
@@ -53,7 +54,7 @@ fn a_partial_redraw_is_the_full_redraw() {
     frames.push(glass(0, 0, 30, Some(100)));
     frames.extend((0..=u8::MAX).map(|pct| glass(23, 59, 30, Some(pct))));
     frames.push(glass(23, 59, 30, None));
-    frames.push(compose_face(&Status::default(), LOOK).0);
+    frames.push(compose_face(Worn::Rail, &Status::default(), LOOK).0);
     frames.push(compose_battery(ChargeNow::of(87), Some(false), Some((2, 3)), Look::new(Side::Right, &EN_GB)).0);
     frames.push(compose_battery(ChargeNow::of(100), Some(true), Some((2, 3)), Look::new(Side::Left, &EN_GB)).0);
     frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, LOOK).0);

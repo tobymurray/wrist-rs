@@ -7,6 +7,7 @@ pub use wrist_workout::Loss;
 
 use crate::app::{App, Came, Does, Go, Key, ScreenId, Visit, MENU_WAITS_MS};
 use crate::pages::{Kind, LogicalButton, Press, Target, READ_MS};
+use crate::screens::{Chosen, Screens};
 pub use wrist_workout::route;
 use wrist_workout::record::{LapBy, Plan};
 pub use wrist_workout::track::{average_s_km, AUTO_LAP_M};
@@ -33,6 +34,27 @@ pub const CLOCK: ScreenId = ScreenId(6);
 pub const LAPS: ScreenId = ScreenId(7);
 pub const ROUTE: ScreenId = ScreenId(8);
 
+const WORDS: [(ScreenId, &str); 8] =
+    [(OVERVIEW, "overview"), (LAP, "lap"), (RUN, "pace"), (HEART, "heart"), (WHOLE, "distance"), (CLOCK, "clock"), (LAPS, "laps"), (ROUTE, "route")];
+
+/// A screen's word on the console.
+#[must_use]
+pub const fn screen_word(id: ScreenId) -> &'static str {
+    let mut at = 0;
+    while at < WORDS.len() {
+        if WORDS[at].0.0 == id.0 {
+            return WORDS[at].1;
+        }
+        at += 1;
+    }
+    "unknown"
+}
+
+#[must_use]
+pub fn screen_named(word: &str) -> Option<ScreenId> {
+    WORDS.iter().find(|(_, w)| *w == word).map(|&(id, _)| id)
+}
+
 /// A recording as its screens and menu go by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each is its own screen, there or not")]
@@ -47,20 +69,26 @@ pub struct Activity {
     pub laps: bool,
     /// It records a route.
     pub route: bool,
+    /// The screens the wearer chose for the sport.
+    pub chosen: Chosen,
 }
 
 impl Activity {
     /// One of `kind` with nothing measured yet.
     #[must_use]
     pub const fn new(kind: Kind) -> Self {
-        Self { kind, paused: false, heart: false, far: false, laps: false, route: false }
+        Self { kind, paused: false, heart: false, far: false, laps: false, route: false, chosen: Chosen::NONE }
     }
 
-    /// The screens Up and Down go round for `kind`, those there is nothing for now included.
-    const fn screens(kind: Kind) -> &'static [ScreenId] {
+    /// The screens Up and Down go round for `kind` until others are chosen, those there is nothing
+    /// for now included.
+    #[must_use]
+    pub const fn screens(kind: Kind) -> &'static [ScreenId] {
         match kind {
-            Kind::Running | Kind::Rowing => &[RUN, LAP, LAPS, HEART, WHOLE, ROUTE, CLOCK],
-            Kind::Cardio | Kind::Squash | Kind::Volleyball => &[OVERVIEW, LAP, LAPS, WHOLE, ROUTE, CLOCK],
+            Kind::Running => &[RUN, LAP, LAPS, HEART, WHOLE, ROUTE, CLOCK],
+            Kind::Rowing => &[RUN, LAP, LAPS, HEART, WHOLE, CLOCK],
+            Kind::Cardio => &[OVERVIEW, LAP, LAPS, WHOLE, ROUTE, CLOCK],
+            Kind::Squash | Kind::Volleyball => &[OVERVIEW, LAP, LAPS, CLOCK],
         }
     }
 }
@@ -79,8 +107,14 @@ impl App for Activity {
             }
     }
 
+    /// Those chosen, or the sport's own: with nothing to show on any chosen but laps, the sport's
+    /// first is before them, as only a screen has the menu that ends a recording.
     fn order(&self, at: usize) -> Option<ScreenId> {
-        Self::screens(self.kind).get(at).copied()
+        let chosen = self.chosen.or_own(self.kind);
+        if chosen.iter().any(|&id| id != LAPS && self.has(id)) {
+            return chosen.get(at).copied();
+        }
+        Self::screens(self.kind).iter().take(1).chain(chosen).nth(at).copied()
     }
 
     fn key(&self, _: ScreenId, key: Key) -> Option<Does<Command>> {
@@ -290,11 +324,13 @@ impl Progress {
         self.laps.mark(self.timer.runs_s(elapsed_s), metres, by);
     }
 
-    /// As its screens go by it, a `strap` chosen or not.
+    /// As its screens go by it, a `strap` chosen or not, and the wearer's own order of them from
+    /// `screens`.
     #[must_use]
-    pub const fn activity(&self, strap: bool) -> Activity {
+    pub const fn activity(&self, strap: bool, screens: &Screens) -> Activity {
         let kind = self.plan.kind();
-        Activity { kind, paused: self.paused(), heart: strap || kind.records_rower(), far: self.measures(), laps: self.laps.marked > 0, route: self.plan.gps() }
+        let chosen = screens.list(kind);
+        Activity { kind, paused: self.paused(), heart: strap || kind.records_rower(), far: self.measures(), laps: self.laps.marked > 0, route: self.plan.gps(), chosen }
     }
 
     /// `metres` is `None` if none were measured.
@@ -778,7 +814,7 @@ mod tests {
     const KIND: &Activity = &of(Kind::Cardio);
 
     const fn of(kind: Kind) -> Activity {
-        Activity { kind, paused: false, heart: true, far: true, laps: true, route: true }
+        Activity { kind, paused: false, heart: true, far: true, laps: true, route: true, chosen: Chosen::NONE }
     }
 
     /// The room a warning showing at `now` gives.
@@ -795,6 +831,16 @@ mod tests {
 
     fn screen(p: Page, now: u64) -> ScreenId {
         p.visit(ID).unwrap().up(KIND, now).unwrap().screen
+    }
+
+    #[test]
+    fn every_screen_has_a_word_of_its_own() {
+        for id in (1..=u16::try_from(WORDS.len()).unwrap()).map(ScreenId) {
+            assert_eq!(screen_named(screen_word(id)), Some(id));
+            assert!(!["unknown", "default", "screens", ""].contains(&screen_word(id)), "{id:?}");
+        }
+        assert_eq!((screen_word(ScreenId(99)), screen_named("unknown")), ("unknown", None));
+        assert!(Kind::ALL.iter().flat_map(|&k| Activity::screens(k)).all(|&id| screen_word(id) != "unknown"));
     }
 
     #[test]
@@ -1071,18 +1117,18 @@ mod tests {
     #[test]
     fn a_recording_comes_to_its_time_distance_and_laps() {
         let mut run = Progress::new(Plan::new(Kind::Running, true));
-        assert_eq!(run.activity(false), Activity { far: true, route: true, ..Activity::new(Kind::Running) });
+        assert_eq!(run.activity(false, &Screens::SUPPLIED), Activity { far: true, route: true, ..Activity::new(Kind::Running) });
         assert!(!run.laps_itself(999) && run.laps_itself(1_000));
         assert!(!Progress::new(Plan::new(Kind::Running, false)).laps_itself(1_000), "without GPS");
         run.lap(300, 1_000, LapBy::Distance);
         run.pause(400);
-        assert_eq!(run.activity(true), Activity { paused: true, ..of(Kind::Running) });
+        assert_eq!(run.activity(true, &Screens::SUPPLIED), Activity { paused: true, ..of(Kind::Running) });
         run.resume(460);
         assert_eq!(run.ended(500, Some(1_300)), Ended { kind: Kind::Running, far: Far { s: 440, m: Some(1_300) }, laps: 1 });
         assert_eq!(run.ended(500, None).far, Far { s: 440, m: None }, "it never had a fix");
         assert_eq!((run.laps().last_s(), run.plan().gps(), run.paused()), (Some(300), true, false));
         let row = Progress::new(Kind::Rowing.into());
-        assert_eq!(row.activity(false), Activity { heart: true, far: true, ..Activity::new(Kind::Rowing) }, "the machine may have a belt");
+        assert_eq!(row.activity(false, &Screens::SUPPLIED), Activity { heart: true, far: true, ..Activity::new(Kind::Rowing) }, "the machine may have a belt");
         assert_eq!(Progress::new(Kind::Cardio.into()).far(9, 0), Far { s: 9, m: None });
     }
 
@@ -1267,6 +1313,17 @@ mod tests {
         assert_eq!(shown(&Activity { heart: false, ..run }), [RUN, LAP, WHOLE, CLOCK].map(|id| id.0));
         assert_eq!(shown(&Activity { heart: false, far: false, ..run }), [RUN, LAP, CLOCK].map(|id| id.0));
         assert_eq!(shown(&Activity { laps: true, ..run }), [RUN, LAP, LAPS, HEART, WHOLE, CLOCK].map(|id| id.0));
+        let mut screens = crate::screens::Screens::default();
+        screens.set(Kind::Running, &[ROUTE, HEART, RUN]);
+        let theirs = Activity { route: true, chosen: screens.list(Kind::Running), ..run };
+        assert_eq!(shown(&theirs), [ROUTE, HEART, RUN].map(|id| id.0));
+        assert_eq!(shown(&Activity { route: false, ..theirs }), [HEART, RUN].map(|id| id.0), "without what there is nothing for");
+        screens.set(Kind::Running, &[ROUTE]);
+        let only = Activity { chosen: screens.list(Kind::Running), ..run };
+        assert_eq!(shown(&only), [RUN.0], "and its first while there is nothing for any chosen");
+        screens.set(Kind::Running, &[LAPS]);
+        let laps = Activity { chosen: screens.list(Kind::Running), ..run };
+        assert_eq!((shown(&laps), shown(&Activity { laps: true, ..laps })), (std::vec![RUN.0], std::vec![RUN.0, LAPS.0]), "which the first lap leaves up");
         assert_eq!(shown(&Activity { route: true, ..run }), [RUN, LAP, HEART, WHOLE, ROUTE, CLOCK].map(|id| id.0));
     }
 

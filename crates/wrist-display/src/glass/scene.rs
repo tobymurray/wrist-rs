@@ -7,9 +7,11 @@ use embedded_graphics::prelude::{Point, Size};
 use embedded_graphics::primitives::Rectangle;
 use incised_text::{Face, Ink, Node, Style};
 use inscribed_disc::{Abgr2222, Surface};
+use wrist_logic::maybe::Maybe;
 
+use crate::glass::art::Art;
 use crate::glass::scheme::Paint;
-use crate::glass::text::{Fill, Fills, Glass, Trace, MAX_FILLS, MAX_GLYPHS, MAX_LINES};
+use crate::glass::text::{Fill, Fills, Glass, MAX_FILLS, MAX_GLYPHS, MAX_LINES};
 use crate::glass::{HEIGHT, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -97,7 +99,8 @@ pub struct Scene {
     lines: [Option<LineAt>; MAX_LINES],
     ground: Abgr2222,
     fills: Fills,
-    trace: Option<Trace>,
+    /// [`Maybe`], so that an empty scene is all zeros and a `static` one takes no flash.
+    art: Maybe<Art>,
 }
 
 impl Default for Scene {
@@ -114,7 +117,7 @@ impl Scene {
     #[must_use]
     pub const fn new() -> Self {
         // No page's ground, and zeros with the rest.
-        Self { glyphs: [NOTHING; MAX_GLYPHS], n: 0, lines: [None; MAX_LINES], ground: Abgr2222(0), fills: [None; MAX_FILLS], trace: None }
+        Self { glyphs: [NOTHING; MAX_GLYPHS], n: 0, lines: [None; MAX_LINES], ground: Abgr2222(0), fills: [None; MAX_FILLS], art: Maybe::Empty }
     }
 
     /// Every line of `glass`.
@@ -134,7 +137,7 @@ impl Scene {
             self.lines = [None; MAX_LINES];
             self.ground = glass.ground();
             self.fills = *glass.fills();
-            self.trace = glass.trace().copied();
+            self.art = glass.art().map_or(Maybe::Empty, |&art| Maybe::Full(art));
         }
         let (Some(placed), Some(slot)) = (glass.lines().nth(i), self.lines.get_mut(i)) else {
             return;
@@ -197,9 +200,14 @@ impl Scene {
         })
     }
 
-    /// The columns and rows of the traces that differ from `before`'s.
-    fn retraced<'a>(&'a self, before: &'a Self) -> impl Iterator<Item = (Range<i32>, Range<i32>)> + 'a {
-        [&self.trace, &before.trace].into_iter().filter(|_| self.trace != before.trace).flatten().map(crate::glass::blit::covered)
+    /// The columns and rows on which the art differs from `before`'s.
+    fn redrawn(&self, before: &Self) -> impl Iterator<Item = (Range<i32>, Range<i32>)> {
+        let parts = match (self.art.as_ref(), before.art.as_ref()) {
+            (Some(a), Some(b)) if a != b => a.moved(b).map(Some),
+            (Some(a), None) | (None, Some(a)) => [Some(a.covered()), None],
+            _ => [None, None],
+        };
+        parts.into_iter().flatten()
     }
 
     /// [`Glass::changed_columns`] between the glasses these scenes lay out.
@@ -209,7 +217,7 @@ impl Scene {
             return [true; WIDTH as usize];
         };
         let mut changed = [false; WIDTH as usize];
-        for x in self.moved(before).map(|(_, columns)| columns).chain(self.retraced(before).map(|(columns, _)| columns)).flatten().filter_map(|x| usize::try_from(x).ok()) {
+        for x in self.moved(before).map(|(_, columns)| columns).chain(self.redrawn(before).map(|(columns, _)| columns)).flatten().filter_map(|x| usize::try_from(x).ok()) {
             if let Some(c) = changed.get_mut(x) {
                 *c = true;
             }
@@ -249,8 +257,8 @@ impl Scene {
     }
 
     /// `columns` of `fb` as the glass draws there; put back only on the rows covered by a character
-    /// of this scene or of `before`, the one `fb` holds, or by a fill or a trace that differs
-    /// between them, and on every row without a `before` of the same ground.
+    /// of this scene or of `before`, the one `fb` holds, or by a fill or art that differs between
+    /// them, and on every row without a `before` of the same ground.
     pub fn repaint(
         &self,
         fb: &mut [u8],
@@ -267,7 +275,7 @@ impl Scene {
                 for (fill, _) in self.moved(before) {
                     rows.mark(fill.rows.0..fill.rows.1);
                 }
-                for (_, covered) in self.retraced(before) {
+                for (_, covered) in self.redrawn(before) {
                     rows.mark(covered);
                 }
                 before.cover(&columns, &mut rows);
@@ -281,8 +289,8 @@ impl Scene {
                 let within = |a: &Range<i32>, b: (i32, i32)| a.start.max(b.0)..a.end.min(b.1);
                 crate::glass::blit::fill(fb, within(&run, f.rows), within(&columns, f.columns), f.colour.0);
             }
-            if let Some(t) = &self.trace {
-                crate::glass::blit::trace(fb, t, &run, &columns);
+            if let Some(art) = self.art.as_ref() {
+                art.draw(fb, &run, &columns);
             }
         }
         for at in self.lines.iter().flatten() {

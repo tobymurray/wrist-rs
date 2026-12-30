@@ -1,6 +1,7 @@
 //! Repainting the columns that changed leaves the frame a full render draws, whatever was there.
 
 use wrist_display::glass::face::compose_face;
+use wrist_logic::tuning::Worn;
 use wrist_display::glass::pages::{render, repaint, Clock, Date, Status, EN_GB};
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::{Paint, CORAL};
@@ -21,7 +22,7 @@ fn pixels(g: &Glass) -> Vec<u8> {
 
 fn face(h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
     let status = Status { clock: Some(Clock { h, m, s: 0 }), date: Some(Date { year: 2026, month: 10, day }), soc_pct, ..Status::default() };
-    compose_face(&status, Look::new(Side::Right, &EN_GB)).0
+    compose_face(Worn::Rail, &status, Look::new(Side::Right, &EN_GB)).0
 }
 
 /// `fb` repainted from `before` to `after`, a strip of at most `widest` columns at a time, with

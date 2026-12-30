@@ -5,6 +5,10 @@ dark Bluetooth, off: 1f6648dec1054b4f
 dark Bluetooth, pairing marked: 1e6410fdae3a7d51
 dark Bluetooth, pairing open: 1fad16ac9d36298c
 dark Bluetooth: 453666bfa82dd63c
+dark Swiss, being chosen: d35310019b9f4b37
+dark Swiss, low and recording: 0c80fa1000a5f4b7
+dark Swiss, nothing known: 2132a10a43b27ed4
+dark Swiss: 383357118f80705e
 dark a chosen strap: 4b02691d2cc52500
 dark a pairing over: f71089d8de512826
 dark a pairing's digits compared: 883174fc3f3322e3
@@ -26,6 +30,8 @@ dark heart rate, no strap: b7659db74029d6ac
 dark heart rate, old: 94f25c7df4a94d05
 dark heart rate, weak: 81f709d60ba1c551
 dark heart rate: 373495c36a069233
+dark horizon at night, with news: 655575ac26bb460d
+dark horizon: afb1b5b2baf2cfcb
 dark next alarm: 24b2caf5d9f9c92e
 dark no alarm: c7e4d112e43faec7
 dark picker, an address: 9425d21f33ef64b0
@@ -36,6 +42,50 @@ dark picker, the radio off: ddd2e83345535fba
 dark restart in 3: 2a32451c13a2dfa2
 dark restarting: e3f21c05eb6c2f47
 dark worn on: 350469365ed2809d
+large Bluetooth, an old key by pairing: 7b54d0f6ae203f1f
+large Bluetooth, an old key: 3eec652655d284d6
+large Bluetooth, off by pairing: 85026ddc6e8eb4a8
+large Bluetooth, off: b5f4a8981def70c6
+large Bluetooth, pairing marked: e96c92213a3ca010
+large Bluetooth, pairing open: 20a57f0e5e71c991
+large Bluetooth: 2e9e843c8ae46219
+large Swiss, being chosen: d35310019b9f4b37
+large Swiss, low and recording: 0c80fa1000a5f4b7
+large Swiss, nothing known: 2132a10a43b27ed4
+large Swiss: 383357118f80705e
+large a chosen strap: 436031b17f7c1827
+large a pairing over: 87664a39f6698abe
+large a pairing's digits compared: f9ccf4dcbced1d81
+large a pairing's digits to type: 94369f457ffc6c07
+large about: 26d83a4462be5baf
+large alarm ringing: b73d198ffb0e9f79
+large alarms, one marked: 5972292bdc7c5884
+large alarms: 2b2e190cc4037c45
+large an alarm chosen: 03eb746e319ebaf8
+large an alarm's days: d6b97ff0b6747ef7
+large an alarm's hour: c3c192453d0e986f
+large an alarm's minute: 4fb231edb626b68f
+large face, low and recording: 2940b3bd7d630a20
+large face, nothing known: c410fe8154a41cd8
+large face, with news: c6dd1ab546ea571b
+large face: e633627555fc6916
+large heart rate, finding one: 5cd270b3419d6be5
+large heart rate, no strap: 54f544dda2b0c9a0
+large heart rate, old: 44ce25fc30ad8472
+large heart rate, weak: 604130fe009121e8
+large heart rate: 7907065a2cd55442
+large horizon at night, with news: ab1499aa2e1537dd
+large horizon: d683fb99d1ac75db
+large next alarm: 79a00907e29899db
+large no alarm: e1a2f60813c96a1d
+large picker, an address: d35c5712c214760e
+large picker, another marked: 069d41b26536d305
+large picker, looking: 8172311080284bfc
+large picker, the chosen marked: d024e5e16321f4ef
+large picker, the radio off: d7ff1bf4dc7acbc7
+large restart in 3: ed27a9d1f0614165
+large restarting: 885e48013f9d4ccf
+large worn on: 9f10538a5a5849ae
 left Bluetooth, an old key by pairing: 79b719af4ff83e5b
 left Bluetooth, an old key: b24572aaba9d5748
 left Bluetooth, off by pairing: 478ef80935357c39
@@ -43,6 +93,10 @@ left Bluetooth, off: 91d36d29613eb395
 left Bluetooth, pairing marked: 4fe4d9060e534533
 left Bluetooth, pairing open: a62d87f5694b6bd4
 left Bluetooth: d4bd7b7c604844a0
+left Swiss, being chosen: d35310019b9f4b37
+left Swiss, low and recording: 0c80fa1000a5f4b7
+left Swiss, nothing known: 2132a10a43b27ed4
+left Swiss: 383357118f80705e
 left a chosen strap: 33afd23b37fde94c
 left a pairing over: 7ab7c27ef4ea3650
 left a pairing's digits compared: f1e492a96cf90663
@@ -64,6 +118,8 @@ left heart rate, no strap: e1f8571a9b1b6032
 left heart rate, old: f088237d5be58a41
 left heart rate, weak: 4b5b37204754c731
 left heart rate: ddebee58ed8df4db
+left horizon at night, with news: 655575ac26bb460d
+left horizon: afb1b5b2baf2cfcb
 left next alarm: 149ab2e1aba149ee
 left no alarm: e0df12ec674dde4f
 left picker, an address: 3b893d2b0c7daebc
@@ -81,6 +137,10 @@ light Bluetooth, off: f11839483bf9da81
 light Bluetooth, pairing marked: 3e18a45f62082b63
 light Bluetooth, pairing open: 68d44e6b6133e67e
 light Bluetooth: db50802df308ebd6
+light Swiss, being chosen: 8a0bf2ab61ddb577
+light Swiss, low and recording: 36f12807a92fd85f
+light Swiss, nothing known: 829ce84b2d50d3a0
+light Swiss: 6f0f0ebbea5603b6
 light a chosen strap: 67eb2cc0040def96
 light a pairing over: 7fef0e05a23a6788
 light a pairing's digits compared: 3e9acc5df4ea74f1
@@ -102,6 +162,8 @@ light heart rate, no strap: 0f764017e6161b08
 light heart rate, old: 62b93609c87ee02d
 light heart rate, weak: 0fd9f85ed1013101
 light heart rate: cc93404e55c70e63
+light horizon at night, with news: dd64cafe222f28e1
+light horizon: 3308f2ef603de8c7
 light next alarm: 706164afda866bca
 light no alarm: 5d046131c19e5177
 light picker, an address: c769294fc72b62b2

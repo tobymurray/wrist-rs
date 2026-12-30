@@ -11,10 +11,10 @@ use wrist_logic::wear::WearOrientation;
 
 use crate::journal::{Frame, Journal, Writing};
 
-pub const VERSION: u32 = 5;
-pub const RECORD_QUADS: u16 = 4;
+pub const VERSION: u32 = 6;
+pub const RECORD_QUADS: u16 = 6;
 pub const SLOTS: u16 = QUADS_PER_PAGE / RECORD_QUADS;
-const PAYLOAD: usize = 32;
+const PAYLOAD: usize = 64;
 /// Where in the payload [`Tuning::encode`]'s bytes are.
 const TUNING: core::ops::Range<usize> = 16..16 + tuning::BYTES;
 const _: () = assert!(TUNING.end <= PAYLOAD && PAYLOAD == 16 * (RECORD_QUADS as usize - 2));
@@ -63,16 +63,17 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
         table: u32::from_le_bytes(b[10..14].try_into().ok()?),
         tuning: Tuning::decode(b[TUNING].try_into().ok()?)?,
     };
-    // Only the canonical encoding of a value is a record.
-    (payload(p) == *b).then_some(p)
+    // Only the canonical encoding of a value is a record, but for the tuning, which is its own judge.
+    let mut again = payload(p);
+    again[TUNING].copy_from_slice(&b[TUNING]);
+    (again == *b).then_some(p)
 }
 
 const FRAME: Frame = Frame { magic: *MAGIC, version: VERSION };
 
 fn encode(p: Preferences, sequence: u64) -> [[u8; 16]; RECORD_QUADS as usize] {
-    let payload = payload(p);
-    let [first, second] = [0, 16].map(|at| core::array::from_fn(|i| payload[at + i]));
-    let mut record = [[0; 16], first, second, [0; 16]];
+    let mut record = [[0; 16]; RECORD_QUADS as usize];
+    record.as_flattened_mut()[16..16 + PAYLOAD].copy_from_slice(&payload(p));
     FRAME.seal(&mut record, sequence);
     record
 }

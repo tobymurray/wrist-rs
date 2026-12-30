@@ -17,15 +17,15 @@ use wrist_display::glass::pages::{
 };
 use wrist_display::glass::alarms::{compose_alarm_editor, compose_alarms};
 use wrist_display::glass::bluetooth::compose_bluetooth;
-use wrist_display::glass::face::{compose_face, compose_ringing};
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::sensor::{compose_picker, compose_sensor};
 use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
-use wrist_display::glass::lists::{compose_edit, compose_list, Values};
+use wrist_display::glass::face::{compose_face, compose_ringing};
+use wrist_display::glass::lists::{compose_rows, Values};
 use wrist_display::glass::text::{Across, Glass};
 use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, compose_under_way, Ready, Shown, UnderWay};
 use wrist_display::panel::Rotation;
-use wrist_display::glass::sheet::{Look, Sheet, Side};
+use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::Editor;
 use wrist_logic::buttons::{self, Buttons, Sampled};
 use wrist_logic::gnss::State as Gnss;
@@ -72,7 +72,7 @@ const GPS: usize = 11;
 const ROWER: usize = 12;
 const LOG: usize = 13;
 
-const SHOWN: [Page; 15] = [
+const SHOWN: [Page; <Simulator as sim::Watch>::PAGES.len()] = [
     Page::Face,
     Page::Alarms,
     Page::Battery,
@@ -87,6 +87,8 @@ const SHOWN: [Page; 15] = [
     Page::Settings,
     Page::SetUp(Scope::Sport(Sport::Cardio)),
     Page::Advanced(Scope::Sport(Sport::Cardio)),
+    Page::Display,
+    Page::Screens(Sport::Running),
     Page::Edit(Scope::Sport(Sport::Cardio), Setting::Horizon),
 ];
 
@@ -240,7 +242,7 @@ pub struct Simulator {
 
 impl sim::Watch for Simulator {
     const PAGES: &'static [&'static str] =
-        &["face", "alarms", "battery", "bluetooth", "sensor", "system", "about", "sports", "workout", "alarm-editor", "utilities", "settings", "set-up", "advanced", "edit"];
+        &["face", "alarms", "battery", "bluetooth", "sensor", "system", "about", "sports", "workout", "alarm-editor", "utilities", "settings", "set-up", "advanced", "display", "screens", "edit"];
     const CONTROLS: &'static [Control] = &[
         Control::new("charge", "Power", "Charge", Kind::Range { min: 0, max: 100, unit: "%" }),
         Control::new("usb", "Power", "On USB", Kind::Toggle),
@@ -624,6 +626,10 @@ impl Simulator {
         self.nav.tuned(self.tuning, self.fitted());
     }
 
+    fn look(&self) -> Look<'static> {
+        Look { under: self.nav.under(self.recording()).is_some(), ..Look::of(&self.tuning, Side::worn(self.wear), &EN_GB) }
+    }
+
     fn open_picker(&mut self, target: Target) {
         let mut picker = Picker::open();
         match self.phone {
@@ -907,7 +913,7 @@ impl Simulator {
     }
 
     fn activity(&self) -> Activity {
-        self.session.map_or(Activity::new(self.sport()), |s| s.progress.activity(self.strap != Strap::None))
+        self.session.map_or(Activity::new(self.sport()), |s| s.progress.activity(self.strap != Strap::None, self.tuning.screens()))
     }
 
     fn bpm(&self) -> Option<u16> {
@@ -1076,10 +1082,6 @@ impl Simulator {
         })
     }
 
-    fn look(&self) -> Look<'static> {
-        Look { under: self.nav.under(self.recording()).is_some(), ..Look::new(Side::worn(self.wear), &EN_GB) }
-    }
-
     /// What the page says: a list read down, the row chosen marked, then its strip.
     fn lines(&self) -> Vec<String> {
         let band = self.nav.rows().map(|_| self.look().scheme.base.reversed().ground);
@@ -1108,32 +1110,18 @@ impl Simulator {
         let next = self.checked.zip(self.minute());
         let ring = next.and_then(|(checked, now)| self.alarms.next_ring(checked, now));
         let clock = self.clock.map(|c| Clock { h: c.hour, m: c.minute, s: c.second });
+        let status = pages::Status {
+            clock,
+            date: self.clock.map(|c| Date { year: c.year, month: c.month, day: c.day }),
+            soc_pct: Some(self.charge),
+            alarm: ring.is_some_and(|(_, minutes)| minutes <= u32::from(DAY)),
+            missed: self.missed(),
+            see_bluetooth: self.key.is_some() || self.phone == Phone::Fault,
+            recording: self.session.is_some(),
+        };
         let (glass, _) = match self.nav.page() {
             Page::Face if self.ringing_since.is_some() => compose_ringing(clock, look),
-            Page::Face => compose_face(
-                &pages::Status {
-                    clock,
-                    date: self.clock.map(|c| Date { year: c.year, month: c.month, day: c.day }),
-                    soc_pct: Some(self.charge),
-                    alarm: ring.is_some_and(|(_, minutes)| minutes <= u32::from(DAY)),
-                    missed: self.missed(),
-                    see_bluetooth: self.key.is_some() || self.phone == Phone::Fault,
-                    recording: self.session.is_some(),
-                },
-                look,
-            ),
-            list @ (Page::SportPicker | Page::Utilities | Page::Settings | Page::SetUp(_) | Page::Advanced(_)) => {
-                let values = Values {
-                    alarms: self.alarms.summary(next),
-                    phone: core.phone,
-                    strap: self.strap != Strap::None,
-                    wear: self.wear,
-                    tuning: self.tuning,
-                    gps: self.fitted(),
-                };
-                self.nav.rows().map_or_else(|| Sheet::new(look).done(), |(rows, at)| compose_list(list, &rows, at, &values, look))
-            }
-            Page::Edit(scope, setting) => compose_edit(scope, setting, self.nav.rows().map_or(0, |(_, at)| at), &self.tuning, look),
+            Page::Face => compose_face(self.tuning.face(), &status, look),
             Page::Alarms => compose_alarms(self.alarms.summary(next), self.nav.glance_at(), look),
             Page::AlarmEditor => {
                 let rings_in = |alarm| next.and_then(|(checked, now)| self.alarms.minutes_to_ring(alarm, checked, now));
@@ -1153,6 +1141,17 @@ impl Simulator {
             Page::About => {
                 let image = sim::image!();
                 compose_about(&About { version: image.version, build: image.build, crc: image.crc }, look)
+            }
+            _ => {
+                let values = Values {
+                    alarms: self.alarms.summary(next),
+                    phone: core.phone,
+                    strap: self.strap != Strap::None,
+                    wear: self.wear,
+                    tuning: self.tuning,
+                    gps: self.fitted(),
+                };
+                compose_rows(&self.nav, &values, &status, look)
             }
         };
         glass

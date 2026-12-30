@@ -76,11 +76,39 @@ pub fn check(what: &str, g: &Glass, look: Look) {
     }
 }
 
+/// The rules of a screen with no strip: its lines are clear of the round edge, of each other and of
+/// what is drawn, each on the one colour its ink was picked for.
+#[allow(dead_code, reason = "only the faces have no strip")]
+pub fn check_whole(what: &str, g: &Glass) {
+    let mut boxes: Vec<(String, Boxed)> = Vec::new();
+    let mut fb = vec![g.ground().0; (WIDTH * HEIGHT) as usize];
+    if let Some(art) = g.art() {
+        art.draw(&mut fb, &(0..W), &(0..W));
+    }
+    for l in g.lines() {
+        let what = format!("{what}: {:?}", l.text());
+        let (columns, rows) = ink(l).unwrap_or_else(|| panic!("{what} is blank"));
+        for (x, y) in [(columns.start, rows.start), (columns.end, rows.start), (columns.start, rows.end), (columns.end, rows.end)] {
+            assert!(f64::from(x - 120).hypot(f64::from(y - 120)) <= f64::from(120 - MARGIN) + 3.0, "{what}: {x},{y} is at the edge");
+        }
+        let on = fills(g).rfind(|f| !apart(&(f.columns.0..f.columns.1), &columns) && !apart(&(f.rows.0..f.rows.1), &rows));
+        assert!(on.is_none_or(|f| f.rows.0 <= rows.start && rows.end <= f.rows.1), "{what} is half on {on:?}");
+        assert_eq!(l.paint.ground, on.map_or(g.ground(), |f| f.colour), "{what}");
+        for (x, y) in columns.clone().flat_map(|x| rows.clone().map(move |y| (x, y))) {
+            assert_eq!(fb[usize::try_from(y * W + x).unwrap()], g.ground().0, "{what} meets the picture at {x},{y}");
+        }
+        for (other, (c, r)) in &boxes {
+            assert!(apart(c, &columns) || apart(r, &rows), "{what} meets {other}");
+        }
+        boxes.push((what, (columns, rows)));
+    }
+}
+
 pub fn looks(l: &Locale, f: &mut impl FnMut(&str, Look)) {
     for scheme in Scheme::ALL.into_iter().flat_map(|s| [*s, s.white()]) {
         for side in SIDES {
-            for under in [false, true] {
-                f(&format!("{} on {:?}, {side:?}, under {under}, {}", scheme.name, scheme.base.ground, l.tag), Look { scheme: &scheme, side, locale: l, under });
+            for (under, large) in [(false, false), (true, false), (true, true)] {
+                f(&format!("{} on {:?}, {side:?}, under {under}, large {large}, {}", scheme.name, scheme.base.ground, l.tag), Look { scheme, side, locale: l, under, large });
             }
         }
     }

@@ -3,6 +3,7 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording face.raw
+//!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 swiss white face.raw
 //!     cargo run -p wrist-display --example face -- ringing 09:11 ringing.raw
 //!     cargo run -p wrist-display --example face -- battery 100 usb battery.raw
 //!     cargo run -p wrist-display --example face -- system mirrored system.raw
@@ -20,12 +21,14 @@
 //! `-` for any reading draws it unset. A workout's screens are `examples/workouts.rs`'s.
 
 use wrist_ble::policy::phone::Ask;
+use wrist_logic::tuning::Worn;
 use wrist_display::glass::bluetooth::compose_bluetooth;
 use wrist_display::glass::face::{compose_face, compose_ringing};
 use wrist_display::glass::pages::{
     compose_battery, render, About, Admission, Bluetooth, Clock, Date, KeyNotice, Restart, Status, WindowEnd, EN_GB,
 };
 use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
+use wrist_display::glass::scheme::Scheme;
 use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
@@ -39,15 +42,12 @@ fn arg(s: &str) -> Option<&str> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM] [missed] [see-bluetooth] [recording] OUT.raw");
+    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM] [missed] [see-bluetooth] [recording]");
+    eprintln!("            [horizon|swiss] [white] [distinct] [large] OUT.raw");
     eprintln!("       face ringing HH:MM|- OUT.raw");
     eprintln!("       face battery PERCENT usb|cell [left] OUT.raw");
     eprintln!("       face system left|mirrored|inverted OUT.raw");
     eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
-    eprintln!("       face workout ready none|off|BPM ROOM-S|unarchived|- clock|log|- [gps:on|gps:off] OUT.raw");
-    eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS [gps:STATE] [full:MIN|not-saving|part-saved] OUT.raw");
-    eprintln!("       face workout stop none|off|BPM OUT.raw");
-    eprintln!("       face workout ended none|off|BPM full|lost|cut OUT.raw");
     eprintln!("       face restart now|turned|SECONDS OUT.raw");
     eprintln!("       face stress KIND STEP OUT.raw");
     std::process::exit(2);
@@ -136,7 +136,10 @@ fn main() {
                 Date { year: d[0], month: byte(d[1]), day: byte(d[2]) }
             });
             let has = |word| says.iter().any(|s| s == word);
-            compose_face(&Status {
+            let worn = if has("horizon") { Worn::Horizon } else if has("swiss") { Worn::Swiss } else { Worn::Rail };
+            let dark = Scheme::ALL[usize::from(has("distinct"))];
+            let look = Look { scheme: if has("white") { dark.white() } else { *dark }, large: has("large"), ..LOOK };
+            compose_face(worn, &Status {
                 clock: arg(time).map(hours_minutes),
                 date,
                 soc_pct: arg(soc).map(|s| s.parse().expect("a percentage")),
@@ -144,7 +147,7 @@ fn main() {
                 missed: has("missed"),
                 see_bluetooth: has("see-bluetooth"),
                 recording: has("recording"),
-            }, LOOK)
+            }, look)
         }
         _ => usage(),
     };

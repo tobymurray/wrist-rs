@@ -22,19 +22,23 @@ Installing replaces the watch's kernel, at your own risk.
 
 ## What it does
 
-- Shows the time, the hours over the minutes, and on a strip beside the buttons the battery's
-  level, the day and the date, and a bell while an alarm is due within a day. The charge is a
-  number there once it runs low, and always on the battery's glance; while a workout records,
-  the way back to it has the battery's place, and one running low takes the bell's.
+- Wears the face you choose. *Rail* shows the time, the hours over the minutes, and on a strip
+  beside the buttons the battery's level, the day and the date, and a bell while an alarm is due
+  within a day. The charge is a number there once it runs low, and always on the battery's glance;
+  while a workout records, the way back to it has the battery's place, and one running low takes
+  the bell's. *Horizon* has the time under the sun, or at night the moon, on its way across the
+  sky, and *Swiss* is a dial with hands. Under `display` in the settings each is seen while it is
+  chosen; under it are a dark or a white ground, colours that tell the places apart with red-green
+  or blue-yellow colour blindness, and large text, each changed in its row.
 - Lights the face when you press a button. From the face, Down opens the glances (heart rate,
   alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. The
   settings hold GPS for every sport (on a watch with its module), the heart strap, the rower,
-  your highest heart rate, how the watch is worn, and the version. Up and Down go round each of
-  them, eight steps a second when held; Select opens the row marked, Back goes back one step, and
-  holding Back returns to the face. Every page has a strip beside Select and Back, on whichever
-  side they are worn, that shows what Select does, in one colour for glances, one for sports and
-  one for utilities. An arrow before a list's name says Back goes to another page rather than to
-  the face. While a workout records, Select on the face goes straight to it;
+  your highest heart rate, how the watch looks and is worn, and the version. Up and Down go round
+  each of them, eight steps a second when held; Select opens the row marked, Back goes back one
+  step, and holding Back returns to the face. Every page but the *Horizon* and *Swiss* faces has a
+  strip beside Select and Back, on whichever side they are worn, that shows what Select does, in
+  one colour for glances, one for sports and one for utilities. An arrow before a list's name says Back goes to another page
+  rather than to the face. While a workout records, Select on the face goes straight to it;
   otherwise holding Select there opens the last sport. Left alone, a glance returns to the face
   after 30 seconds, and a list or a page of the settings after a minute. The heart rate, a
   sensor list, setting an alarm and a workout not yet started stay up for ten minutes, and a
@@ -73,14 +77,16 @@ Installing replaces the watch's kernel, at your own risk.
 - Records a workout's heart rate from the strap into flash, started with Select on the
   sport's page. Up and Down then go round its screens, Back marks a lap, with a buzz, and Select
   opens a menu to keep going, pause or finish; what it came to shows once it ends. Holding Back
-  goes to the face and leaves it recording, with the way back to it on the face's strip.
+  goes to the face and leaves it recording, with the way back to it on the face; on *Horizon* and
+  *Swiss* a battery running low is shown in its place.
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
   workout kinds as cardio training, running, squash under racket, volleyball with the generic
   sub-sport, and indoor rowing. A row also records distance, speed, stroke rate and power from a
   Concept2 PM5 chosen on its workout page or under the settings;
   [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
-  Down on a sport's page before a start sets it up: its sensors and, for cardio and running on a
-  watch with the GPS module, GPS off, on foot or faster. Advanced, its last row, has every setting
+  Down on a sport's page before a start sets it up: its sensors, its screens, to hide, show and
+  put in order, and, for cardio and running on a watch with the GPS module, GPS off, on foot or
+  faster. Advanced, its last row, has every setting
   of the receiver, and its finer ones make GPS *custom*; a sport keeps only what it changes from
   the settings every sport shares, and *use default* gives that up. Running has GPS on unless it is turned off there. One of them is the band: the
   receiver tracks L1 and L5 unless *L1 only* is chosen, which uses less battery. Holding Select on the

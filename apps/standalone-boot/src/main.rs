@@ -59,14 +59,14 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use wrist_display::glass::alarms::{compose_alarm_editor, compose_alarms};
-use wrist_display::glass::face::{compose_face, compose_ringing};
 use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, compose_under_way, Shown};
 use wrist_display::glass::system::{compose_about, compose_restart, compose_system};
 use wrist_display::glass::{bluetooth::compose_bluetooth, sensor::{compose_picker, compose_sensor}};
-use wrist_display::glass::lists::{compose_edit, compose_list, Values};
+use wrist_display::glass::face::{compose_face, compose_ringing};
+use wrist_display::glass::lists::{compose_rows, Values};
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
-use wrist_display::glass::sheet::{Look, Sheet, Side};
+use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::Glass;
 use wrist_display::panel::Rotation;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
@@ -1455,9 +1455,9 @@ fn list_values() -> Values {
 
 /// The page, or the reset's screen or the console's stress screen in its place.
 fn compose_page(nav: &Nav, charge: ChargeNow, workout: Option<&Shown>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
-    let locale = &pages::EN_GB;
     let (page, under) = (nav.page(), nav.under(workout::recording()).is_some());
-    let look = Look { under, ..Look::new(Side::worn(settings::worn()), locale) };
+    let tuning = settings::tuning();
+    let look = Look { under, ..Look::of(&tuning, Side::worn(settings::worn()), &pages::EN_GB) };
     if let Some(r) = restart {
         return compose_restart(r, rotation, look);
     }
@@ -1473,16 +1473,13 @@ fn compose_page(nav: &Nav, charge: ChargeNow, workout: Option<&Shown>, restart: 
         (Page::Bluetooth, _) => compose_bluetooth(&ble::page(), nav.bluetooth(now_ms(), pairing()), look),
         (Page::Sensor, _) => compose_sensor(&ble::sensor(), nav.glance_at(), look),
         (Page::Picker(_), _) => compose_picker(&ble::picker::view(), look),
-        (Page::Edit(scope, setting), _) => compose_edit(scope, setting, nav.rows().map_or(0, |(_, at)| at), &settings::tuning(), look),
-        (Page::SportPicker | Page::Utilities | Page::Settings | Page::SetUp(_) | Page::Advanced(_), _) => {
-            nav.rows().map_or_else(|| Sheet::new(look).done(), |(rows, at)| compose_list(page, &rows, at, &list_values(), look))
-        }
         (Page::Alarms, _) => compose_alarms(alarm::summary(), nav.glance_at(), look),
         (Page::AlarmEditor, _) => compose_alarm_editor(&alarm::editor(), look),
         (Page::System, _) => compose_system(settings::worn(), look),
         (Page::About, _) => compose_about(&pages::About { version: version::VERSION, build: version::BUILD_ID, crc: version::crc() }, look),
         (Page::Face, _) if alarm::ringing() => compose_ringing(rtc::now_civil().map(|c| pages::Clock { h: c.hour, m: c.minute, s: c.second }), look),
-        _ => compose_face(&glass::status(charge.pct), look),
+        (Page::Face, _) => compose_face(tuning.face(), &glass::status(charge.pct), look),
+        _ => compose_rows(nav, &list_values(), &glass::status(charge.pct), look),
     }
 }
 

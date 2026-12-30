@@ -93,6 +93,11 @@ fn narrower(font: Font, line: &Line, room: i32) -> bool {
     ink_width(&font, line) <= room
 }
 
+/// The same of words, at the size the look gives them.
+fn worded(sheet: &Sheet, font: Font) -> i32 {
+    tall(sheet.look.sized(font))
+}
+
 /// Under a figure: what it counts.
 fn push_caption(l: &mut Line, locale: &Locale, r: &Record) -> Result<(), Overflow> {
     match r.kind {
@@ -137,6 +142,7 @@ const SWITCH_BAND: i32 = 16;
 /// A figure over what it counts, a level if it is a part of a whole, and what there is to say of
 /// it, the group in the middle of the glass.
 fn reading(sheet: &mut Sheet, r: &Record, sizes: &[Font], details: &[Msg]) {
+    let details = if sheet.look.large { &details[..details.len().min(1)] } else { details };
     let (paint, locale, edge) = (sheet.base(), sheet.look.locale, sheet.edge());
     let room = sheet.measure().len().try_into().unwrap_or(0);
     let state = shown(r.standing);
@@ -154,14 +160,14 @@ fn reading(sheet: &mut Sheet, r: &Record, sizes: &[Font], details: &[Msg]) {
     };
     let under = i32::try_from(lines).unwrap_or(1);
     let level = if r.of.is_some() { GAP + BAR } else if under > 0 { TAILS } else { 0 };
-    let all = tall(sizes[0]) + if words { SWITCH_BAND } else { 0 } + GAP + tall(TITLE) + level + under * (GAP + tall(SMALL));
+    let all = tall(sizes[0]) + if words { SWITCH_BAND } else { 0 } + GAP + worded(sheet, TITLE) + level + under * (GAP + worded(sheet, SMALL));
     let mut y = 120 - all / 2 + tall(sizes[0]);
 
     let font = sized(room, sizes, |l| push_figure(l, locale, r.kind, state));
     let on = words && state == Some(State::On(true));
     if words {
         // Filled while on, and only its edges otherwise.
-        let rows = y - tall(TITLE) - SWITCH_BAND..y + SWITCH_BAND;
+        let rows = y - worded(sheet, TITLE) - SWITCH_BAND..y + SWITCH_BAND;
         sheet.band(sheet.free(), rows.clone(), paint.reversed());
         if !on {
             sheet.band(sheet.free(), rows.start + 3..rows.end - 3, paint);
@@ -170,7 +176,7 @@ fn reading(sheet: &mut Sheet, r: &Record, sizes: &[Font], details: &[Msg]) {
     let ink = if on { paint.reversed() } else { paint };
     sheet.line(font, y, (edge, ink), |l| push_figure(l, locale, r.kind, state));
 
-    y += GAP + tall(TITLE) + if words { SWITCH_BAND } else { 0 };
+    y += GAP + worded(sheet, TITLE) + if words { SWITCH_BAND } else { 0 };
     let caption = sized(room, &[TITLE, SMALL], |l| push_caption(l, locale, r));
     match icon(r.kind).filter(|_| r.kind == Kind::HeartRate) {
         Some(icon) => sheet.marked(icon, caption, y, paint, |l| push_caption(l, locale, r)),
@@ -192,9 +198,9 @@ fn reading(sheet: &mut Sheet, r: &Record, sizes: &[Font], details: &[Msg]) {
     }
 
     for (msg, banded) in first.into_iter().chain(details.iter().skip(1).map(|&msg| (msg, false))) {
-        y += GAP + tall(SMALL);
+        y += GAP + worded(sheet, SMALL);
         if banded {
-            sheet.band(sheet.free(), y - tall(SMALL) - BAND..y + BAND, paint.reversed());
+            sheet.band(sheet.free(), y - worded(sheet, SMALL) - BAND..y + BAND, paint.reversed());
         }
         // The first detail is still said, where there is room, after what took its place.
         let with = details.first().filter(|&&detail| detail != msg).copied();
@@ -232,9 +238,9 @@ pub fn line(sheet: &mut Sheet, r: &Record, top: i32, chosen: bool) {
     if chosen {
         sheet.band(sheet.free(), top..top + LINE_ROWS, paint);
     }
-    let name = top + (LINE_ROWS - tall(TITLE) - BETWEEN - tall(SMALL)) / 2 + tall(TITLE);
+    let name = top + (LINE_ROWS - worded(sheet, TITLE) - BETWEEN - worded(sheet, SMALL)) / 2 + worded(sheet, TITLE);
     sheet.fitted(&[TITLE, SMALL], name, paint, |l| push_label(l, locale, r.label));
-    let under = name + BETWEEN + tall(SMALL);
+    let under = name + BETWEEN + worded(sheet, SMALL);
     // Where they do not all fit the unit goes, then how old it is, but never that it is old.
     let aged = |form: u8| {
         move |l: &mut Line| match standing {
@@ -262,19 +268,19 @@ pub fn mark(sheet: &mut Sheet, r: &Record, middle: i32, paint: Paint) {
     let (standing, x, locale) = (r.standing, sheet.axis(), sheet.look.locale);
     let state = shown(standing);
     let rows = if matches!(state, Some(State::At(_))) { 2 } else { 1 };
-    let mut y = middle - rows * (UNDER + tall(SMALL)) / 2;
+    let mut y = middle - rows * (UNDER + worded(sheet, SMALL)) / 2;
     let how = (Across::Middle(x), paint);
     match (standing, icon(r.kind)) {
         (Standing::Stale(..), _) => sheet.centred(TITLE, y, how, |l| l.push_verbatim("?")),
         (_, Some(icon)) => sheet.icon(icon, (x, y), paint),
         (_, None) => {}
     }
-    y += ICON / 2 + UNDER + tall(SMALL);
+    y += ICON / 2 + UNDER + worded(sheet, SMALL);
     match state {
         Some(State::At(at)) => {
             let at = Clock::at(at);
             sheet.line(SMALL, y, how, |l| l.two_digits(at.h));
-            sheet.line(SMALL, y + UNDER + tall(SMALL), how, |l| l.two_digits(at.m));
+            sheet.line(SMALL, y + UNDER + worded(sheet, SMALL), how, |l| l.two_digits(at.m));
         }
         Some(State::On(on)) => sheet.line(SMALL, y, how, |l| locale.message(l, if on { Msg::RecordOn } else { Msg::RecordOff })),
         Some(State::Number(n)) => {

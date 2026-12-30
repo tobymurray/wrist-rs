@@ -6,6 +6,7 @@ use wrist_logic::power::ChargeNow;
 use crate::l10n::Sink;
 
 use crate::glass::face::compose_face;
+use wrist_logic::tuning::Worn;
 use crate::glass::pages::{compose_battery, About, Clock, Date, Short, Status, EN_GB};
 use crate::glass::scheme::Paint;
 use crate::glass::sheet::{Look, Side, CLOCK, FONTS, LARGE, MARGIN, SMALL, TITLE};
@@ -63,7 +64,7 @@ impl Lines {
         let mut line = Line::new();
         let pushed = f(&mut line);
         if pushed.and(self.glass.place(font, baseline, (Across::Middle(120), PAINT), &line, (0..240, MARGIN))).is_err() {
-            self.short |= 1 << self.n;
+            self.short |= 1 << self.n.min(7);
         }
         self.n += 1;
     }
@@ -104,7 +105,8 @@ pub fn compose_stress(kind: Stress, step: u32) -> (Glass, Short) {
     let mut l = Lines::new();
     match kind {
         Stress::Glyphs => {
-            for (font, baseline) in FONTS.into_iter().zip([78, 130, 34, 158, 184, 206, 226]) {
+            const BASELINES: [i32; FONTS.len()] = [78, 130, 34, 158, 108, 184, 206, 226];
+            for (font, baseline) in FONTS.into_iter().zip(BASELINES) {
                 l.put(font, baseline, |line| window(line, &font, step));
             }
             l.put(Font::new(TITLE.figures), 226, |line| window(line, &Font::new(TITLE.figures), step));
@@ -147,7 +149,7 @@ pub fn compose_stress(kind: Stress, step: u32) -> (Glass, Short) {
                 0 => {
                     let clock = Some(Clock { h: 12, m: 34, s: 0 });
                     let date = Some(Date { year: 2026, month: 10, day: 27 });
-                    compose_face(&Status { clock, date, soc_pct: Some(56), ..Status::default() }, look)
+                    compose_face(Worn::Rail, &Status { clock, date, soc_pct: Some(56), ..Status::default() }, look)
                 }
                 1 => compose_battery(ChargeNow::of(56), Some(false), Some((2, 3)), look),
                 _ => compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, look),
@@ -155,4 +157,22 @@ pub fn compose_stress(kind: Stress, step: u32) -> (Glass, Short) {
         }
     }
     l.done()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lines, SMALL};
+
+    #[test]
+    fn each_line_cut_is_marked_and_those_past_the_eighth_together() {
+        let mut lines = Lines::new();
+        let cut = [2, 5, 8, 9].map(|cut| {
+            for _ in lines.n..cut {
+                lines.put(SMALL, 120, |l| l.push_verbatim("a"));
+            }
+            lines.put(SMALL, 120, |l| l.push_verbatim("WWWWWWWWWWWWWWWWWWWWWWWW"));
+            lines.short
+        });
+        assert_eq!(cut, [1 << 2, 1 << 2 | 1 << 5, 1 << 2 | 1 << 5 | 1 << 7, 1 << 2 | 1 << 5 | 1 << 7]);
+    }
 }

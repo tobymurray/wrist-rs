@@ -349,14 +349,14 @@ fn scope() -> Scope {
 #[inline(never)]
 fn tune(tx: &mut UartTx<'_, Async>) {
     let (tuning, scope) = (crate::settings::tuning(), scope());
-    for setting in Setting::ALL {
+    for setting in Setting::GPS {
         let value = tuning.value(scope, setting);
         let command = match setting {
-            // The band is the start-up's to send.
-            Setting::Route | Setting::Band | Setting::MaxHeart => continue,
             Setting::Movement => Command::movement(value),
             Setting::Horizon => Command::horizon(value),
             Setting::Signal => Command::signal(value),
+            // The band is the start-up's to send.
+            Setting::Route | Setting::Band | Setting::MaxHeart | Setting::Face | Setting::Ground | Setting::Colours | Setting::Text => continue,
         };
         let _ = tx.blocking_write(command.bytes());
     }
