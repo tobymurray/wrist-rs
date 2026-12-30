@@ -317,15 +317,30 @@ fn only_what_a_list_gives_is_a_cursor() {
 }
 
 #[test]
-fn with_no_archive_that_reads_only_what_is_sure_is_listed() {
+fn with_no_archive_that_reads_the_logs_workouts_are_listed_on_demand() {
     let w = with(&[60, 60]);
     let waits = w.record(60);
+    let given_up = w.record(60);
+    let stored = w.stored();
+    w.log.0.borrow_mut().mark(&stored[1], Mark::Saved).unwrap();
+    w.log.0.borrow_mut().mark(&stored[3], Mark::GivenUp).unwrap();
+    w.start();
+    let states = |files: &[FileInfo]| -> HashSet<_> {
+        assert!(files.iter().all(|f| (f.size, f.crc32, f.record) == (0, 0, 0)));
+        files.iter().map(|f| (f.id, f.state, f.synced)).collect()
+    };
+    let want: HashSet<_> = [
+        (stored[0].header.id(), FileState::OnDemand, false),
+        (stored[1].header.id(), FileState::OnDemand, true),
+        (waits, FileState::OnDemand, false),
+        (given_up, FileState::Failed, false),
+    ]
+    .map(|(id, state, synced)| (id.to_u64(), state, synced))
+    .into();
     w.vanish();
     for _ in 0..2 {
         let (listed, end) = all(&w, &[]);
-        let once: HashSet<_> = listed.iter().map(|f| (f.id, f.state)).collect();
-        let want = (waits.to_u64(), FileState::NotYet);
-        assert_eq!(once, [want].into(), "nothing of those it may have");
+        assert_eq!(states(&listed), want);
         assert_eq!((end.archive, end.unread), (Archive::Failing, 0));
         w.away();
     }
@@ -333,8 +348,7 @@ fn with_no_archive_that_reads_only_what_is_sure_is_listed() {
     let Some(Card::Away(card)) = w.archive.0.take() else { panic!() };
     *w.archive.0.borrow_mut() = Some(Card::Unclaimed(card));
     let page = ask(&w, &[]);
-    assert_eq!((page.archive, page.files.len()), (Archive::Unclaimed, 3));
-    assert!(page.files.iter().all(|f| f.state == FileState::NotYet));
+    assert_eq!((page.archive, states(&page.files)), (Archive::Unclaimed, want));
 }
 
 #[test]

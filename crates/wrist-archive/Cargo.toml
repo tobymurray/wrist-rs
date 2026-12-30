@@ -9,7 +9,7 @@ description = "Finished workouts and recordings on the watch's eMMC: records tha
 [features]
 fake = ["std"]
 std = ["dep:critical-section", "critical-section/std"]
-# The workouts as the sync service's files (`phone`).
+# The workouts as the sync service's files (`phone`, `on_demand`).
 sync = ["dep:wrist-sync-proto"]
 
 [dependencies]
