@@ -658,8 +658,7 @@ pub const L1_ONLY: [Step; 5] = [
     Step { command: pair::HOT_START, value: None, wait_ms: 5000 },
 ];
 
-/// The band set while the receiver runs: its GNSS off, the band, and on again, which keeps what a
-/// hot start needs. Its power-on can be answered busy and then done over two seconds later.
+/// The band set while the receiver runs: its GNSS off, the band, and on again.
 const fn switch(dual: bool) -> [Step; 4] {
     [
         Step { command: pair::SLEEP_LOCK, value: Some(1), wait_ms: 500 },
@@ -758,8 +757,8 @@ impl Startup {
         }
     }
 
-    /// Asks for L1 and L5, or L1 alone: once what is being sent is done, the band is set with the
-    /// receiver running. One that fails is not tried again until another band is asked for.
+    /// Asks for L1 and L5, or L1 alone, set once what is being sent is done; a failed one waits for
+    /// the other to be asked for.
     pub fn want(&mut self, dual: bool) {
         if dual != self.wanted {
             self.wanted = dual;

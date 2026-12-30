@@ -28,7 +28,7 @@ fn sent(bodies: &[&str]) -> Vec<String> {
     bodies.iter().map(|b| String::from_utf8(line(b)).unwrap()).collect()
 }
 
-/// Answers each command as it is sent, `result` for the band command, until nothing more is sent.
+/// Answers each command as it is sent, `band_result` for the band command, until nothing more is sent.
 fn answer_all(startup: &mut Startup, band_result: u8) -> Vec<String> {
     let mut all = Vec::new();
     loop {
