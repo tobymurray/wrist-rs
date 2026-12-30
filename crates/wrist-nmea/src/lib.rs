@@ -705,7 +705,8 @@ struct Wait {
 }
 
 /// What the receiver is sent once it says it is on: a setup's commands one at a time, each after
-/// the last one's acknowledgement or its wait running out, then the trim and the aiding.
+/// the last one's acknowledgement or its wait running out, then the trim and the aiding, and a
+/// switch's commands whenever another band is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each is one fact the start-up keeps between steps")]
 pub struct Startup {
@@ -819,7 +820,7 @@ impl Startup {
             self.steps = if self.wanted { &TO_DUAL } else { &TO_L1 };
             self.next = 0;
             self.told_done = false;
-            self.tune = true;
+            self.aiding.stage = Stage::On;
             return self.next(now_ms);
         }
         if self.tune && matches!(self.aiding.stage, Stage::Trimmed { .. }) {
@@ -845,8 +846,8 @@ impl Startup {
         self.waiting.map(|w| w.until_ms)
     }
 
-    /// Whether the receiver tracks L1 and L5, as it does until a setup's `PAIR104,0` is
-    /// acknowledged 0.
+    /// Whether the receiver tracks L1 and L5: as it does at power-on, then as the last `PAIR104`
+    /// acknowledged 0 set.
     #[must_use]
     pub const fn dual_band(&self) -> bool {
         self.dual_band

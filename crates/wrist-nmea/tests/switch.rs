@@ -212,3 +212,15 @@ fn the_band_logged_is_that_of_the_steps_under_way() {
     assert!(!startup.steps_dual_band(), "the switch to L1 is still going out");
     assert!(!Startup::new(false, 0).steps_dual_band());
 }
+
+#[test]
+fn the_trim_and_settings_are_sent_again_after_every_switch() {
+    let mut startup = running_dual();
+    startup.want(false);
+    for answer in ["PAIR001,382,0", "PAIR001,003,0", "PAIR001,104,0", "PAIR001,002,0"] {
+        drain(&mut startup, 0);
+        startup.note(&ack(answer));
+    }
+    let after: Vec<String> = (0..16).map_while(|_| startup.next(0)).map(|n| format!("{n:?}")).collect();
+    assert_eq!(after, ["SetupDone", "Due(Trim)", "Tune"]);
+}
