@@ -720,12 +720,19 @@ class Strap:
 
     async def start(self, timeout=15):
         """Whether it advertises within `timeout`; if not, it is stopped."""
+        # A shell's background job ignores SIGINT and its children inherit that, but not a handler: they get the default.
+        ignored = signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+        if ignored:
+            signal.signal(signal.SIGINT, lambda *_: None)
         try:
             self.p = subprocess.Popen(self.argv(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True)
         except OSError as e:
             self.lines.append((time.time(), f'!! not started: {e}'))
             return False
+        finally:
+            if ignored:
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         end = time.time() + timeout

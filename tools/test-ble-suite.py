@@ -528,7 +528,9 @@ class Judgements(unittest.TestCase):
         self.assertEqual((result['capture'], result['failed_to_establish']), ('ok', 1))
 
     def test_a_failed_capture_is_said_and_fails_the_run(self):
+        wait = subprocess.Popen.wait
         with tempfile.TemporaryDirectory() as d, fake_sudo(d, 'echo "sudo: a password is required" >&2; exit 1\n'), \
+                mock.patch.object(subprocess.Popen, 'wait', lambda p, timeout=None: wait(p)), \
                 mock.patch('sys.stdout', io.StringIO()) as shown:
             self.assertIsNone(suite.Linux().capture(Path(d) / 'btmon.btsnoop'))
         self.assertIn('btmon capture failed (exit 1: sudo: a password is required)', shown.getvalue())
@@ -1981,6 +1983,14 @@ class Straps(unittest.TestCase):
             self.assertFalse(asyncio.run(strap.start()))
         self.assertEqual(strap.last(), '!! no adapter hci0')
         self.assertIsNone(asyncio.run(suite.Strap('hci0').stop()))
+
+    def test_a_strap_started_where_ctrl_c_is_ignored_still_stops_by_it(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN))
+        strap = suite.Strap('hci0')
+        with mock.patch.object(strap, 'argv', lambda: [sys.executable, '-c', FAKE_STRAP]):
+            self.assertTrue(asyncio.run(strap.start()))
+            self.assertEqual(asyncio.run(strap.stop()), 3)
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
 
     def test_a_strap_that_advertises_only_after_its_time_is_not_started(self):
         strap = suite.Strap('hci0')
