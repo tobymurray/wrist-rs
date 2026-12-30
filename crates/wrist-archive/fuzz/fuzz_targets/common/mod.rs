@@ -353,7 +353,7 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
                 list.push(r);
                 r.seq
             }
-            Listed::Unread(seq) => {
+            Listed::Unread(seq, _) => {
                 assert_eq!(card.run(some, index.clone(), a.record(seq)), Err(Error::Unread));
                 unread.push(seq);
                 seq
@@ -411,7 +411,7 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
                 others.push(r);
                 r.seq
             }
-            Listed::Unread(seq) => seq,
+            Listed::Unread(seq, _) => seq,
         };
     }
 
@@ -658,7 +658,7 @@ fn contents(card: &Guard, a: &mut Archive<Guard>) -> Vec<(Record, Vec<u8>)> {
                 all.push((r, bytes_of(card, a, &r)));
                 r.seq
             }
-            Listed::Unread(seq) => seq,
+            Listed::Unread(seq, _) => seq,
         };
     }
     all
