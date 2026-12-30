@@ -6,7 +6,7 @@ use wrist_logic::record::{Kind, Label, Record, Severity, Standing, State};
 
 use crate::glass::icons::{Icon, SIZE};
 use crate::glass::scheme::Paint;
-use crate::glass::sheet::{Sheet, BAR, CLOCK, GAP, HUGE, LARGE, SMALL, TITLE};
+use crate::glass::sheet::{tall, Sheet, BAR, CLOCK, GAP, HUGE, LARGE, SMALL, TITLE};
 use crate::glass::text::{ink_width, Across, Font, Line, Overflow};
 use crate::l10n::{Clock, Locale, Msg, Sink};
 
@@ -93,11 +93,6 @@ fn narrower(font: Font, line: &Line, room: i32) -> bool {
     ink_width(&font, line) <= room
 }
 
-/// The rows ink takes that stands on the baseline, by a figure's.
-fn tall(font: Font) -> i32 {
-    font.figures.glyph('0').map_or(0, |n| i32::from(n.h))
-}
-
 /// Under a figure: what it counts.
 fn push_caption(l: &mut Line, locale: &Locale, r: &Record) -> Result<(), Overflow> {
     match r.kind {
@@ -120,7 +115,8 @@ fn remark(r: &Record, detail: Option<Msg>) -> Option<(Msg, bool)> {
     match (r.standing, r.severity) {
         (Standing::Stale(_, s), _) => Some((old(s), true)),
         (Standing::Waiting, _) => Some((Msg::RecordWaiting, false)),
-        (Standing::Gone, _) => Some((none(r.kind), false)),
+        // An alarm's detail says why there is none to ring.
+        (Standing::Gone, _) => Some((detail.filter(|_| r.kind == Kind::Alarm).unwrap_or(none(r.kind)), false)),
         (Standing::Fresh(_), Severity::Notice) => Some((Msg::RecordLow, true)),
         (Standing::Fresh(_), Severity::Normal) => detail.or(if r.kind == Kind::HeartRate { label(r.label) } else { None }).map(|msg| (msg, false)),
     }

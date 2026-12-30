@@ -59,8 +59,8 @@ Left card Switch Waiting Normal: b721249c5f1899a8
 Left card Switch Waiting Notice: b721249c5f1899a8
 Left card with a detail Alarm Fresh(At(1208)) Normal: 2d0471edac86acbe
 Left card with a detail Alarm Fresh(At(1208)) Notice: 27a979aee42b123c
-Left card with a detail Alarm Gone Normal: cfd0332d69583427
-Left card with a detail Alarm Gone Notice: cfd0332d69583427
+Left card with a detail Alarm Gone Normal: bbafac8cb9aacfb8
+Left card with a detail Alarm Gone Notice: bbafac8cb9aacfb8
 Left card with a detail Alarm Stale(At(1208), 61) Normal: 0c7b9cb0f00c441f
 Left card with a detail Alarm Stale(At(1208), 61) Notice: 0c7b9cb0f00c441f
 Left card with a detail Alarm Waiting Normal: 8f9a3b806f2a0ab7
@@ -215,8 +215,8 @@ Left marks Switch Waiting Normal: 31be4cc86bf13ce9
 Left marks Switch Waiting Notice: 31be4cc86bf13ce9
 Left page Alarm Fresh(At(1208)) Normal: 46922eb32c7d6c83
 Left page Alarm Fresh(At(1208)) Notice: 80526306fb7a7c39
-Left page Alarm Gone Normal: 842159dc8acbbbe6
-Left page Alarm Gone Notice: 842159dc8acbbbe6
+Left page Alarm Gone Normal: 1d2c48f552337d7d
+Left page Alarm Gone Notice: 1d2c48f552337d7d
 Left page Alarm Stale(At(1208), 61) Normal: 89b55f8ba967d42e
 Left page Alarm Stale(At(1208), 61) Notice: 89b55f8ba967d42e
 Left page Alarm Waiting Normal: 131f93b7c6689546
@@ -274,6 +274,7 @@ Left strip Lap: ecb7edd044f52185
 Left strip Menu: 7e1cf2e6cfc87755
 Left strip Next: bc2edbf529d39b05
 Left strip Open: 1cdc68a8619a42d5
+Left strip Refuse: 4952923d78fce0a5
 Left strip Under: 88ed8ed0e08f9205
 Right battery 100 Some(true) Some((2, 3)): ff9718fc7af9205a
 Right battery 37 Some(false) Some((2, 3)): efb46dcadfbaefb7
@@ -336,8 +337,8 @@ Right card Switch Waiting Normal: c5235f6b7e018c9e
 Right card Switch Waiting Notice: c5235f6b7e018c9e
 Right card with a detail Alarm Fresh(At(1208)) Normal: 9157ff780f917e78
 Right card with a detail Alarm Fresh(At(1208)) Notice: 5d073f5b2fcb968c
-Right card with a detail Alarm Gone Normal: bfa83c609fd6a4f7
-Right card with a detail Alarm Gone Notice: bfa83c609fd6a4f7
+Right card with a detail Alarm Gone Normal: 965908f87f891d26
+Right card with a detail Alarm Gone Notice: 965908f87f891d26
 Right card with a detail Alarm Stale(At(1208), 61) Normal: ab2ce8c3e75d1d1f
 Right card with a detail Alarm Stale(At(1208), 61) Notice: ab2ce8c3e75d1d1f
 Right card with a detail Alarm Waiting Normal: e6fe79fa3bbcf64f
@@ -492,8 +493,8 @@ Right marks Switch Waiting Normal: 8c75f36c462ec939
 Right marks Switch Waiting Notice: 8c75f36c462ec939
 Right page Alarm Fresh(At(1208)) Normal: 4589fc4dd4204177
 Right page Alarm Fresh(At(1208)) Notice: c1b57e987d8088e7
-Right page Alarm Gone Normal: 1caca5bc35507ef4
-Right page Alarm Gone Notice: 1caca5bc35507ef4
+Right page Alarm Gone Normal: cc873beb4b4ec045
+Right page Alarm Gone Notice: cc873beb4b4ec045
 Right page Alarm Stale(At(1208), 61) Normal: f5e5e453cadc0e10
 Right page Alarm Stale(At(1208), 61) Notice: f5e5e453cadc0e10
 Right page Alarm Waiting Normal: 6701b2a50e855f24
@@ -551,4 +552,5 @@ Right strip Lap: 62657176c3fab635
 Right strip Menu: dabdd6a04d6d7755
 Right strip Next: cb1622999d3c16d5
 Right strip Open: b44ca5bf22d845d5
+Right strip Refuse: 12d6d2176db52e55
 Right strip Under: 4498a47bf5185bf5

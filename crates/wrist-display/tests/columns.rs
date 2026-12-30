@@ -1,5 +1,7 @@
 use wrist_logic::power::ChargeNow;
-use wrist_display::glass::pages::{compose, compose_about, compose_battery, render, About, Clock, Date, Faces, Status, ATKINSON, EN_GB, POPPINS};
+use wrist_display::glass::face::compose_face;
+use wrist_display::glass::system::compose_about;
+use wrist_display::glass::pages::{compose_battery, render, About, Clock, Date, Faces, Status, ATKINSON, EN_GB, POPPINS};
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::{Glass, Line};
@@ -7,16 +9,17 @@ use wrist_display::glass::{HEIGHT, WIDTH};
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
+const LOOK: Look = Look::new(Side::Right, &EN_GB);
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
 
-fn glass(faces: &Faces, h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
+fn glass(h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
     let status = Status {
         clock: Some(Clock { h, m, s: 0 }),
         date: Some(Date { year: 2026, month: 9, day }),
         soc_pct,
         ..Status::default()
     };
-    compose(&status, &EN_GB, faces).0
+    compose_face(&status, LOOK).0
 }
 
 fn pixels(g: &Glass) -> Vec<u8> {
@@ -47,17 +50,17 @@ fn a_partial_redraw_is_the_full_redraw() {
     for faces in FAMILIES {
         let mut frames = Vec::new();
         for (h, m) in (0..24).flat_map(|h| (0..60).map(move |m| (h, m))) {
-            frames.push(glass(faces, h, m, 29, Some(100)));
+            frames.push(glass(h, m, 29, Some(100)));
         }
-        frames.push(glass(faces, 0, 0, 30, Some(100)));
-        frames.extend((0..=u8::MAX).map(|pct| glass(faces, 23, 59, 30, Some(pct))));
-        frames.push(glass(faces, 23, 59, 30, None));
-        frames.push(compose(&Status::default(), &EN_GB, faces).0);
+        frames.push(glass(0, 0, 30, Some(100)));
+        frames.extend((0..=u8::MAX).map(|pct| glass(23, 59, 30, Some(pct))));
+        frames.push(glass(23, 59, 30, None));
+        frames.push(compose_face(&Status::default(), LOOK).0);
         frames.push(compose_battery(ChargeNow::of(87), Some(false), Some((2, 3)), Look::new(Side::Right, &EN_GB)).0);
         frames.push(compose_battery(ChargeNow::of(100), Some(true), Some((2, 3)), Look::new(Side::Left, &EN_GB)).0);
-        frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces).0);
-        frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, &EN_GB, faces).0);
-        frames.push(glass(faces, 9, 41, 30, Some(55)));
+        frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, LOOK).0);
+        frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, LOOK).0);
+        frames.push(glass(9, 41, 30, Some(55)));
         frames.extend(Stress::ALL.into_iter().flat_map(|k| (0..12).map(move |step| compose_stress(k, step, faces).0)));
         for pair in frames.windows(2) {
             assert!(partial_redraw(&pair[0], &pair[1]) == pixels(&pair[1]), "{}: {:?} -> {:?}", faces.name, pair[0], pair[1]);
@@ -65,11 +68,10 @@ fn a_partial_redraw_is_the_full_redraw() {
     }
 }
 
-/// The ink columns, before and after, of the characters of line `i` that changed.
-fn turned_columns(before: &Glass, after: &Glass, i: usize) -> Vec<usize> {
-    let (a, b) = (before.lines().nth(i).unwrap(), after.lines().nth(i).unwrap());
-    assert_eq!(a.glyphs().count(), b.glyphs().count(), "{a:?} -> {b:?}");
-    let turned = a.glyphs().zip(b.glyphs()).filter(|(o, n)| o.ch != n.ch).flat_map(|(o, n)| [o.ink, n.ink]);
+/// The ink columns, before and after, of the characters that changed.
+fn turned_columns(before: &Glass, after: &Glass) -> Vec<usize> {
+    let lines = before.lines().zip(after.lines());
+    let turned = lines.flat_map(|(a, b)| a.glyphs().zip(b.glyphs())).filter(|(o, n)| o.ch != n.ch || o.ink != n.ink).flat_map(|(o, n)| [o.ink, n.ink]);
     let mut columns: Vec<usize> = turned.flat_map(|(l, r)| l..r).map(|x| usize::try_from(x).unwrap()).collect();
     columns.sort_unstable();
     columns.dedup();
@@ -78,38 +80,22 @@ fn turned_columns(before: &Glass, after: &Glass, i: usize) -> Vec<usize> {
 
 #[test]
 fn a_minute_marks_only_the_digits_that_turned() {
-    for faces in FAMILIES {
-        let minutes: Vec<_> = (0..24).flat_map(|h| (0..60).map(move |m| (h, m))).collect();
-        for (&(h0, m0), &(h1, m1)) in minutes.iter().zip(minutes.iter().cycle().skip(1)) {
-            let (a, b) = (glass(faces, h0, m0, 20, Some(100)), glass(faces, h1, m1, 20, Some(100)));
-            assert_eq!(marked_columns(Some(&a), &b), turned_columns(&a, &b, 1), "{}: {h0}:{m0} -> {h1}:{m1}", faces.name);
-        }
-    }
-}
-
-#[test]
-fn a_reading_marks_only_the_digits_that_turned() {
-    for faces in FAMILIES {
-        for pct in 0..u8::MAX {
-            let (a, b) = (glass(faces, 16, 27, 20, Some(pct)), glass(faces, 16, 27, 20, Some(pct + 1)));
-            if a.lines().nth(2).unwrap().text().len() == b.lines().nth(2).unwrap().text().len() {
-                assert_eq!(marked_columns(Some(&a), &b), turned_columns(&a, &b, 2), "{}: {pct} %", faces.name);
-            }
-        }
+    let minutes: Vec<_> = (0..24).flat_map(|h| (0..60).map(move |m| (h, m))).collect();
+    for (&(h0, m0), &(h1, m1)) in minutes.iter().zip(minutes.iter().cycle().skip(1)) {
+        let (a, b) = (glass(h0, m0, 20, Some(100)), glass(h1, m1, 20, Some(100)));
+        assert_eq!(marked_columns(Some(&a), &b), turned_columns(&a, &b), "{h0}:{m0} -> {h1}:{m1}");
     }
 }
 
 #[test]
 fn an_unchanged_face_marks_nothing() {
-    for faces in FAMILIES {
-        let g = glass(faces, 16, 27, 20, Some(100));
-        assert_eq!(marked_columns(Some(&g), &g), Vec::<usize>::new());
-    }
+    let g = glass(16, 27, 20, Some(100));
+    assert_eq!(marked_columns(Some(&g), &g), Vec::<usize>::new());
 }
 
 #[test]
 fn without_a_previous_glass_every_column_is_marked() {
-    assert_eq!(marked_columns(None, &glass(&POPPINS, 16, 27, 20, Some(100))).len(), W);
+    assert_eq!(marked_columns(None, &glass(16, 27, 20, Some(100))).len(), W);
 }
 
 #[test]

@@ -68,7 +68,7 @@ pub enum Page {
     Alarms,
     /// The charge and what the watch runs on.
     Battery,
-    /// The radio, its pairing prompt, and the switch.
+    /// The radio and pairing, each a row, and a pairing's prompt.
     Bluetooth,
     /// The sensor the radio reads, such as a heart-rate strap: its reading or what it is doing.
     Sensor,
@@ -111,6 +111,10 @@ pub enum Item {
     UseDefault(Scope),
     /// One of the choices of the setting being edited, by its place in [`Setting::definition`].
     Choice(Setting, u8),
+    /// The radio, which Select turns on or off.
+    Radio,
+    /// Pairing, which Select opens or closes.
+    Pairing,
 }
 
 impl Item {
@@ -124,6 +128,8 @@ impl Item {
             Self::Setting(_, setting) => setting.definition().word,
             Self::UseDefault(_) => "default",
             Self::Choice(setting, at) => setting.definition().choice(at).word,
+            Self::Radio => "radio",
+            Self::Pairing => "pairing",
         }
     }
 }
@@ -276,7 +282,6 @@ pub const fn action(page: Page, press: Press, pairing: Option<Ask>) -> Option<Ac
     match (page, press.button, press.long, pairing) {
         (Page::Bluetooth, LogicalButton::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
         (Page::Bluetooth, LogicalButton::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
-        (Page::Bluetooth, LogicalButton::Select, false, None) => Some(Action::ToggleBluetooth),
         (Page::Bluetooth, LogicalButton::Select, true, None) => Some(Action::TogglePairing),
         (Page::Picker(_), LogicalButton::Up, false, _) => Some(Action::Move(-1)),
         (Page::Picker(_), LogicalButton::Down, false, _) => Some(Action::Move(1)),
@@ -470,15 +475,30 @@ impl From<Option<Ask>> for Pairings {
     }
 }
 
-/// How long after a compared pairing ends Select on the Bluetooth page is not yet the radio's
-/// switch: a press meant for the pairing may still be on the way.
+/// How long after a compared pairing ends the Bluetooth page's rows are still withheld: a press
+/// meant for the pairing may still be on the way.
 pub const SETTLE_MS: u64 = 2_000;
 
 /// The longest a pairing whose comparison has gone is waited for: the core gives no step of one
-/// longer, so past it the core's word is stale and the switch comes back.
+/// longer, so past it the core's word is stale and the rows come back.
 pub const FINISH_MS: u64 = NUMERIC_DEADLINE.0 as u64 + NUMERIC_BACKSTOP.0 as u64;
 
-/// Why the Bluetooth page's switch is withheld ([`Nav::withheld`]).
+/// The Bluetooth page's rows.
+pub const BLUETOOTH_ROWS: [Item; 2] = [Item::Radio, Item::Pairing];
+
+/// What the Bluetooth page has up ([`Nav::bluetooth`]): its rows only while Select does what they
+/// say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnBluetooth {
+    /// A pairing's question.
+    Asks(Ask),
+    /// How a pairing stands.
+    Withheld(Withheld),
+    /// [`BLUETOOTH_ROWS`], and which is marked.
+    Rows(usize),
+}
+
+/// Why the Bluetooth page's rows are withheld ([`Nav::withheld`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Withheld {
     /// A compared pairing is still under way: the other device has yet to finish it.
@@ -599,6 +619,8 @@ pub struct Nav {
     /// changed the page.
     pressed_at_ms: u64,
     sport: Kind,
+    /// A pairing key wants seeing to ([`Nav::key_trouble`]).
+    key_trouble: bool,
     comparison: Comparison,
     over: Over,
 }
@@ -621,13 +643,14 @@ impl Nav {
             switch_ms: None,
             pressed_at_ms: 0,
             sport: Kind::ALL[0],
+            key_trouble: false,
             comparison: Comparison::None,
             over: Over::Wearer,
         }
     }
 
     /// The face over whatever is up at `now_ms`, for an alarm's ring, until [`Nav::ring_over`]. A compared
-    /// pairing is still remembered: the ring does not bring the switch back early. Its digits are
+    /// pairing is still remembered: the ring does not bring the rows back early. Its digits are
     /// off the glass, to be read anew if they are drawn again.
     pub fn ring(&mut self, now_ms: u64) {
         self.unread();
@@ -734,6 +757,12 @@ impl Nav {
         }
     }
 
+    /// Whether the watch and a phone or computer disagree about a pairing key: the Bluetooth page
+    /// then opens on pairing, which mends it, and not on turning the radio off.
+    pub const fn key_trouble(&mut self, trouble: bool) {
+        self.key_trouble = trouble;
+    }
+
     /// The rows of `page`, if it is a list and has any.
     fn items(&self, page: Page) -> Option<Items> {
         // GPS's settings, where they are offered for `scope`.
@@ -755,6 +784,7 @@ impl Nav {
             }
             Page::Edit(_, setting) => Items::of((0..).zip(setting.definition().choices).map(|(at, _)| Item::Choice(setting, at))),
             Page::Advanced(scope) => Items::of(tunes(scope).into_iter().flat_map(|_| Setting::ALL).map(|s| Item::Setting(scope, s)).chain(default(scope))),
+            Page::Bluetooth => Items::of(BLUETOOTH_ROWS),
             _ => {
                 let pages = page.listed()?.iter().copied();
                 Items::of(pages.filter(|&p| self.tuning.is_some() || p != Page::SetUp(Scope::Every)).map(Item::Open))
@@ -788,18 +818,23 @@ impl Nav {
         }
     }
 
-    /// `page` over the one up, which Back returns to; a list opens at its first row, the sports
-    /// at the last chosen and an editor at the choice kept. Returns `page`.
+    /// The row `page` opens at: a list's first, the sports' last chosen, Bluetooth's pairing while a
+    /// key is in trouble and an editor's choice kept.
+    fn opens_at(&self, page: Page) -> Option<Item> {
+        match page {
+            Page::SportPicker => Some(Item::Sport(self.sport)),
+            Page::Bluetooth if self.key_trouble => Some(Item::Pairing),
+            Page::Edit(scope, setting) => self.tuning.map(|t| Item::Choice(setting, t.choice(scope, setting))),
+            _ => self.items(page).and_then(|rows| rows.first().copied()),
+        }
+    }
+
+    /// `page` over the one up, which Back returns to. Returns `page`.
     fn open(&mut self, page: Page) -> Page {
         if self.up.page != Page::Face {
             self.path.push(self.up);
         }
-        let row = match page {
-            Page::SportPicker => Some(Item::Sport(self.sport)),
-            Page::Edit(scope, setting) => self.tuning.map(|t| Item::Choice(setting, t.choice(scope, setting))),
-            _ => self.items(page).and_then(|rows| rows.first().copied()),
-        };
-        self.up = Step { page, row };
+        self.up = Step { page, row: self.opens_at(page) };
         self.over = Over::Wearer;
         page
     }
@@ -866,7 +901,7 @@ impl Nav {
                     Item::Open(page) => Some(self.open(page)),
                     Item::Sport(_) => Some(self.open(Page::Workout)),
                     Item::Setting(scope, setting) => Some(self.open(Page::Edit(scope, setting))),
-                    Item::Mode(_) | Item::UseDefault(_) | Item::Choice(..) => None,
+                    Item::Mode(_) | Item::UseDefault(_) | Item::Radio | Item::Pairing | Item::Choice(..) => None,
                 });
             }
         }
@@ -896,20 +931,22 @@ impl Nav {
     /// and a workout is `recording` or not. A held Back is the face from anywhere but a pairing's
     /// question. A comparison takes a yes only from a press made once its digits had been on the
     /// glass for [`READ_MS`], however long it was then held, and one whose pairing is not yet
-    /// over and settled leaves the radio's switch and the pairing window alone ([`Nav::withheld`]).
+    /// over and settled leaves the radio and the pairing window alone ([`Nav::withheld`]).
     pub fn pressed(&mut self, press: Press, made_ms: u64, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>) -> Pressed {
         let pairings = pairings.into();
         self.gone(now_ms, pairings);
         let pairing = pairings.ask();
-        let (before, on_bluetooth) = (self.up, self.up.page == Page::Bluetooth);
-        let action = match action(self.up.page, press, pairing).or_else(|| self.tunes(press)) {
-            // Short or held, a Select there may still be meant for the digits.
-            Some(_) if on_bluetooth && press.button == LogicalButton::Select && pairing.is_none() && self.withheld(now_ms).is_some() => None,
+        let before = self.up;
+        let covered = self.up.page == Page::Bluetooth && !matches!(self.bluetooth(now_ms, pairings), OnBluetooth::Rows(_));
+        let action = match action(self.up.page, press, pairing).or_else(|| if covered { None } else { self.chooses(press) }) {
+            // A held Select may still be meant for the digits.
+            Some(Action::TogglePairing) if covered => None,
             Some(Action::Compare(digits, true)) if !self.read(digits, made_ms) => None,
             action => action,
         };
         self.touched(now_ms);
-        let opened = if on_bluetooth && pairing.is_some() && press.long { None } else { self.go(press, now_ms, recording) };
+        let stays = press.long && pairing.is_some() || matches!(press.button, LogicalButton::Up | LogicalButton::Down);
+        let opened = if covered && stays { None } else { self.go(press, now_ms, recording) };
         let action = match opened {
             Some(Page::Picker(target)) => Some(Action::OpenPicker(target)),
             _ => action,
@@ -917,8 +954,8 @@ impl Nav {
         Pressed { moved: self.up != before, opened, action }
     }
 
-    /// The setting `press` changes: a row's, or the editor's choice kept.
-    fn tunes(&self, press: Press) -> Option<Action> {
+    /// What `press` does to the row marked, or the editor's choice it keeps.
+    fn chooses(&self, press: Press) -> Option<Action> {
         if press.long || press.button != LogicalButton::Select {
             return None;
         }
@@ -926,6 +963,8 @@ impl Nav {
             (Page::Edit(scope, _), Some(Item::Choice(setting, at))) => Change::Set(scope, setting, at),
             (_, Some(Item::Mode(scope))) => Change::NextMode(scope),
             (_, Some(Item::UseDefault(scope))) => Change::UseDefault(scope),
+            (_, Some(Item::Radio)) => return Some(Action::ToggleBluetooth),
+            (_, Some(Item::Pairing)) => return Some(Action::TogglePairing),
             _ => return None,
         };
         Some(Action::Tune(change))
@@ -940,7 +979,7 @@ impl Nav {
             return rung;
         }
         self.cover();
-        self.up = Step { page, row: self.items(page).and_then(|rows| rows.first().copied()) };
+        self.up = Step { page, row: self.opens_at(page) };
         self.over = Over::Watch { pressed: false };
         self.changed(now_ms);
         true
@@ -1004,8 +1043,17 @@ impl Nav {
         }
     }
 
-    /// Why Select on the Bluetooth page is not the radio's switch at `now_ms`, if it is not: the
-    /// page draws none.
+    /// What the Bluetooth page has up at `now_ms`, while `pairings` wait.
+    #[must_use]
+    pub fn bluetooth(&self, now_ms: u64, pairings: impl Into<Pairings>) -> OnBluetooth {
+        match (pairings.into().ask(), self.withheld(now_ms)) {
+            (Some(ask), _) => OnBluetooth::Asks(ask),
+            (None, Some(why)) => OnBluetooth::Withheld(why),
+            (None, None) => OnBluetooth::Rows(self.rows().map_or(0, |(_, at)| at)),
+        }
+    }
+
+    /// Why the Bluetooth page's rows are out of reach at `now_ms`, if they are.
     #[must_use]
     pub const fn withheld(&self, now_ms: u64) -> Option<Withheld> {
         match self.comparison {
@@ -1026,15 +1074,14 @@ impl Nav {
         matches!(self.comparison, Comparison::Asking(_, asked, since) if asked == digits && made_ms >= since.saturating_add(READ_MS))
     }
 
-    /// A compared pairing ended less than [`SETTLE_MS`] before `now_ms`: the Bluetooth page shows no
-    /// switch, and Select throws none.
+    /// A compared pairing ended less than [`SETTLE_MS`] before `now_ms`.
     #[must_use]
     const fn settling(&self, now_ms: u64) -> bool {
         matches!(self.comparison, Comparison::Gone(at) if now_ms < at.saturating_add(SETTLE_MS))
     }
 
     /// A compared pairing's end forgotten once it has settled, after the page it brought up has left
-    /// by it. On the Bluetooth page that brings the switch back, which a button already
+    /// by it. On the Bluetooth page that brings the rows back, which a button already
     /// down was not meant for, but Back.
     fn settled(&mut self, now_ms: u64) {
         if let Comparison::Gone(at) = self.comparison {
@@ -1042,6 +1089,9 @@ impl Nav {
                 self.comparison = Comparison::None;
                 if self.up.page == Page::Bluetooth {
                     self.switch_ms = Some(at.saturating_add(SETTLE_MS));
+                    if self.key_trouble {
+                        self.up.row = Some(Item::Pairing);
+                    }
                 }
             }
         }
@@ -1053,7 +1103,7 @@ impl Nav {
         match (self.up.page.wait_ms(pairing, recording), self.up.page, self.comparison) {
             // The page stays for the end of a pairing whose comparison was on it.
             (_, Page::Bluetooth, Comparison::Answered(..)) | (None, ..) => None,
-            // Nobody pressed at the comparison that brought the page up: it goes as its switch
+            // Nobody pressed at the comparison that brought the page up: it goes as its rows
             // would come back, live to a press in the dark.
             (Some(_), Page::Bluetooth, Comparison::Gone(at)) if matches!(self.over, Over::Watch { pressed: false }) => Some(at.saturating_add(SETTLE_MS)),
             (Some(_), ..) if self.brought() => Some(self.pressed_at_ms.saturating_add(BROUGHT_MS)),
@@ -1061,16 +1111,16 @@ impl Nav {
         }
     }
 
-    /// When [`Nav::tick`] next has something to do, or the Bluetooth page its switch to draw
+    /// When [`Nav::tick`] next has something to do, or the Bluetooth page its rows to draw
     /// again, while `pairing` waits and a workout is `recording` or not.
     #[must_use]
     pub fn deadline_ms(&self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
-        let switch = match (self.up.page, self.comparison) {
+        let rows = match (self.up.page, self.comparison) {
             (Page::Bluetooth, Comparison::Gone(at)) => Some(at.saturating_add(SETTLE_MS)),
             (Page::Bluetooth, Comparison::Answered(_, since)) => Some(since.saturating_add(FINISH_MS)),
             _ => None,
         };
-        self.wait_ends_ms(pairing, recording).into_iter().chain(switch).min()
+        self.wait_ends_ms(pairing, recording).into_iter().chain(rows).min()
     }
 
     /// The page up at `now_ms`: once this page's wait has passed, the face, or what the watch
@@ -1707,11 +1757,11 @@ mod tests {
     }
 
     #[test]
-    fn select_on_the_bluetooth_page_switches_the_radio_opens_pairing_or_answers_the_comparison() {
+    fn select_on_the_bluetooth_page_opens_pairing_when_held_or_answers_the_comparison() {
         let select = short(LogicalButton::Select);
         let held = Press { button: LogicalButton::Select, long: true };
         let compare = Some(COMPARE);
-        assert_eq!(action(Page::Bluetooth, select, None), Some(Action::ToggleBluetooth));
+        assert_eq!(action(Page::Bluetooth, select, None), None, "the row marked says");
         assert_eq!(action(Page::Bluetooth, held, None), Some(Action::TogglePairing));
         assert_eq!(action(Page::Bluetooth, select, compare), Some(Action::Compare(DIGITS, true)));
         assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare), Some(Action::Compare(DIGITS, false)));
@@ -1730,6 +1780,48 @@ mod tests {
         for button in [LogicalButton::Up, LogicalButton::Down] {
             assert_eq!(action(Page::Bluetooth, short(button), compare), None);
         }
+    }
+
+    /// A key's trouble opens the Bluetooth page on the row that mends it.
+    #[test]
+    fn a_keys_trouble_opens_bluetooth_on_pairing() {
+        for (trouble, row) in [(false, 0), (true, 1)] {
+            let mut nav = Nav::new();
+            nav.key_trouble(trouble);
+            nav.take(Page::Bluetooth, 1_000);
+            assert_eq!(nav.bluetooth(1_000, None), OnBluetooth::Rows(row));
+        }
+    }
+
+    /// Whether the key was in trouble before the pairing or is found lost by it, and whether or not
+    /// the pairing brought the page up.
+    #[test]
+    fn a_failed_pairing_leaves_bluetooth_on_pairing_while_a_key_is_in_trouble() {
+        for (before, after, brought, row) in [(true, true, true, 1), (false, true, true, 1), (false, true, false, 1), (false, false, false, 0)] {
+            let mut nav = Nav::new();
+            nav.key_trouble(before);
+            if !brought {
+                nav.take(Page::Bluetooth, 0);
+            }
+            nav.show(Page::Bluetooth, 1_000);
+            nav.tick(1_000, Some(COMPARE), None);
+            let yes = nav.pressed(short(LogicalButton::Select), 1_000 + READ_MS, 1_000 + READ_MS, Some(COMPARE), None);
+            assert_eq!(yes.action, Some(Action::Compare(DIGITS, true)));
+            nav.tick(3_000, None, None);
+            nav.key_trouble(after);
+            let back = 3_000 + SETTLE_MS;
+            nav.tick(back, None, None);
+            assert_eq!((nav.page(), nav.bluetooth(back, None)), (Page::Bluetooth, OnBluetooth::Rows(row)), "{before} {after} {brought}");
+        }
+    }
+
+    /// As for a passkey, which is not compared, so nothing settles after it.
+    #[test]
+    fn bluetooth_brought_up_opens_on_pairing_while_a_key_is_in_trouble() {
+        let mut nav = Nav::new();
+        nav.key_trouble(true);
+        nav.show(Page::Bluetooth, 1_000);
+        assert_eq!(nav.rows().map(|(rows, at)| rows[at]), Some(Item::Pairing));
     }
 
     /// Select on the system page wears the watch the next way and stays there; no other press acts.
@@ -1886,7 +1978,7 @@ mod tests {
     }
 
     /// A page given back, or gone back to, is the wearer's, with its own wait; and a pairing over
-    /// brings a switch back on the Bluetooth page alone.
+    /// brings the rows back on the Bluetooth page alone.
     #[test]
     fn a_page_left_by_the_watch_or_the_wearer_leaves_nothing_of_it() {
         let brought = || {
@@ -1958,8 +2050,8 @@ mod tests {
         }
     }
 
-    /// A comparison given up on: Select pushed while its page draws no switch, and let go after,
-    /// neither throws the switch nor reaches the page under it.
+    /// A comparison given up on: Select pushed while its page has no rows, and let go after,
+    /// neither acts on one nor reaches the page under it.
     #[test]
     fn select_pushed_as_a_pairing_ends_does_nothing() {
         let select = short(LogicalButton::Select);
@@ -2130,10 +2222,36 @@ mod tests {
         assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS, 4_000 + SETTLE_MS, None, None).action, Some(Action::TogglePairing));
     }
 
-    /// Answered, a pairing is the other device's to finish, in seconds or most of a minute: the
-    /// switch stays away, and the page up, until 2 s after it has, whoever sees that first.
+    /// A held Select is pairing's on either row, and while a pairing asks, goes on or has just
+    /// ended the rows are out of sight, so no press moves or acts on them.
     #[test]
-    fn the_switch_waits_for_an_answered_pairing_to_end() {
+    fn bluetooths_rows_turn_the_radio_and_pairing_while_they_are_seen() {
+        let press = |nav: &mut Nav, button, long, pairing: Pairing| {
+            let action = nav.pressed(Press { button, long }, 60_000, 60_000, pairing, None).action;
+            (action, nav.rows().map(|(rows, at)| rows[at]), nav.page())
+        };
+        let on = |row, action| (action, Some(row), Page::Bluetooth);
+        let mut nav = Nav::new();
+        nav.take(Page::Bluetooth, 60_000);
+        for (row, action, next) in [(Item::Radio, Action::ToggleBluetooth, LogicalButton::Down), (Item::Pairing, Action::TogglePairing, LogicalButton::Up)] {
+            assert_eq!(press(&mut nav, LogicalButton::Select, false, Pairing::None), on(row, Some(action)));
+            assert_eq!(press(&mut nav, LogicalButton::Select, true, Pairing::None), on(row, Some(Action::TogglePairing)));
+            for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Select] {
+                assert_eq!(press(&mut nav.clone(), button, false, Pairing::Asking(PASSKEY)), on(row, None), "{button:?} under a passkey");
+            }
+            press(&mut nav, next, false, Pairing::None);
+        }
+        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Select] {
+            let mut nav = compared();
+            assert_eq!(press(&mut nav, button, false, Pairing::Waiting), on(Item::Radio, None), "{button:?} while it goes on");
+            assert_eq!(press(&mut nav, button, false, Pairing::None), on(Item::Radio, None), "{button:?} as it ends");
+        }
+    }
+
+    /// Answered, a pairing is the other device's to finish, in seconds or most of a minute: the
+    /// rows stay away, and the page up, until [`SETTLE_MS`] after it has, whoever sees that first.
+    #[test]
+    fn the_rows_wait_for_an_answered_pairing_to_end() {
         let select = short(LogicalButton::Select);
         for waiting in [Pairing::Waiting, Pairing::Asking(PASSKEY)] {
             for gap in [700, SETTLE_MS, 3_500, 25_000, FINISH_MS - 6] {
@@ -2159,7 +2277,7 @@ mod tests {
         }
     }
 
-    /// A core that never says the pairing ended does not keep the switch for ever.
+    /// A core that never says the pairing ended does not keep the rows for ever.
     #[test]
     fn an_answered_pairing_is_waited_for_no_longer_than_the_core_lets_one_run() {
         let select = short(LogicalButton::Select);
@@ -2229,25 +2347,24 @@ mod tests {
         assert_eq!(nav.pressed(select, 6_400 + SETTLE_MS, 6_400 + SETTLE_MS, None, None), SWITCHED);
     }
 
-    /// Only the switch waits: the other buttons, and the other pages' Select, do as ever.
+    /// Only the rows wait: Back, and the other pages' Select, do as ever.
     #[test]
-    fn a_comparison_just_gone_holds_up_only_the_switch() {
-        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
-            let (mut settling, mut settled) = (compared(), Nav::new());
-            settled.show(Page::Bluetooth, 0);
-            assert_eq!(settling.pressed(short(button), 3_000, 3_000, None, None), settled.pressed(short(button), 3_000, 3_000, None, None));
-            assert_eq!(settling.page(), settled.page());
-        }
+    fn a_comparison_just_gone_holds_up_only_the_rows() {
+        let back = short(LogicalButton::Back);
+        let (mut settling, mut settled) = (compared(), Nav::new());
+        settled.show(Page::Bluetooth, 0);
+        assert_eq!(settling.pressed(back, 3_000, 3_000, None, None), settled.pressed(back, 3_000, 3_000, None, None));
+        assert_eq!(settling.page(), settled.page());
         let mut nav = compared();
         nav.tick(3_000, None, None);
         nav.take(Page::System, 3_000);
         assert_eq!(nav.pressed(short(LogicalButton::Select), 3_100, 3_100, None, None).action, Some(Action::NextWear));
     }
 
-    /// The page is drawn again when its switch comes back, and no sooner than its own wait asks
+    /// The page is drawn again when its rows come back, and no sooner than its own wait asks
     /// on any other page.
     #[test]
-    fn the_switch_coming_back_is_a_deadline_on_the_bluetooth_page() {
+    fn the_rows_coming_back_are_a_deadline_on_the_bluetooth_page() {
         let mut nav = attended();
         assert_eq!(nav.deadline_ms(Some(COMPARE), None), None);
         nav.tick(3_000, None, None);
@@ -2275,7 +2392,7 @@ mod tests {
     }
 
     /// A comparison nobody pressed at, as an unanswered one on battery, takes its page with it:
-    /// no switch is left live to a press in the dark on a page the wearer never went to.
+    /// no row is left live to a press in the dark on a page the wearer never went to.
     #[test]
     fn a_comparison_nobody_pressed_at_takes_its_page_with_it() {
         let select = short(LogicalButton::Select);
@@ -2363,10 +2480,10 @@ mod tests {
         assert_eq!(nav.pressed(select, 9_000 + READ_MS, 9_000 + READ_MS, Some(COMPARE), None), yes);
     }
 
-    /// A ring takes the face, and neither brings the switch back while an answered pairing is
+    /// A ring takes the face, and neither brings the rows back while an answered pairing is
     /// still under way nor keeps digits as read.
     #[test]
-    fn a_ring_does_not_bring_the_switch_back_early() {
+    fn a_ring_does_not_bring_the_rows_back_early() {
         let select = short(LogicalButton::Select);
         let mut nav = compared();
         nav.tick(5_000, Pairing::Waiting, None);
@@ -2379,7 +2496,7 @@ mod tests {
         assert_eq!(nav.withheld(8_000 + SETTLE_MS - 1), Some(Withheld::Over));
         assert_eq!(nav.pressed(select, 8_000 + SETTLE_MS, 8_000 + SETTLE_MS, Pairing::None, None).action, Some(Action::ToggleBluetooth));
         // Digits the ring took off the glass: answered or lapsed under it, their pairing still
-        // withholds the switch; still asked after it, they are read anew.
+        // withholds the rows; still asked after it, they are read anew.
         let mut rung = compared();
         rung.ring(0);
         assert!(!rung.comparing());

@@ -6,39 +6,31 @@
 
 ## The face
 
-# The date line before the clock has been set.
-face-set-time = set time
-# The time before the clock has been set, its digits as figure dashes (U+2012).
-face-time-unset = ‒‒:‒‒
-# A date the clock holds that is not a real day.
-face-date-invalid = ?
-# The charge in whole percent, 0 to 255.
-charge-percent = { $pct } %
-# The charge before the gauge has a reading, its digits as figure dashes.
-charge-unset = ‒‒ %
-# In place of the date while the alarm rings, in capitals like the pages' titles.
-face-alarm-ringing = ALARM
-# In place of the date after the alarm was found too late to ring, until a press.
-face-alarm-missed = MISSED
+# Across the top of the face, in about eight letters: a missed alarm, a clock not set, and
+# Bluetooth, whose page says what is wrong.
+face-missed = missed
+face-set = set time
+face-bluetooth = Bluetooth
+# A ringing alarm: its word over the time, and under it that any press ends it.
+alert-alarm = alarm
+alert-any-button = any button stops
 
 ## Alarms
 
-# The page's title and its editor's list's, in capitals like the other pages' titles.
-alarms-title = ALARMS
-# The page with no alarm set, and under it what Select does.
-alarms-none = none set
-alarms-select-adds = Select adds one
-alarms-select-sets = Select sets them
 # The list's first row, which adds an alarm.
-alarms-new = + new alarm
-# After an alarm's time in a list: the days it rings on, or that it is off.
+alarms-new = new alarm
+# The part of an alarm being set, and the days it rings on, or that it is off, which follow its
+# time in a list.
+alarms-hour = hour
+alarms-minute = minute
+alarms-days = rings
 alarms-once = once
-alarms-every-day = every day
+alarms-every-day = daily
 alarms-weekdays = Mon-Fri
 alarms-weekends = Sat-Sun
-alarms-chosen-days = some days
+alarms-chosen-days = custom
 alarms-off = off
-# Under the list with an alarm under the cursor: how long until it rings.
+# Under the alarm marked in the list: how long until it rings.
 alarms-in-minutes = in { $m } min
 alarms-in-hours = in { $h } h { $m } min
 alarms-in-days = in { $d } d { $h } h
@@ -47,11 +39,6 @@ alarms-turn-off = turn off
 alarms-turn-on = turn on
 alarms-edit = edit
 alarms-delete = delete
-# Setting an alarm's time and days: the titles, and what the buttons do.
-alarms-new-title = NEW ALARM
-alarms-edit-title = EDIT ALARM
-alarms-select-next = Select: next
-alarms-select-saves = Select saves
 
 ## The lists of pages
 
@@ -59,6 +46,7 @@ alarms-select-saves = Select saves
 list-utilities = utilities
 list-start = start
 list-alarms = alarms
+list-alarm = alarm
 list-bluetooth = Bluetooth
 list-settings = settings
 list-strap = heart strap
@@ -109,151 +97,121 @@ tuning-the-default = the default
 
 ## System
 
-# The page's title, in capitals like the other pages'.
-system-title = SYSTEM
 # How the watch is worn: on the left wrist, on the right wrist with the buttons' sides swapped,
 # or upside down with the picture turned.
 system-wear-left = left wrist
 system-wear-right = right wrist
 system-wear-inverted = upside down
-# Under the wear: the corner of the picture whose button changes it, which moves with each change.
-system-change-top-left = press top-left to change
-system-change-top-right = press top-right to change
-system-change-bottom-left = press bottom-left to change
-system-change-bottom-right = press bottom-right to change
 
 ## About
 
-about-title = ABOUT
 about-product = { -product }
 
 ## Bluetooth
 
-# The page's title, in capitals like the other pages'.
-bluetooth-title = BLUETOOTH
-# The phone's link: the radio held off, starting, up but not findable, findable, a phone linked
-# but not yet secure, pairing with it, the link encrypted, and the radio held after a fault.
-# Drawn after Bluetooth's symbol: keep them short.
-bluetooth-off = off
+# What Select does to the radio, and to pairing.
+bluetooth-turn-on = turn on
+bluetooth-turn-off = turn off
+bluetooth-pair-new = pair a phone
+bluetooth-stop-pairing = stop pairing
+bluetooth-no-phone = no phone
+# Under a pairing's digits.
+bluetooth-same = same code?
+# The phone's link, under what Select does to the radio.
+bluetooth-off = now off
 bluetooth-starting = starting
-bluetooth-on = on
-bluetooth-discoverable = discoverable
 bluetooth-connecting = connecting
 bluetooth-pairing = pairing
-bluetooth-secure = secure link
+bluetooth-secure = phone linked
 bluetooth-failed = failed
-# In place of "discoverable" while only phones and computers already paired can connect.
-bluetooth-bonded-only = bonded only
 # How many phones and computers the watch keeps pairing keys for.
-bluetooth-bonded = { $n } bonded
-# In its place while a new phone or computer can pair, as a long press of Select allows for a few
-# minutes: before the time of day that ends, or alone when the clock is not set.
-bluetooth-pair-by = pair by
-bluetooth-pairing-open = pairing open
-# During a numeric comparison, under the six digits: Select if the phone shows the same
-# number, Back if it doesn't.
-bluetooth-select-matches = select: it matches
-bluetooth-back-no-match = back: no match
-# In the switch's place for a moment after a comparison ends, however it ended: Select is not
-# yet the switch.
+bluetooth-bonded = { $n } paired
+# In its place while a new phone or computer can pair, which the row allows for a few minutes:
+# before the time of day that ends, or alone when the clock is not set.
+bluetooth-pair-by = until
+bluetooth-pairing-open = open now
+# In the rows' place for a moment after a comparison ends, over the phone's link: Select is not
+# yet a row's.
 bluetooth-pairing-over = pairing over
 # During passkey entry, under the six digits: type them on the phone.
-bluetooth-type-passkey = type on the phone
+bluetooth-type-passkey = type this
 # On the Bluetooth page, for a phone or computer refused for a pairing key the watch no longer has.
-bluetooth-old-key = forget & pair
+bluetooth-old-key = forget and pair
 # On the Bluetooth page, for a phone or computer that lost its pairing key for the watch and
 # failed to pair again.
 bluetooth-lost-bond = pair again
-# On the face, for either, and for the radio held after a fault.
+# On the sensor page, for the radio held after a fault: that page says when it is tried again.
 bluetooth-see-page = see Bluetooth
-# The radio held after a fault: before the time of day it is tried again by itself. Select, on
-# the switch, turns it off; again, starts it afresh.
+# The radio held after a fault: before the time of day it is tried again by itself. Select
+# turns it off; again, starts it afresh.
 bluetooth-retry = retry
-
-## The glyph row, on the face above the date: Bluetooth's symbol while the phone's link is
-## news, then a heart for each sensor
-
-# A sensor's reading: beside its symbol, and large on its page.
-face-reading = { $value }
 
 ## A sensor
 
-# The page's title: what the sensor measures, in capitals like the other pages' titles.
-sensor-title-heart-rate = HEART RATE
-# The title for a sensor of a kind without its own.
-sensor-title = SENSOR
-# Under the reading in large figures, while it is current: its unit.
-sensor-unit-bpm = bpm
-# Under the reading drawn grey, no longer current: how many seconds old it is.
-sensor-age = { $s } s ago
 # No sensor chosen.
-sensor-none = none chosen
+sensor-none = no strap
 # Under it: how to choose one.
-sensor-select-chooses = Select chooses one
+sensor-select-chooses = choose one
 # A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
-sensor-select-changes = Select: change or forget
+sensor-select-changes = change it
 # A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off
-sensor-radio-held = Bluetooth stopped
-# Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
-sensor-finding = looking for it
-sensor-finding-slow = looking now and then
-# What the wearer can do while it is looked for, or after it was not found: a strap another app
-# holds stops advertising, so it looks the same as one switched off.
-sensor-wear-it = wear it, or close other apps
+sensor-radio-held = Bluetooth failed
+# Looked for, not linked since it was chosen.
+sensor-finding = finding strap
+# What the wearer can do while it is looked for: a strap another app holds stops advertising, so
+# it looks the same as one switched off.
+sensor-wear-it = wear it
 # Linked, not yet sending.
 sensor-connecting = connecting
 # Sending, but dropping or falling quiet often.
-sensor-unstable = signal unstable
-# What the wearer can do about it, or after it kept dropping.
-sensor-check-fit = check fit and battery
+sensor-unstable = weak signal
+# What the wearer can do about it.
+sensor-check-fit = check its fit
 # Linked, with nothing to send: a sensor at rest.
 sensor-idle = idle
 # Linked, and nothing received for a while.
-sensor-quiet = nothing received
+sensor-quiet = no reading
 # A heart-rate strap that says it is not touching the skin; no reading is shown.
-sensor-no-contact = not touching skin
+sensor-no-contact = not on skin
 # The link was lost, and it is looked for again; how many tries so far.
-sensor-reconnecting = lost: reconnecting
+sensor-reconnecting = reconnecting
 sensor-attempt = attempt { $n }
 # Linked, but without the service it was chosen for, and looked at again shortly.
-sensor-service-missing = service missing
+sensor-service-missing = no heart rate
 sensor-looking-again = looking again
 # Given up on until the wearer acts.
-sensor-not-found = not found: stopped
-sensor-kept-dropping = kept dropping: stopped
-sensor-pairing-failed = couldn't pair: stopped
-sensor-incompatible = not this kind of sensor
+sensor-not-found = not found
+sensor-kept-dropping = kept dropping
+sensor-pairing-failed = can't pair
+sensor-incompatible = not a strap
 # Not linked while the radio is busy with something that comes first; it carries on after.
 sensor-busy = radio busy
-sensor-busy-hint = it carries on after
+sensor-busy-hint = please wait
 
 ## Choosing a sensor
 
-# The picker's title, in capitals like the pages' titles.
-picker-title = CHOOSE
-picker-rower-title = CHOOSE PM5
-# While its scan runs, under the sensors heard so far.
+# While its scan runs: what helps, under the second until a sensor is heard; the second is then
+# the heading over those heard.
+picker-wear-it = wear or wake it
 picker-looking = looking
-# The scan over, none heard; and what Select does then.
+# The scan over, none heard; and what Select does then, or once the radio is off.
 picker-none-found = none found
-picker-look-again = Select looks again
+picker-look-again = look again
 # The scan could not run.
-picker-refused = Bluetooth off or busy
+picker-refused = can't look
+picker-refused-why = off or busy
 # On the chosen sensor's page, Select on it from the list: connect to it again, or choose none.
+# The first is also what to do about a sensor given up on.
 picker-try-again = try again
 picker-forget = forget it
-# Under that page's rows.
-picker-back-to-list = Back: the list
-# Under the list: what Select does.
-picker-select-chooses = Select chooses
-# In that line's place, or "Back: the list"'s, once Select asked for another rower or to forget
-# this one while a row is being recorded.
+# Under the row chosen, once Select asked for another rower or to forget this one while a row is
+# being recorded.
 picker-held = not during a row
 
 ## A workout
 
-# The page's title for a cardio workout, in capitals like the other pages' titles.
+# The page's title for a cardio workout.
 workout-title = WORKOUT
 # The page's title for a game of squash.
 workout-squash-title = SQUASH
@@ -316,8 +274,7 @@ workout-gps-lost = GPS lost { $m }:{ NUMBER($s, minimumIntegerDigits: 2) }
 workout-gps-lost-hours = GPS lost { $h }:{ NUMBER($m, minimumIntegerDigits: 2) }:{ NUMBER($s, minimumIntegerDigits: 2) }
 # Powered for a while and nothing heard from it.
 workout-gps-not-answering = GPS not answering
-# After Select is held: the question, and what Select and Back answer, in lower case like the
-# Bluetooth page's answers.
+# After Select is held: the question, and what Select and Back answer.
 workout-stop = Stop?
 workout-select-stops = select: stop
 workout-back-keeps-going = back: keep going
@@ -340,13 +297,14 @@ workout-ended-cut = recording ended, saved part kept
 workout-select-closes = select: ok
 # The whole screen while a held button counts down to resetting the watch into its bootloader,
 # the seconds left drawn large below it; letting go stops it.
-restarting-in = Restarting in
-restarting-let-go = let go to cancel
+restarting-in = restart in
+restarting-let-go = let go to stop
 # The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits in the
 # picture: upright, then turned half a turn for a watch worn upside down.
-restarting = Restarting
-restarting-keep-holding = for USB mode, hold top-right
-restarting-keep-holding-turned = for USB mode, hold bottom-left
+restarting = restarting
+restarting-for-usb = for USB mode
+restarting-hold-top-right = hold top right
+restarting-hold-bottom-left = hold bottom left
 
 # What each thing the watch knows is called.
 record-battery = battery

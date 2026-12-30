@@ -125,7 +125,7 @@ class Failures(unittest.TestCase):
                              ('attach', "a write was not answered (BleakDBusError('org.bluez.Error.NotPermitted'))")]:
             text = wrist_port.air_failure(kind, 'UNA', 'C2:3D:4E:5F:60:71', detail, paired=True, linux=True)
             self.assertIn('bluetoothctl remove C2:3D:4E:5F:60:71', text, detail)
-            self.assertIn('see Bluetooth', text)
+            self.assertIn('face says `Bluetooth`', text)
             self.assertIn('otherwise run again', text)
 
     def test_a_connection_that_merely_failed_is_tried_again(self):

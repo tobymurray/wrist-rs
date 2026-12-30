@@ -6,10 +6,6 @@ license.workspace = true
 publish.workspace = true
 description = "The watch face and its words per locale, laid out and checked on the host, and the memory LCD's pixel bus, timing and VCOM rate"
 
-[features]
-# PNGs of the tests' cases.
-preview = ["inscribed-disc/preview"]
-
 [dependencies]
 inscribed-disc.workspace = true
 embedded-graphics.workspace = true
@@ -20,6 +16,3 @@ wrist-logic = { path = "../wrist-logic" }
 [lints]
 workspace = true
 
-[[example]]
-name = "mockups"
-required-features = ["preview"]

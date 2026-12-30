@@ -4,7 +4,9 @@ use wrist_logic::power::ChargeNow;
 use crate::l10n::Sink;
 
 use crate::glass::sheet::{Look, Side};
-use crate::glass::pages::{compose, compose_about, compose_battery, About, Clock, Date, Faces, Short, Status, EN_GB};
+use crate::glass::face::compose_face;
+use crate::glass::pages::{compose_battery, About, Clock, Date, Faces, Short, Status, EN_GB};
+use crate::glass::system::compose_about;
 use crate::glass::text::{Font, Glass, Line, LINE_BYTES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,14 +142,15 @@ pub fn compose_stress(kind: Stress, step: u32, faces: &Faces) -> (Glass, Short) 
             }
         }
         Stress::Pages => {
+            let look = Look::new(Side::Right, &EN_GB);
             return match step % 3 {
                 0 => {
                     let clock = Some(Clock { h: 12, m: 34, s: 0 });
                     let date = Some(Date { year: 2026, month: 10, day: 27 });
-                    compose(&Status { clock, date, soc_pct: Some(56), ..Status::default() }, &EN_GB, faces)
+                    compose_face(&Status { clock, date, soc_pct: Some(56), ..Status::default() }, look)
                 }
-                1 => compose_battery(ChargeNow::of(56), Some(false), Some((2, 3)), Look::new(Side::Right, &EN_GB)),
-                _ => compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, &EN_GB, faces),
+                1 => compose_battery(ChargeNow::of(56), Some(false), Some((2, 3)), look),
+                _ => compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, look),
             };
         }
     }

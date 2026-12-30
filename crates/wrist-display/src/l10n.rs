@@ -184,13 +184,21 @@ impl Locale {
     pub fn date<S: Sink>(&self, sink: &mut S, d: Date) -> Result<(), S::Error> {
         for piece in self.date {
             match piece {
-                DatePiece::Weekday => sink.text(self.weekdays[usize::from(d.weekday() % 7)])?,
+                DatePiece::Weekday => self.weekday(sink, d)?,
                 DatePiece::Day => sink.day(d.day)?,
                 DatePiece::Month => sink.text(self.months[usize::from(d.month.clamp(1, 12) - 1)])?,
                 DatePiece::Text(s) => sink.text(s)?,
             }
         }
         Ok(())
+    }
+
+    /// The abbreviated weekday alone.
+    ///
+    /// # Errors
+    /// The sink's, when it does not fit.
+    pub fn weekday<S: Sink>(&self, sink: &mut S, d: Date) -> Result<(), S::Error> {
+        sink.text(self.weekdays[usize::from(d.weekday() % 7)])
     }
 
     /// # Errors

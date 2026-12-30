@@ -582,7 +582,6 @@ pub type Fills = [Option<Fill>; MAX_FILLS];
 pub struct Glass {
     lines: [Option<Placed>; MAX_LINES],
     n: usize,
-    switch: Option<crate::glass::switch::Switch>,
     ground: Ground,
     fills: Fills,
 }
@@ -596,7 +595,7 @@ impl Default for Glass {
 impl Glass {
     #[must_use]
     pub const fn new() -> Self {
-        Self { lines: [None; MAX_LINES], n: 0, switch: None, ground: Ground::Ringed, fills: [None; MAX_FILLS] }
+        Self { lines: [None; MAX_LINES], n: 0, ground: Ground::Ringed, fills: [None; MAX_FILLS] }
     }
 
     /// Nothing on `colour`.
@@ -655,16 +654,6 @@ impl Glass {
         cut
     }
 
-    /// A switch drawn under the lines.
-    pub fn set_switch(&mut self, switch: crate::glass::switch::Switch) {
-        self.switch = Some(switch);
-    }
-
-    #[must_use]
-    pub const fn switch(&self) -> Option<crate::glass::switch::Switch> {
-        self.switch
-    }
-
     /// Centres `line` in `font` on `baseline`, less the characters at its end that would not
     /// [`fit`](fits); a line past [`MAX_LINES`] or [`MAX_GLYPHS`] is dropped.
     ///
@@ -711,10 +700,9 @@ impl Glass {
     /// The columns where this glass can differ from `before` over the same background: the ink of
     /// the characters that changed or moved in a line that kept its font, baseline and paint, the ink of
     /// both versions of any other line, the fills that differ, and every column without `before` or
-    /// with a different switch or ground.
+    /// with a different ground.
     #[must_use]
     pub fn changed_columns(&self, before: Option<&Self>) -> [bool; WIDTH as usize] {
-        let before = before.filter(|b| b.switch == self.switch);
         crate::glass::scene::Scene::of(self).changed_columns(before.map(crate::glass::scene::Scene::of).as_ref())
     }
 

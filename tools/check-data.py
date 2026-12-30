@@ -16,7 +16,6 @@ ALLOWED = {
     'standalone_boot::NAV',
     'standalone_boot::alarm::EDITOR',
     'standalone_boot::alarm::WAKE_TEST_LATE',
-    'standalone_boot::ble::ROW',
     'standalone_boot::ble::SENSOR',
     'standalone_boot::glass::STRESS_EVERY_MS',
     'standalone_boot::panel_dma::EDGE',

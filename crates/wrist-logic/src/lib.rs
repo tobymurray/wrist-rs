@@ -4,7 +4,6 @@
 
 pub mod alarm_editor;
 pub mod buttons;
-pub mod cadence;
 pub mod console;
 pub mod crash;
 pub mod debrief;

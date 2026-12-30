@@ -20,7 +20,7 @@ fn main() {
     let cardio = Scope::Sport(Kind::Cardio);
     let mut tuning = Tuning::default();
     tuning.apply(Change::NextMode(cardio));
-    let values = Values { alarms: Summary::Next(Alarm::new(7, 0, Days::ONCE).unwrap()), radio: true, strap: true, wear: WearOrientation::LeftWrist, tuning, gps: true };
+    let values = Values { alarms: Summary::Next(Alarm::new(7, 0, Days::ONCE).unwrap()), phone: wrist_ble::policy::status::PhoneStatus::Connected, strap: true, wear: WearOrientation::LeftWrist, tuning, gps: true };
     let pages = [
         Page::SportPicker, Page::Utilities, Page::Settings, Page::SetUp(Scope::Every), Page::SetUp(cardio), Page::SetUp(Scope::Sport(Kind::Rowing)),
         Page::SetUp(Scope::Sport(Kind::Squash)), Page::Advanced(cardio), Page::Edit(cardio, Setting::Movement), Page::Edit(cardio, Setting::Band),

@@ -12,7 +12,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
-use wrist_logic::alarm_editor::{Change, Editor, ListRow, Rows, View};
+use wrist_logic::alarm_editor::{Change, Editor, ListRow, View};
 use wrist_logic::haptic::{Pattern, ALARM_FOR_MS};
 use wrist_logic::pages::Press;
 use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, Summary, DAY};
@@ -107,18 +107,9 @@ pub fn change(f: impl FnOnce(&mut Alarms)) {
     crate::wake_display();
 }
 
-/// The alarms in a word, for their row.
+/// The alarms in a word, for their row and their page.
 pub fn summary() -> Summary {
     ALARMS.lock(|a| a.borrow().summary(rtc::checked().zip(rtc::now_minute())))
-}
-
-/// The alarms page's rows.
-pub fn overview() -> Rows {
-    let next = rtc::checked().zip(rtc::now_minute());
-    ALARMS.lock(|a| {
-        let alarms = a.borrow();
-        Rows::overview(&alarms, next.and_then(|(c, now)| alarms.next_ring(c, now)).map(|(alarm, _)| alarm.at))
-    })
 }
 
 /// The editor from its start.

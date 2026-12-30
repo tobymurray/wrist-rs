@@ -206,8 +206,9 @@ impl<A: Copy + PartialEq> Picker<A> {
         }
     }
 
-    /// The radio went, whatever the scan did.
+    /// The radio went, whatever the scan did: back to the list, where Select looks again.
     pub fn radio_off(&mut self) {
+        self.page = None;
         self.scan = Scan::Off;
         self.refused = false;
     }
@@ -296,7 +297,7 @@ impl<A: Copy + PartialEq> Picker<A> {
     /// What Select does now, opening the chosen sensor's page when it is under the cursor: `None`
     /// while the scan has found nothing yet.
     pub fn pick(&mut self) -> Option<Choice<A>> {
-        // With the radio gone a choice could not reach it, forgetting included.
+        // With the radio gone a choice could not reach it.
         if self.scan == Scan::Off {
             return Some(Choice::LookAgain);
         }
@@ -589,13 +590,10 @@ mod tests {
         let mut p = chosen(9, Name::of(b"mine"), true);
         p.heard(1, -50, None, true);
         p.ended(false);
-        // The chosen sensor's page open when the radio goes: neither row reaches it.
+        // The chosen sensor's page open when the radio goes: closed, as neither row reaches it.
         assert_eq!(p.pick(), Some(Choice::ChosenPage));
         p.radio_off();
-        assert_eq!(p.pick(), Some(Choice::LookAgain));
-        p.step(1);
-        assert_eq!(p.pick(), Some(Choice::LookAgain));
-        assert!(p.back());
+        assert_eq!((p.chosen_page(), p.back()), (None, false));
         for _ in 0..2 {
             assert_eq!(p.pick(), Some(Choice::LookAgain));
             p.step(1);

@@ -14,7 +14,7 @@ use crate::glass::pages::{Short, ATKINSON};
 use crate::glass::scheme::{self, Paint, Place, Scheme};
 use crate::glass::text::{ink_width, ink_rows, within, Across, Fill, Font, Glass, Line, Overflow};
 use crate::glass::{faces, HEIGHT, WIDTH};
-use crate::l10n::{Locale, Sink};
+use crate::l10n::{Locale, Msg, Sink};
 
 #[allow(clippy::cast_possible_wrap)]
 const W: i32 = WIDTH as i32;
@@ -92,15 +92,40 @@ impl<'a> Look<'a> {
 /// A screen being laid out.
 pub struct Sheet<'a> {
     pub look: Look<'a>,
+    /// The ground, and what is written on it.
+    paint: Paint,
+    /// Without a strip, the whole disc free.
+    whole: bool,
     glass: Glass,
     short: Short,
     n: u8,
 }
 
+/// A line, and whether all of it was pushed.
+type Pushed = (Line, Result<(), Overflow>);
+
+fn pushed(f: impl FnOnce(&mut Line) -> Result<(), Overflow>) -> Pushed {
+    let mut line = Line::new();
+    let pushed = f(&mut line);
+    (line, pushed)
+}
+
+/// The height of a digit.
+#[must_use]
+pub fn tall(font: Font) -> i32 {
+    font.figures.glyph('0').map_or(0, |n| i32::from(n.h))
+}
+
 impl<'a> Sheet<'a> {
     #[must_use]
     pub const fn new(look: Look<'a>) -> Self {
-        Self { look, glass: Glass::plain(look.scheme.base.ground), short: 0, n: 0 }
+        Self { look, paint: look.scheme.base, whole: false, glass: Glass::plain(look.scheme.base.ground), short: 0, n: 0 }
+    }
+
+    /// A screen over all others: the whole disc in `paint`, without a strip.
+    #[must_use]
+    pub const fn over(look: Look<'a>, paint: Paint) -> Self {
+        Self { look, paint, whole: true, glass: Glass::plain(paint.ground), short: 0, n: 0 }
     }
 
     /// What was laid out, and which of its lines were cut.
@@ -111,13 +136,14 @@ impl<'a> Sheet<'a> {
 
     #[must_use]
     pub const fn base(&self) -> Paint {
-        self.look.scheme.base
+        self.paint
     }
 
     /// The columns beside the strip.
     #[must_use]
     pub const fn free(&self) -> Range<i32> {
         match self.look.side {
+            _ if self.whole => 0..W,
             Side::Right => 0..W - STRIP,
             Side::Left => STRIP..W,
         }
@@ -162,11 +188,12 @@ impl<'a> Sheet<'a> {
 
     /// The text `f` pushes fits whole on `baseline`.
     pub fn fits(&self, font: Font, baseline: i32, across: Across, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) -> bool {
-        let mut line = Line::new();
-        f(&mut line).is_ok() && {
-            let (room, margin) = self.room(across);
-            within(&font, baseline, across, &line, (&room, margin))
-        }
+        self.takes(font, baseline, across, &pushed(f))
+    }
+
+    fn takes(&self, font: Font, baseline: i32, across: Across, (line, pushed): &Pushed) -> bool {
+        let (room, margin) = self.room(across);
+        pushed.is_ok() && within(&font, baseline, across, line, (&room, margin))
     }
 
     /// The middle for text `wide` on the strip: its axis, or as far past it as keeps wide text off the
@@ -181,11 +208,15 @@ impl<'a> Sheet<'a> {
         let _ = self.glass.fill(Fill { columns: (columns.start, columns.end), rows: (rows.start, rows.end), colour: paint.ground });
     }
 
+    // Each of these does its work in a function that takes no closure, so that it is compiled once.
+
     /// The line `f` pushes, on `baseline`.
-    pub fn line(&mut self, font: Font, baseline: i32, (across, paint): (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-        let mut line = Line::new();
-        let pushed = f(&mut line);
-        let placed = self.glass.place(font, baseline, (across, paint), &line, self.room(across));
+    pub fn line(&mut self, font: Font, baseline: i32, how: (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        self.put(font, baseline, how, &pushed(f));
+    }
+
+    fn put(&mut self, font: Font, baseline: i32, (across, paint): (Across, Paint), (line, pushed): &Pushed) {
+        let placed = self.glass.place(font, baseline, (across, paint), line, self.room(across));
         if pushed.and(placed).is_err() {
             self.short |= 1 << self.n.min(7);
         }
@@ -194,13 +225,17 @@ impl<'a> Sheet<'a> {
 
     /// [`Sheet::line`] with its ink's middle on row `middle`.
     pub fn centred(&mut self, font: Font, middle: i32, how: (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-        let mut line = Line::new();
-        let pushed = f(&mut line);
-        let rows = ink_rows(&font, &line);
-        self.line(font, middle - i32::midpoint(rows.start, rows.end), how, |l| {
-            *l = line;
-            pushed
-        });
+        let line = pushed(f);
+        let rows = ink_rows(&font, &line.0);
+        self.put(font, middle - i32::midpoint(rows.start, rows.end), how, &line);
+    }
+
+    /// [`Sheet::centred`] on the strip.
+    pub fn on_strip(&mut self, font: Font, middle: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        let line = pushed(f);
+        let (rows, wide) = (ink_rows(&font, &line.0), ink_width(&font, &line.0));
+        let across = Across::Middle(self.beside_axis(wide));
+        self.put(font, middle - i32::midpoint(rows.start, rows.end), (across, paint), &line);
     }
 
     pub fn icon(&mut self, icon: Icon, (x, y): (i32, i32), paint: Paint) {
@@ -209,48 +244,47 @@ impl<'a> Sheet<'a> {
 
     /// `icon`, then the line `f` pushes a little after it, the two on the text's edge.
     pub fn marked(&mut self, icon: Icon, font: Font, baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        self.put_marked(icon, font, baseline, paint, &pushed(f));
+    }
+
+    fn put_marked(&mut self, icon: Icon, font: Font, baseline: i32, paint: Paint, line: &Pushed) {
         const APART: i32 = 8;
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         const ICON: i32 = icons::SIZE as i32;
-        let mut line = Line::new();
-        let pushed = f(&mut line);
-        let rows = ink_rows(&font, &line);
+        let rows = ink_rows(&font, &line.0);
         let (icon_x, across) = match self.edge() {
             Across::From(x) => (x + ICON / 2, Across::From(x + ICON + APART)),
-            across @ Across::To(x) => (x - ink_width(&font, &line) - APART - ICON / 2, across),
+            across @ Across::To(x) => (x - ink_width(&font, &line.0) - APART - ICON / 2, across),
             across => (0, across),
         };
         self.icon(icon, (icon_x, baseline + i32::midpoint(rows.start, rows.end)), paint);
-        self.line(font, baseline, (across, paint), |l| {
-            *l = line;
-            pushed
-        });
+        self.put(font, baseline, (across, paint), line);
     }
 
-    /// The line `f` pushes, in the first of `fonts` it fits in, else the last.
+    /// The line `f` pushes, on the text's edge, in the first of `fonts` it fits in, else the last.
     pub fn fitted(&mut self, fonts: &[Font], baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-        let mut line = Line::new();
-        let pushed = f(&mut line);
+        self.put_fitted(fonts, baseline, paint, &pushed(f));
+    }
+
+    fn put_fitted(&mut self, fonts: &[Font], baseline: i32, paint: Paint, line: &Pushed) {
         let edge = self.edge();
-        let copy = |l: &mut Line| {
-            *l = line;
-            pushed
-        };
-        let font = fonts.iter().find(|&&font| self.fits(font, baseline, edge, copy)).or(fonts.last());
-        self.line(font.copied().unwrap_or(SMALL), baseline, (edge, paint), copy);
+        let font = fonts.iter().find(|&&font| self.takes(font, baseline, edge, line)).or(fonts.last());
+        self.put(font.copied().unwrap_or(SMALL), baseline, (edge, paint), line);
     }
 
     /// The heading `f` pushes, on the text's edge, after an arrow where a page is under this one
     /// ([`Look::under`]): with the strip on the left, the arrow goes between the two.
     pub fn headed(&mut self, font: Font, baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        self.put_headed(font, baseline, paint, &pushed(f));
+    }
+
+    fn put_headed(&mut self, font: Font, baseline: i32, paint: Paint, line: &Pushed) {
         /// From the text's ink to the arrow's middle, and that over the baseline, whatever the letters.
         const BESIDE: i32 = 10;
         const OVER: i32 = 7;
-        let mut line = Line::new();
-        let pushed = f(&mut line);
         let across = self.edge();
         if self.look.under {
-            let wide = ink_width(&font, &line);
+            let wide = ink_width(&font, &line.0);
             let x = match across {
                 Across::From(x) => x - BESIDE + 2,
                 Across::To(x) => x - wide - BESIDE,
@@ -258,10 +292,21 @@ impl<'a> Sheet<'a> {
             };
             self.icon(Icon::Under, (x, baseline - OVER), paint);
         }
-        self.line(font, baseline, (across, paint), |l| {
-            *l = line;
-            pushed
-        });
+        self.put(font, baseline, (across, paint), line);
+    }
+
+    /// The line `over` pushes, and under it the figure `f` pushes, large on a band with what it
+    /// counts.
+    pub fn figure(&mut self, over: impl FnOnce(&mut Line) -> Result<(), Overflow>, f: impl FnOnce(&mut Line) -> Result<(), Overflow>, caption: Msg) {
+        const OVER: i32 = 60;
+        const BAND: Range<i32> = 74..166;
+        const FIGURE: i32 = 134;
+        const CAPTION: i32 = 156;
+        let (paint, locale) = (self.paint, self.look.locale);
+        self.fitted(&[TITLE, NEAR, SMALL], OVER, paint, over);
+        self.band(self.free(), BAND, paint.reversed());
+        self.fitted(&[LARGE], FIGURE, paint.reversed(), f);
+        self.fitted(&[SMALL], CAPTION, paint.reversed(), |l| locale.message(l, caption));
     }
 
     /// The strip in `place`'s colour: what Select does, the screen's place among how many, and what

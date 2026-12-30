@@ -745,7 +745,7 @@ class Gate:
     def step5(self, step=5, set_first=False):
         """Step 5 asks about the face before setting the clock, to see the time survived step 4's
         updates; `set_first` sets it first, for a clock a power reset cleared on purpose."""
-        face = 'the face: day and date, the time and the charge inside the ring, and the minute rolls over on time?'
+        face = 'the face: the hours over the minutes, the battery, the day and date on the strip, and the minute rolls over on time?'
         if not set_first:
             self.ask(step, face)
         rc, out = self.tool('wrist-time.py')
@@ -907,7 +907,7 @@ class Gate:
             mark = len(console.text())
             console.send('alarm test')
             self.check(8, console.wait(r'\[alarm\] ringing', 2, mark), '`alarm test` rings')
-            self.ask(8, 'the face lit and showing ALARM, and the motor buzzing?', console.unbroken)
+            self.ask(8, 'the face lit and showing alarm, and the motor buzzing?', console.unbroken)
             expect(r'\[alarm\] dismissed by short press Down after \d+ s; face lit for 3 s, page unchanged'
                    r'[\s\S]*?\[haptic\] alarm stopped after \d+ ms', 'a short press of Down: the ring and the motor stop')
 
@@ -981,8 +981,8 @@ class Gate:
         before = self.cmd('alarm', 3)
         answer = self.cmd(f'alarm {at}', 3)
         self.check(11, alarm_set(answer, at), f'alarm {at} set, ringing in 2 or 3 minutes')
-        self.do(11, f'unplug and wear the watch; at {at} it buzzes and shows ALARM: press Down once, then plug back in')
-        self.ask(11, f'at {at} the watch buzzed and showed ALARM, and the press stopped it?')
+        self.do(11, f'unplug and wear the watch; at {at} it buzzes and shows alarm: press Down once, then plug back in')
+        self.ask(11, f'at {at} the watch buzzed and showed alarm, and the press stopped it?')
         after = self.cmd('alarm;power', 4)
         self.save('step11-alarm.txt', before + '\n' + answer + '\n--- after the ring ---\n' + after)
         for ok, what in alarm_rang(before, after, at):
@@ -1090,7 +1090,7 @@ class Gate:
         self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')
         self.do(19, 'from the face, Up, Down and Select open the Bluetooth page, then press Select')
         # A bonded computer nearby, such as this one, may connect at once.
-        self.ask(19, 'the page reads discoverable, or connecting or secure link if a bonded computer connected?')
+        self.ask(19, 'the row reads turn off, over no phone, or over phone linked if a bonded computer connected?')
         self.check(19, '[ble] advertising' in self.ble_state('[ble] advertising'), 'advertising')
         self.cmd('reset', 2)
         self.booted()
@@ -1204,8 +1204,8 @@ class Gate:
         self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
 
     def step23(self):
-        self.do(23, 'on the Bluetooth page, press Select')
-        self.ask(23, 'the page reads off?')
+        self.do(23, 'on the Bluetooth page, press Select on turn off')
+        self.ask(23, 'the row reads turn on, over now off?')
         self.check(23, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
         rc, out = self.ble('ping', timeout=60)
         self.check(23, rc != 0 and 'not found' in out, 'ping over the air: not found')
