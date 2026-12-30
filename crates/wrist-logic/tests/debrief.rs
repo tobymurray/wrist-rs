@@ -7,7 +7,7 @@ use wrist_ble::{Instant, Millis};
 use wrist_logic::debrief::{Debrief, Receiver, Second, Strap};
 use wrist_logic::gnss::Band;
 use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, Stretch, STRETCH_SETTLE_MS};
-use wrist_nmea::{checksum, parse, Startup, Taken};
+use wrist_nmea::{checksum, parse, Taken};
 
 const ON_AT: u64 = 2_000;
 const FIXED_AT: u64 = 126_000;
@@ -244,7 +244,7 @@ fn the_receiver_line_names_each_band_it_tracked() {
 /// band's, then answering that with `answer` or never, one second each.
 fn l1_workout(answer: Option<&str>) -> String {
     let mut d = Debrief::new(BatteryRun::new(0), Charge::UNKNOWN);
-    let mut startup = Startup::new(Band::L1.setup(), 0);
+    let mut startup = Band::L1.startup(0);
     let mut now = 0;
     for answer in ["PAIR001,002,0", "PAIR001,382,0", "PAIR001,003,0"].map(Some).into_iter().chain([answer]) {
         match answer {

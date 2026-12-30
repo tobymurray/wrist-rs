@@ -671,18 +671,6 @@ const fn switch(dual: bool) -> [Step; 4] {
 const TO_L1: [Step; 4] = switch(false);
 const TO_DUAL: [Step; 4] = switch(true);
 
-/// The band value `steps` sets, if they set one.
-const fn band_set(steps: &[Step]) -> Option<u8> {
-    let mut i = 0;
-    while i < steps.len() {
-        if steps[i].command == pair::DUAL_BAND {
-            return steps[i].value;
-        }
-        i += 1;
-    }
-    None
-}
-
 /// What [`Startup::note`] finds worth telling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {
@@ -702,6 +690,8 @@ pub enum Next {
     Send(Command),
     /// Every command of a setup sent and answered or given up on.
     SetupDone,
+    /// The settings to send: after the trim, a switch, or [`Startup::retune`].
+    Tune,
     /// The trim or aiding to send.
     Due(Due),
 }
@@ -717,6 +707,7 @@ struct Wait {
 /// What the receiver is sent once it says it is on: a setup's commands one at a time, each after
 /// the last one's acknowledgement or its wait running out, then the trim and the aiding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each is one fact the start-up keeps between steps")]
 pub struct Startup {
     steps: &'static [Step],
     next: usize,
@@ -725,25 +716,29 @@ pub struct Startup {
     dual_band: bool,
     /// The band command sent and not yet answered, whose answer counts however late it comes.
     band_sent: Option<u8>,
-    /// Whether L1 and L5 are wanted.
+    /// Whether L1 and L5 are wanted, and whether that band has been tried: one that failed waits
+    /// for the other to be asked for.
     wanted: bool,
-    /// The band last set for, not tried again until another is asked for.
-    tried: Option<bool>,
+    tried: bool,
+    /// Whether the steps under way, or last sent, set L1 and L5.
+    steps_dual: bool,
+    /// The settings are due once nothing is being sent.
+    tune: bool,
     aiding: Aiding,
 }
 
 impl Startup {
-    /// Powered on at `now_ms` to send `steps`: the receiver's acknowledgement first, unless there
-    /// is nothing to send.
+    /// Powered on at `now_ms` for L1 and L5, or L1 alone: for L1 the receiver's acknowledgement
+    /// first, then [`L1_ONLY`].
     #[must_use]
-    pub const fn new(steps: &'static [Step], now_ms: u64) -> Self {
+    pub const fn new(dual: bool, now_ms: u64) -> Self {
+        let steps: &'static [Step] = if dual { &[] } else { &L1_ONLY };
         let waiting = if steps.is_empty() {
             None
         } else {
             Some(Wait { command: pair::POWER_ON, sent: false, until_ms: now_ms.saturating_add(POWER_ON_WAIT_MS) })
         };
         let aiding = Aiding { stage: Stage::Off, pending: [false; Want::ALL.len()] };
-        let wanted = !matches!(band_set(steps), Some(0));
         Self {
             steps,
             next: 0,
@@ -751,19 +746,26 @@ impl Startup {
             told_done: steps.is_empty(),
             dual_band: true,
             band_sent: None,
-            wanted,
-            tried: Some(wanted),
+            wanted: dual,
+            tried: true,
+            steps_dual: dual,
+            tune: false,
             aiding,
         }
     }
 
-    /// Asks for L1 and L5, or L1 alone, set once what is being sent is done; a failed one waits for
-    /// the other to be asked for.
+    /// Asks for L1 and L5, or L1 alone, set once the receiver has said it is on and nothing else
+    /// is being sent.
     pub fn want(&mut self, dual: bool) {
         if dual != self.wanted {
             self.wanted = dual;
-            self.tried = None;
+            self.tried = false;
         }
+    }
+
+    /// Asks for the settings to be sent again, once nothing else is being sent.
+    pub fn retune(&mut self) {
+        self.tune = true;
     }
 
     /// `sentence` taken in: an acknowledgement the setup waits on is the setup's, and anything
@@ -811,20 +813,30 @@ impl Startup {
             self.told_done = true;
             return Some(Next::SetupDone);
         }
-        if self.wanted != self.dual_band && self.tried != Some(self.wanted) {
-            self.tried = Some(self.wanted);
+        if self.wanted != self.dual_band && !self.tried && !matches!(self.aiding.stage, Stage::Off) {
+            self.tried = true;
+            self.steps_dual = self.wanted;
             self.steps = if self.wanted { &TO_DUAL } else { &TO_L1 };
             self.next = 0;
             self.told_done = false;
+            self.tune = true;
             return self.next(now_ms);
         }
-        self.aiding.due().map(Next::Due)
+        if self.tune && matches!(self.aiding.stage, Stage::Trimmed { .. }) {
+            self.tune = false;
+            return Some(Next::Tune);
+        }
+        let due = self.aiding.due();
+        if due == Some(Due::Trim) {
+            self.tune = true;
+        }
+        due.map(Next::Due)
     }
 
-    /// The band the receiver was last asked for, done or not.
+    /// Whether the steps under way, or last sent, set L1 and L5.
     #[must_use]
-    pub const fn wanted_dual_band(&self) -> bool {
-        self.wanted
+    pub const fn steps_dual_band(&self) -> bool {
+        self.steps_dual
     }
 
     /// When the setup's wait runs out.

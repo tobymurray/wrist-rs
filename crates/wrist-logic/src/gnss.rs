@@ -2,7 +2,7 @@
 
 use core::num::NonZeroU8;
 
-use wrist_nmea::{Fix, Startup, Step, L1_ONLY};
+use wrist_nmea::{Fix, Startup};
 
 /// How long the receiver may say nothing, after power-on or its last sentence, before it counts
 /// as not answering.
@@ -107,13 +107,20 @@ impl Band {
         }
     }
 
-    /// What is sent at power-on to track this band.
+    /// What the steps under way in `startup`, or last sent, set.
     #[must_use]
-    pub const fn setup(self) -> &'static [Step] {
-        match self {
-            Self::Dual => &[],
-            Self::L1 => &L1_ONLY,
+    pub const fn sent(startup: &Startup) -> Self {
+        if startup.steps_dual_band() {
+            Self::Dual
+        } else {
+            Self::L1
         }
+    }
+
+    /// The receiver's start-up when powered on at `now_ms` for this band.
+    #[must_use]
+    pub const fn startup(self, now_ms: u64) -> Startup {
+        Startup::new(matches!(self, Self::Dual), now_ms)
     }
 
     #[must_use]

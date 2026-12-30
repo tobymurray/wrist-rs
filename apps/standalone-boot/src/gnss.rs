@@ -175,7 +175,7 @@ pub async fn run(mut pins: Pins) -> ! {
         LAST_HEARD_MS.lock(|at| at.set(None));
         let band = crate::settings::tuning().band(scope());
         let now = Instant::now().as_millis();
-        let startup = Startup::new(band.setup(), now);
+        let startup = band.startup(now);
         POWERED_BAND.store(Band::tracked(&startup).to_u8(), Ordering::Relaxed);
         POWERED_AT_MS.lock(|at| at.set(now));
         POWERED.store(true, Ordering::Relaxed);
@@ -218,10 +218,7 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, mut start
                     Either3::First(()) if !crate::workout::wants_receiver() => break None,
                     Either3::First(()) => {
                         startup.want(crate::settings::tuning().band(scope()) == Band::Dual);
-                        // The start-up sends them itself, once the receiver takes them.
-                        if startup.until_ms().is_none() {
-                            tune(tx);
-                        }
+                        startup.retune();
                         send_due(uart, tx, &mut startup, kept);
                     }
                     Either3::Second(result) => break Some(result),
@@ -254,7 +251,7 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>, mut start
 /// Writes and logs what `startup` has due now.
 fn send_due(uart: Uart, tx: &mut UartTx<'_, Async>, startup: &mut Startup, kept: Option<Reference>) {
     while let Some(next) = startup.next(Instant::now().as_millis()) {
-        let band = wanted(startup);
+        let band = Band::sent(startup);
         match next {
             Next::GaveUp { command, sent } => {
                 setup_line(uart, band);
@@ -279,10 +276,8 @@ fn send_due(uart: Uart, tx: &mut UartTx<'_, Async>, startup: &mut Startup, kept:
                 uart.write_str(" setup done; tracking ");
                 uart.write_line(Band::tracked(startup).name());
             }
-            Next::Due(Due::Trim) => {
-                trim(tx);
-                tune(tx);
-            }
+            Next::Due(Due::Trim) => trim(tx),
+            Next::Tune => tune(tx),
             Next::Due(Due::Aid(want)) => aid(uart, tx, want, kept),
         }
     }
@@ -299,7 +294,7 @@ fn setup_line(uart: Uart, band: Band) {
 /// when it moves to another hundredth of a degree.
 #[inline(never)]
 fn take_in(uart: Uart, sentence: &Sentence, startup: &mut Startup, kept: &mut Option<Reference>) {
-    let band = wanted(startup);
+    let band = Band::sent(startup);
     match startup.note(sentence) {
         Some(Note::Answered { command, result, sent }) => {
             POWERED_BAND.store(Band::tracked(startup).to_u8(), Ordering::Relaxed);
@@ -349,14 +344,6 @@ fn scope() -> Scope {
     crate::workout::receiver_sport().map_or(Scope::Every, Scope::Sport)
 }
 
-/// The band `startup` was last asked for.
-fn wanted(startup: &Startup) -> Band {
-    if startup.wanted_dual_band() {
-        Band::Dual
-    } else {
-        Band::L1
-    }
-}
 
 /// Sends the sport's settings; [`take_in`] says how each was answered.
 #[inline(never)]

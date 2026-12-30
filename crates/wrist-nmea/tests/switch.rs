@@ -1,6 +1,6 @@
 //! The band set while the receiver runs: its GNSS off, the band, and on again.
 
-use wrist_nmea::{checksum, pair, parse, Next, Note, Sentence, Startup, L1_ONLY};
+use wrist_nmea::{checksum, pair, parse, Next, Note, Sentence, Startup};
 
 fn line(body: &str) -> Vec<u8> {
     format!("${body}*{:02X}\r\n", checksum(body.as_bytes())).into_bytes()
@@ -18,7 +18,7 @@ fn drain(startup: &mut Startup, now_ms: u64) -> (Vec<String>, bool) {
         match next {
             Next::Send(c) => sent.push(String::from_utf8(c.bytes().to_vec()).unwrap()),
             Next::SetupDone => done = true,
-            Next::GaveUp { .. } | Next::Due(_) => {}
+            Next::GaveUp { .. } | Next::Due(_) | Next::Tune => {}
         }
     }
     (sent, done)
@@ -30,10 +30,23 @@ fn sent(bodies: &[&str]) -> Vec<String> {
 
 /// Answers each command as it is sent, `band_result` for the band command, until nothing more is sent.
 fn answer_all(startup: &mut Startup, band_result: u8) -> Vec<String> {
+    answer_all_tuned(startup, band_result).0
+}
+
+/// [`answer_all`], and whether the settings came due at its end.
+fn answer_all_tuned(startup: &mut Startup, band_result: u8) -> (Vec<String>, bool) {
     let mut all = Vec::new();
     loop {
-        let (now, _) = drain(startup, 0);
-        let Some(last) = now.last() else { return all };
+        let mut tuned = false;
+        let mut now = Vec::new();
+        while let Some(next) = startup.next(0) {
+            match next {
+                Next::Send(c) => now.push(String::from_utf8(c.bytes().to_vec()).unwrap()),
+                Next::Tune => tuned = true,
+                _ => {}
+            }
+        }
+        let Some(last) = now.last() else { return (all, tuned) };
         let id = &last[5..8];
         let result = if id == "104" { band_result } else { 0 };
         startup.note(&ack(&format!("PAIR001,{id},{result}")));
@@ -41,10 +54,16 @@ fn answer_all(startup: &mut Startup, band_result: u8) -> Vec<String> {
     }
 }
 
-/// A receiver on L1 and L5 with its setup done.
+/// Whether `startup` has the settings due at `now_ms`, everything else due taken too.
+fn tunes(startup: &mut Startup, now_ms: u64) -> bool {
+    (0..16).map_while(|_| startup.next(now_ms)).any(|n| matches!(n, Next::Tune))
+}
+
+/// A receiver on L1 and L5 that has said it is on, its trim and settings sent.
 fn running_dual() -> Startup {
-    let mut startup = Startup::new(&[], 0);
-    drain(&mut startup, 0);
+    let mut startup = Startup::new(true, 0);
+    startup.note(&ack("PAIR001,002,0"));
+    assert!(tunes(&mut startup, 0));
     startup
 }
 
@@ -94,7 +113,7 @@ fn the_power_on_of_a_switch_waits_out_a_busy_answer() {
 
 #[test]
 fn a_band_asked_for_during_the_setup_is_set_once_the_setup_is_done() {
-    let mut startup = Startup::new(&L1_ONLY, 0);
+    let mut startup = Startup::new(false, 0);
     startup.note(&ack("PAIR001,002,0"));
     let (first, _) = drain(&mut startup, 0);
     startup.want(true);
@@ -143,10 +162,53 @@ fn a_switch_refused_is_not_tried_again_until_another_band_is_asked_for() {
 }
 
 #[test]
-fn the_setups_own_band_is_what_is_wanted_until_another_is_asked_for() {
-    assert!(running_dual().wanted_dual_band());
-    let mut startup = Startup::new(&L1_ONLY, 0);
-    assert!(!startup.wanted_dual_band());
+fn a_switch_waits_for_the_receiver_to_say_it_is_on() {
+    let mut startup = Startup::new(true, 0);
+    startup.want(false);
+    assert_eq!(drain(&mut startup, 10_000), (vec![], false), "nothing heard from it yet");
+    startup.note(&ack("PAIR001,002,0"));
+    assert_eq!(answer_all(&mut startup, 0), sent(&TO_L1));
+    assert!(!startup.dual_band());
+}
+
+#[test]
+fn settings_asked_for_during_a_switch_are_sent_once_it_is_done() {
+    let mut startup = running_dual();
+    startup.want(false);
+    let (first, _) = drain(&mut startup, 0);
+    assert_eq!(first, sent(&["PAIR382,1"]));
+    startup.retune();
+    assert!(!tunes(&mut startup, 0), "not while the switch waits");
+    startup.note(&ack("PAIR001,382,0"));
+    assert!(answer_all_tuned(&mut startup, 0).1);
+    assert!(!tunes(&mut startup, 0), "once");
+}
+
+#[test]
+fn settings_are_sent_again_after_every_switch() {
+    let mut startup = running_dual();
+    startup.want(false);
+    assert!(answer_all_tuned(&mut startup, 0).1);
+}
+
+#[test]
+fn settings_follow_the_trim_and_any_ask_for_them_again() {
+    let mut startup = Startup::new(true, 0);
+    startup.retune();
+    assert!(!tunes(&mut startup, 0), "not before the receiver is on");
+    assert!(running_dual().next(0).is_none());
+    let mut running = running_dual();
+    running.retune();
+    assert!(tunes(&mut running, 0));
+}
+
+#[test]
+fn the_band_logged_is_that_of_the_steps_under_way() {
+    let mut startup = running_dual();
+    assert!(startup.steps_dual_band());
+    startup.want(false);
+    drain(&mut startup, 0);
     startup.want(true);
-    assert!(startup.wanted_dual_band());
+    assert!(!startup.steps_dual_band(), "the switch to L1 is still going out");
+    assert!(!Startup::new(false, 0).steps_dual_band());
 }
