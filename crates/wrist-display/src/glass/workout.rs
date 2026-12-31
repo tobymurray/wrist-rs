@@ -507,7 +507,7 @@ pub fn compose_told(by: EndedBy, look: Look) -> (Glass, Short) {
 pub fn compose_ended(&Ended { kind, far, laps }: &Ended, look: Look) -> (Glass, Short) {
     /// Midway between the heading and the band.
     fn average_on(font: Font) -> i32 {
-        65 + (tall(font) - tall(SMALL)) / 2
+        i32::midpoint(2 * 65 - tall(SMALL), tall(font))
     }
     let mut sheet = Sheet::new(look);
     let (locale, paint) = (look.locale, sheet.base());

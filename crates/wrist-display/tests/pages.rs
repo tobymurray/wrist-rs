@@ -260,7 +260,10 @@ fn bluetooths_rows_say_what_select_does_and_how_things_stand() {
     let unread = Bluetooth { bonded: None, ..LINKED };
     assert_eq!(of(unread, 1), ["Bluetooth", "pair a phone", "turn off"], "locked, and how many are paired not yet read");
     for key in [None, Some(KeyNotice::OldKey)] {
-        assert_eq!(of(Bluetooth { phone: PhoneStatus::Off, key, ..LINKED }, 1), ["Bluetooth", "pair a phone", "Bluetooth off", "turn on"], "why Select does nothing");
+        let failed = PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: Instant(0) };
+        for (phone, why, radio) in [(PhoneStatus::Off, "Bluetooth off", "turn on"), (failed, "Bluetooth failed", "turn off")] {
+            assert_eq!(of(Bluetooth { phone, key, ..LINKED }, 1), ["Bluetooth", "pair a phone", why, radio], "why Select does nothing");
+        }
     }
     // The radio's row says how it is, and pairing's what to do about a key.
     let held = Bluetooth { phone: phones()[8], retry: Some(late), key: Some(KeyNotice::OldKey), ..LINKED };
