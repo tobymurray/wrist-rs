@@ -85,11 +85,11 @@ Installing replaces the watch's kernel, at your own risk.
   sub-sport, and indoor rowing. A row also records distance, speed, stroke rate and power from a
   Concept2 PM5 chosen on its workout page or under the settings;
   [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
-  Down on a sport's page before a start sets it up: its sensors, its screens, to hide, show and
+  *set up*, under *start* on a sport's page, has its sensors, its screens, to hide, show and
   put in order, and, for cardio and running on a watch with the GPS module, GPS off, on foot or
   faster. Advanced, its last row, has every setting
   of the receiver, and its finer ones make GPS *custom*; a sport keeps only what it changes from
-  the settings every sport shares, and *use default* gives that up. Running has GPS on unless it is turned off there. One of them is the band: the
+  the settings every sport shares, and *reset GPS* gives that up. Running has GPS on unless it is turned off there. One of them is the band: the
   receiver tracks L1 and L5 unless *L1 only* is chosen, which uses less battery. Holding Select on the
   sport's page is a shortcut to GPS on or off. With GPS on, the receiver looks for its fix from
   when that page opens until you leave it, and the page says when it is ready; the route goes in the FIT file, and the receiver is

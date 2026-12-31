@@ -116,8 +116,8 @@ pub enum Item {
     /// A setting, which opens its editor, or of two choices changes to the other
     /// ([`Setting::switches`]).
     Setting(Scope, Setting),
-    /// What this scope changes, given up.
-    UseDefault(Scope),
+    /// What this scope changes, given up; Select does nothing while it changes nothing.
+    ResetGps(Scope),
     /// One of the choices of the setting being edited, by its place in [`Setting::definition`].
     Choice(Scope, Setting, u8),
     /// The radio, which Select turns on or off.
@@ -127,8 +127,8 @@ pub enum Item {
     /// One of a sport's screens, which opens what can be done with it.
     Screen(Kind, ScreenId),
     Arrange(Kind, ScreenId, Arrange),
-    /// The sport's own screens again.
-    OwnScreens(Kind),
+    /// The sport's own screens again; Select does nothing while it has them.
+    ResetScreens(Kind),
 }
 
 /// What Select does with a row.
@@ -140,6 +140,7 @@ pub enum Selects {
     Takes(Change),
     Radio,
     Pairing,
+    Nothing,
 }
 
 impl Item {
@@ -153,9 +154,9 @@ impl Item {
             Self::Setting(scope, s) => Selects::Opens(Page::Edit(scope, s)),
             Self::Mode(scope) => Selects::Steps(Change::NextMode(scope)),
             Self::Choice(scope, s, at) => Selects::Takes(Change::Set(scope, s, at)),
-            Self::UseDefault(scope) => Selects::Takes(Change::UseDefault(scope)),
+            Self::ResetGps(scope) => if tuning.differs(scope) { Selects::Takes(Change::UseDefault(scope)) } else { Selects::Nothing },
             Self::Arrange(kind, id, how) => Selects::Takes(Change::Arrange(kind, id, how)),
-            Self::OwnScreens(kind) => Selects::Takes(Change::OwnScreens(kind)),
+            Self::ResetScreens(kind) => if tuning.screens().list(kind) == Chosen::NONE { Selects::Nothing } else { Selects::Takes(Change::OwnScreens(kind)) },
             Self::Radio => Selects::Radio,
             Self::Pairing => Selects::Pairing,
         }
@@ -169,7 +170,7 @@ impl Item {
             Self::Sport(kind) => kind.word(),
             Self::Mode(_) => Setting::Route.definition().word,
             Self::Setting(_, setting) => setting.definition().word,
-            Self::UseDefault(_) | Self::OwnScreens(_) => "default",
+            Self::ResetGps(_) | Self::ResetScreens(_) => "reset",
             Self::Choice(_, setting, at) => setting.definition().choice(at).word,
             Self::Radio => "radio",
             Self::Pairing => "pairing",
@@ -840,7 +841,6 @@ impl Nav {
     fn items(&self, page: Page) -> Option<Items> {
         // GPS's settings, where they are offered for `scope`.
         let tunes = |scope: Scope| (self.gps && scope.takes(Setting::Route)).then_some(self.tuning);
-        let default = |scope| tunes(scope).is_some_and(|t| t.differs(scope)).then_some(Item::UseDefault(scope));
         let items = match page {
             Page::SportPicker => Items::of(Kind::ALL.map(Item::Sport)),
             Page::SetUp(scope) => {
@@ -852,18 +852,17 @@ impl Nav {
                         .chain(sport.filter(|k| k.records_rower()).map(|_| sensor(Target::Rower)))
                         .chain(sport.map(|_| sensor(Target::HeartRate)))
                         .chain(sport.map(|kind| Item::Open(Page::Screens(kind))))
-                        .chain(default(scope))
                         .chain(offered.then_some(Item::Open(Page::Advanced(scope)))),
                 )
             }
             Page::Edit(scope, setting) => Items::of((0..).zip(setting.definition().choices).map(|(at, _)| Item::Choice(scope, setting, at))),
-            Page::Advanced(scope) => Items::of(tunes(scope).into_iter().flat_map(|_| Setting::GPS).map(|s| Item::Setting(scope, s)).chain(default(scope))),
+            Page::Advanced(scope) => Items::of(tunes(scope).into_iter().flat_map(|_| Setting::GPS.map(|s| Item::Setting(scope, s)).into_iter().chain([Item::ResetGps(scope)]))),
             Page::Bluetooth => Items::of(BLUETOOTH_ROWS),
             Page::Display => Items::of(Setting::LOOK.map(|s| Item::Setting(Scope::Every, s))),
             Page::Screens(kind) => {
                 let screens = self.tuning.screens();
                 let all = screens.shown(kind).iter().copied().chain(screens.hidden(kind)).map(|id| Item::Screen(kind, id));
-                Items::of(all.chain((screens.list(kind) != Chosen::NONE).then_some(Item::OwnScreens(kind))))
+                Items::of(all.chain([Item::ResetScreens(kind)]))
             }
             Page::Screen(kind, id) => Items::of(self.tuning.screens().offers(kind, id).map(|how| Item::Arrange(kind, id, how))),
             _ => {
@@ -964,8 +963,9 @@ impl Nav {
             (Page::Face, Select, _) => return Some(self.open(if recording.is_some() { Page::Workout } else { Page::SportPicker })),
             (_, Back, _) | (Page::Edit(..), Select, _) => self.back(now_ms, recording),
             // Another row takes the place of these, and a second press would be its.
-            (_, Select, _) if matches!(self.up.row, Some(Item::OwnScreens(_) | Item::Arrange(_, _, Arrange::Show | Arrange::Hide))) => self.back(now_ms, recording),
-            (Page::Workout, Down, _) if recording.is_none() => return Some(self.open(Page::SetUp(Scope::Sport(self.sport)))),
+            (_, Select, _) if matches!(self.up.row, Some(Item::Arrange(_, _, Arrange::Show | Arrange::Hide))) => self.back(now_ms, recording),
+            // Its own page gives this one only from its set-up row.
+            (Page::Workout, Select, _) if recording.is_none() => return Some(self.open(Page::SetUp(Scope::Sport(self.sport)))),
             (Page::Alarms, Select, _) => return Some(self.open(Page::AlarmEditor)),
             (Page::Sensor, Select, _) => return Some(self.open(Page::Picker(Target::HeartRate))),
             (page, Up | Down, _) => {
@@ -1067,7 +1067,7 @@ impl Nav {
             return None;
         }
         match self.selects()? {
-            Selects::Opens(_) => None,
+            Selects::Opens(_) | Selects::Nothing => None,
             Selects::Steps(change) | Selects::Takes(change) => Some(Action::Tune(change)),
             Selects::Radio => Some(Action::ToggleBluetooth),
             Selects::Pairing => Some(Action::TogglePairing),
@@ -1525,7 +1525,7 @@ mod tests {
         nav.press(short(LogicalButton::Back), 0, None);
         let (rows, at) = nav.rows().unwrap();
         assert_eq!((nav.page(), rows[at]), (Page::Screens(kind), Item::Screen(kind, RUN)));
-        assert_eq!(rows[rows.len() - 1], Item::OwnScreens(kind));
+        assert_eq!(rows[rows.len() - 1], Item::ResetScreens(kind));
         assert!(rows.contains(&Item::Screen(kind, HEART)));
     }
 
@@ -1561,9 +1561,8 @@ mod tests {
         assert_eq!(press(&mut nav, Select).2, hidden);
         press(&mut nav, Back);
         press(&mut nav, Down);
-        assert_eq!(press(&mut nav, Select).0, Page::SetUp(Scope::Sport(kind)), "its own again");
         for _ in 0..2 {
-            assert_eq!(press(&mut nav, Select).2, Screens::SUPPLIED);
+            assert_eq!(press(&mut nav, Select), (Page::Screens(kind), Some(Item::ResetScreens(kind)), Screens::SUPPLIED), "its own again, the row still marked");
         }
     }
 
@@ -1769,14 +1768,14 @@ mod tests {
         press(&mut nav, Select);
         press(&mut nav, Select);
         assert_eq!(nav.page(), Page::Workout, "use it");
-        press(&mut nav, Down);
+        press(&mut nav, Select);
         assert_eq!((nav.page(), row(&nav)), (Page::SetUp(cardio), Some(Item::Mode(cardio))), "set it up");
         assert_eq!(press(&mut nav, Select).mode(cardio), Mode::OnFoot);
         assert_eq!((nav.page(), row(&nav)), (Page::SetUp(cardio), Some(Item::Mode(cardio))), "changed in place");
         press(&mut nav, Up);
         assert_eq!(row(&nav), Some(Item::Open(Page::Advanced(cardio))), "Advanced is last");
         press(&mut nav, Select);
-        let everything: Vec<_> = Setting::GPS.map(|s| Item::Setting(cardio, s)).into_iter().chain([Item::UseDefault(cardio)]).collect();
+        let everything: Vec<_> = Setting::GPS.map(|s| Item::Setting(cardio, s)).into_iter().chain([Item::ResetGps(cardio)]).collect();
         assert_eq!(*nav.rows().unwrap().0, everything[..], "and has everything");
         press(&mut nav, Down);
         press(&mut nav, Down);
@@ -1791,13 +1790,15 @@ mod tests {
         press(&mut nav, Up);
         let set = press(&mut nav, Select);
         assert_eq!((nav.page(), set.value(cardio, Setting::Horizon), set.mode(cardio)), (Page::Advanced(cardio), 0, Mode::Custom));
+        press(&mut nav, Down);
+        press(&mut nav, Down);
+        for _ in 0..2 {
+            assert_eq!(row(&nav), Some(Item::ResetGps(cardio)));
+            assert!(!press(&mut nav, Select).differs(cardio));
+        }
+        assert_eq!((nav.page(), row(&nav), nav.selects()), (Page::Advanced(cardio), Some(Item::ResetGps(cardio)), Some(Selects::Nothing)), "it stays, with nothing left to reset");
         press(&mut nav, Back);
         assert_eq!(row(&nav), Some(Item::Open(Page::Advanced(cardio))));
-        press(&mut nav, Up);
-        assert_eq!(row(&nav), Some(Item::UseDefault(cardio)));
-        assert!(!press(&mut nav, Select).differs(cardio));
-        assert!(!nav.rows().unwrap().0.contains(&Item::UseDefault(cardio)), "nothing left to give up");
-        assert_eq!(row(&nav), Some(Item::Open(Page::Advanced(cardio))), "the row after it took its place");
         press(&mut nav, Down);
         let modes = [(); 4].map(|()| press(&mut nav, Select).mode(cardio));
         assert_eq!(modes, [Mode::OnFoot, Mode::Faster, Mode::Off, Mode::OnFoot], "and GPS goes round");
@@ -1812,7 +1813,7 @@ mod tests {
                 let mut nav = Nav { sport: kind, ..Nav::new() };
                 nav.tuned(Tuning::SUPPLIED, gps);
                 nav.take(Page::Workout, 0);
-                nav.press(short(LogicalButton::Down), 0, None);
+                nav.press(short(LogicalButton::Select), 0, None);
                 let rows = nav.rows().unwrap().0;
                 let scope = Scope::Sport(kind);
                 let offers = gps && kind.takes_gps();

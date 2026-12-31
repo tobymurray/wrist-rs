@@ -259,14 +259,14 @@ fn bluetooths_rows_say_what_select_does_and_how_things_stand() {
     assert_eq!(of(Bluetooth { bonded: Some(0), pairing: Admission::Open, ..LINKED }, 1)[2], "open now");
     let unread = Bluetooth { bonded: None, ..LINKED };
     assert_eq!(of(unread, 1), ["Bluetooth", "pair a phone", "turn off"], "locked, and how many are paired not yet read");
-    // A held radio says when it is tried again, whatever the key; a link says the key's trouble.
+    // The radio's row says how it is, and pairing's what to do about a key.
     let held = Bluetooth { phone: phones()[8], retry: Some(late), key: Some(KeyNotice::OldKey), ..LINKED };
     assert_eq!(of(held, 0)[1..3], ["turn off", "retry 14:32"]);
     assert_eq!(of(Bluetooth { retry: None, ..held }, 0)[2], "failed");
     for pairing in [Admission::Locked, Admission::Open, Admission::Until(WindowEnd::At(late))] {
-        for row in [0, 1] {
-            assert_eq!(of(Bluetooth { key: Some(KeyNotice::OldKey), pairing, ..LINKED }, row)[2], "forget and pair");
-            assert_eq!(of(Bluetooth { key: Some(KeyNotice::LostBond), pairing, ..LINKED }, row)[2], "pair again");
+        for (key, cure) in [(KeyNotice::OldKey, "forget and pair"), (KeyNotice::LostBond, "pair again")] {
+            let trouble = Bluetooth { key: Some(key), pairing, ..LINKED };
+            assert_eq!((&*of(trouble, 0)[2], &*of(trouble, 1)[2]), ("phone linked", cure));
         }
     }
 }

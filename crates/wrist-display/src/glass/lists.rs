@@ -176,7 +176,8 @@ fn name(row: Item) -> Msg {
         Item::Sport(kind) => sport(kind),
         Item::Mode(_) => Msg::ListGps,
         Item::Setting(_, s) => setting(s),
-        Item::UseDefault(_) | Item::OwnScreens(_) => Msg::ListUseDefault,
+        Item::ResetGps(_) => Msg::ListResetGps,
+        Item::ResetScreens(_) => Msg::ListResetScreens,
         Item::Choice(_, s, at) => choice(s, at),
         Item::Screen(_, id) => screen(id),
         Item::Arrange(_, _, how) => arrange(how),
@@ -216,9 +217,7 @@ fn value(l: &mut Line, locale: &Locale, row: Item, v: &Values) -> Result<bool, O
             mode(v.tuning.mode(Scope::Sport(kind)))
         }
         Item::Setting(scope, s) => choice(s, v.tuning.choice(scope, s)),
-        Item::UseDefault(Scope::Every) | Item::OwnScreens(_) => Msg::ListAsSupplied,
-        Item::UseDefault(Scope::Sport(kind)) if kind.wants_gps() => Msg::TuningTheDefault,
-        Item::UseDefault(Scope::Sport(_)) => Msg::ListAsEverySport,
+        Item::ResetGps(_) | Item::ResetScreens(_) => if row.selects(&v.tuning) == Selects::Nothing { Msg::ListNotChanged } else { Msg::ListChanged },
         Item::Screen(kind, id) | Item::Arrange(kind, id, _) => match v.tuning.screens().place(kind, id) {
             Some(at) => {
                 let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -324,13 +323,14 @@ pub fn compose_list(up: Page, rows: &[Item], marked: usize, values: &Values, loo
     let Some(&row) = rows.get(marked) else { return Sheet::new(look).done() };
     let locale = look.locale;
     let does = match row.selects(&values.tuning) {
-        Selects::Opens(_) => Icon::Open,
-        Selects::Steps(_) => Icon::Next,
-        Selects::Takes(_) | Selects::Radio | Selects::Pairing => Icon::Accept,
+        Selects::Opens(_) => Some(Icon::Open),
+        Selects::Steps(_) => Some(Icon::Next),
+        Selects::Takes(_) | Selects::Radio | Selects::Pairing => Some(Icon::Accept),
+        Selects::Nothing => None,
     };
     choose(&Choosing {
         place: place(up),
-        does: Some(does),
+        does,
         count: Some((marked, rows.len())),
         around: around(marked, rows.len()),
         chosen: marked,

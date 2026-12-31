@@ -3,7 +3,6 @@
 use wrist_logic::app::{Does, Go, Key, Now, Visit};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
-use wrist_logic::record::LOW_PCT;
 use wrist_logic::workout::{average_s_km, zone, Activity, Command, Ended, EndedBy, Far, Laps, Loss, Offer, Refusal, Select, RowerState, route::Sketch, CLOCK as CLOCK_SCREEN, HEART, LAP, LAPS, OVERVIEW, ROUTE, WHOLE};
 
 use crate::glass::icons::Icon;
@@ -69,6 +68,8 @@ pub struct Ready {
     pub bpm: Option<u16>,
     /// A finished workout failed to be archived.
     pub unarchived: bool,
+    /// Its set-up is marked, and not the start.
+    pub on_set_up: bool,
 }
 
 /// What a workout page shows.
@@ -149,26 +150,6 @@ fn above(font: Font) -> i32 {
     OVER + i32::from(tall(font) == tall(SECOND)) * 4
 }
 
-/// Over the band: `f`'s text, or in its place what [`head`] says. Large text has one line,
-/// [`below`] the band, and says that there.
-fn over(sheet: &mut Sheet, r: &UnderWay, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-    let (locale, paint) = (sheet.look.locale, sheet.base());
-    if !sheet.look.large {
-        head(sheet, r, f);
-    } else if r.activity.paused {
-        paused(sheet, r, TITLE, under(TITLE));
-    } else if let Some(unsaved) = r.unsaved() {
-        sheet.fitted_on(&WORDS, under, paint, |l| locale.message(l, unsaved));
-    }
-}
-
-/// Under the band: `f`'s text, unless large text has something else to say there.
-fn below(sheet: &mut Sheet, r: &UnderWay, fonts: &[Font], f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
-    if !(r.interrupted() && sheet.look.large) {
-        sheet.fitted_on(fonts, under, sheet.base(), f);
-    }
-}
-
 /// At the top: `f`'s text, or while paused that it is, or what is wrong with its saving.
 fn head(sheet: &mut Sheet, r: &UnderWay, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
     let (locale, paint) = (sheet.look.locale, sheet.base());
@@ -225,18 +206,15 @@ pub fn compose_under_way(r: &UnderWay, look: Look) -> (Glass, Short) {
     };
     match (up.screen, r.far.m) {
         (OVERVIEW, _) if r.activity.heart && !paused => {
-            if !look.large {
-                sheet.fitted_on(&SECONDS, above, paint, |l| time(l, r.far.s));
-            }
+            sheet.fitted_on(&SECONDS, above, paint, |l| time(l, r.far.s));
             beats(&mut sheet, r.bpm);
             match r.unsaved().or(lost) {
                 Some(says) => sheet.fitted_on(&WORDS, under, paint, |l| locale.message(l, says)),
-                None if look.large => sheet.fitted_on(&SECONDS, under, paint, |l| time(l, r.far.s)),
                 None => zones(&mut sheet, r),
             }
         }
         (HEART, _) => {
-            over(&mut sheet, r, |l| match r.bpm {
+            head(&mut sheet, r, |l| match r.bpm {
                 Some(bpm) => locale.message(l, Msg::WorkoutZone { n: zone(bpm, r.highest).into() }),
                 None => locale.message(l, Msg::WorkoutNoReading),
             });
@@ -244,23 +222,23 @@ pub fn compose_under_way(r: &UnderWay, look: Look) -> (Glass, Short) {
             zones(&mut sheet, r);
         }
         (LAP, m) => {
-            over(&mut sheet, r, |l| locale.message(l, Msg::WorkoutLap { n: r.laps.number() }));
+            head(&mut sheet, r, |l| locale.message(l, Msg::WorkoutLap { n: r.laps.number() }));
             sheet.figure_band(&FIGURES, |l| time(l, r.laps.under_way_s(r.far.s)), Msg::WorkoutLapTime);
             if let Some(last) = r.laps.last_s() {
-                below(&mut sheet, r, &WORDS, |l| after(l, locale, Msg::WorkoutLast, |l| time(l, last)));
+                sheet.fitted_on(&WORDS, under, paint, |l| after(l, locale, Msg::WorkoutLast, |l| time(l, last)));
             } else if let Some(m) = m {
-                below(&mut sheet, r, &[TITLE], |l| push_far(l, locale, kind, r.laps.under_way_m(m)));
+                sheet.fitted_on(&[TITLE], under, paint, |l| push_far(l, locale, kind, r.laps.under_way_m(m)));
             }
         }
         (LAPS, _) => laps(&mut sheet, r),
         (ROUTE, m) => route(&mut sheet, r, m),
         (WHOLE, Some(m)) => {
-            over(&mut sheet, r, |l| average(l, locale, kind, r.far.s, m));
+            head(&mut sheet, r, |l| average(l, locale, kind, r.far.s, m));
             sheet.figure_band(&FIGURES, |l| length(l, kind, m), unit(kind));
-            below(&mut sheet, r, &SECONDS, |l| time(l, r.far.s));
+            sheet.fitted_on(&SECONDS, under, paint, |l| time(l, r.far.s));
         }
         (CLOCK_SCREEN, _) => {
-            over(&mut sheet, r, |l| match r.charge {
+            head(&mut sheet, r, |l| match r.charge {
                 Some(n) => locale.message(l, Msg::RecordInPercent { n: n.into() }),
                 None => l.push_verbatim("--"),
             });
@@ -268,30 +246,25 @@ pub fn compose_under_way(r: &UnderWay, look: Look) -> (Glass, Short) {
                 Some(at) => locale.time(l, at),
                 None => l.push_verbatim("--:--"),
             }, Msg::WorkoutTimeOfDay);
-            if let Some(n) = r.charge.filter(|&n| look.large && (n <= LOW_PCT || r.gps.is_none())) {
-                below(&mut sheet, r, &WORDS, |l| locale.message(l, Msg::RecordInPercent { n: n.into() }));
-            } else if let Some(gps) = r.gps {
-                below(&mut sheet, r, &WORDS, |l| locale.message(l, receiver(gps)));
+            if let Some(gps) = r.gps {
+                sheet.fitted_on(&WORDS, under, paint, |l| locale.message(l, receiver(gps)));
             }
         }
         // The first screen, led by the pace where there is one: stopped, there is none.
         (_, Some(m)) if !paused => {
-            over(&mut sheet, r, |l| match lost {
+            head(&mut sheet, r, |l| match lost {
                 Some(lost) => locale.message(l, lost),
                 None => push_far(l, locale, kind, m),
             });
             sheet.figure_band(&FIGURES, |l| pace(l, kind, r.pace.filter(|_| lost.is_none())), per(kind));
-            match lost.filter(|_| look.large) {
-                Some(lost) => below(&mut sheet, r, &WORDS, |l| locale.message(l, lost)),
-                None => below(&mut sheet, r, &SECONDS, |l| time(l, r.far.s)),
-            }
+            sheet.fitted_on(&SECONDS, under, paint, |l| time(l, r.far.s));
         }
         (_, m) => {
-            over(&mut sheet, r, |l| locale.message(l, Msg::WorkoutLaps { n: r.laps.marked }));
+            head(&mut sheet, r, |l| locale.message(l, Msg::WorkoutLaps { n: r.laps.marked }));
             sheet.figure_band(&FIGURES, |l| time(l, r.far.s), Msg::WorkoutTime);
             let says = match (m, r.activity.heart, r.bpm) {
                 (Some(m), ..) => {
-                    below(&mut sheet, r, &[TITLE], |l| push_far(l, locale, kind, m));
+                    sheet.fitted_on(&[TITLE], under, paint, |l| push_far(l, locale, kind, m));
                     return sheet.done();
                 }
                 (None, true, None) => Msg::WorkoutNoReading,
@@ -299,7 +272,7 @@ pub fn compose_under_way(r: &UnderWay, look: Look) -> (Glass, Short) {
                 (None, false, _) if kind.wants_gps() => Msg::WorkoutGpsOff,
                 (None, false, _) => return sheet.done(),
             };
-            below(&mut sheet, r, &[TITLE, NEAR], |l| locale.message(l, says));
+            sheet.fitted_on(&[TITLE, NEAR], under, paint, |l| locale.message(l, says));
         }
     }
     sheet.done()
@@ -368,16 +341,12 @@ fn route(sheet: &mut Sheet, r: &UnderWay, m: Option<u32>) {
     }
 }
 
-/// Five steps, those up to the heart rate's zone whole and the rest an outline, unless large text
-/// has something else to say there.
+/// Five steps, those up to the heart rate's zone whole and the rest an outline.
 fn zones(sheet: &mut Sheet, r: &UnderWay) {
     const STEP: i32 = 24;
     const APART: i32 = 4;
     const ROWS: core::ops::Range<i32> = 182..204;
     const WIDE: i32 = 5 * STEP + 4 * APART;
-    if r.interrupted() && sheet.look.large {
-        return;
-    }
     let (base, zone) = (sheet.base(), r.bpm.map(|bpm| zone(bpm, r.highest)));
     let first = sheet.beside_edge(WIDE);
     for n in 0..5 {
@@ -450,9 +419,11 @@ fn menu(r: &UnderWay, marked: usize, look: Look) -> (Glass, Short) {
     .done()
 }
 
-/// A sport's start page.
+/// A sport's start page, a list of the start and its set-up: whether it can go, and what it will
+/// have or that a finished workout was not archived.
 #[must_use]
 pub fn compose_ready(r: &Ready, look: Look) -> (Glass, Short) {
+    const ROWS: usize = 2;
     let mut sheet = Sheet::new(look);
     let (locale, paint) = (look.locale, sheet.base());
     let band = paint.reversed();
@@ -471,12 +442,25 @@ pub fn compose_ready(r: &Ready, look: Look) -> (Glass, Short) {
         Offer::Start if r.kind.records_rower() => (Msg::WorkoutStart, Some(rower(RowerState::Connected))),
         Offer::Start => (Msg::WorkoutStart, r.gps.map(receiver).or(r.kind.wants_gps().then_some(Msg::WorkoutGpsOff))),
     };
+    if r.on_set_up {
+        return choose(&Choosing {
+            place: Place::Start,
+            does: Some(Icon::Open),
+            count: Some((1, ROWS)),
+            around: around(1, ROWS),
+            chosen: 1,
+            head: &|l| locale.message(l, sport(r.kind)),
+            name: &|l, at| locale.message(l, if at == 0 { name } else { Msg::WorkoutSetUp }),
+            value: &|_| Ok(false),
+        }, look)
+        .done();
+    }
     let does = r.offer.select().map(|select| match select {
         Select::Start => Icon::Go,
         Select::RetryRower => Icon::Accept,
         Select::ChooseRower => Icon::Open,
     });
-    sheet.strip(Place::Start, does, None, None);
+    sheet.strip(Place::Start, does, Some((0, ROWS)), None);
     sheet.band(sheet.free(), BAND, band);
     heading(&mut sheet, Place::Start, |l| locale.message(l, sport(r.kind)));
     if let Some(why) = why {
@@ -491,8 +475,12 @@ pub fn compose_ready(r: &Ready, look: Look) -> (Glass, Short) {
         (true, None) => Msg::WorkoutStrapLooking,
         (false, None) => Msg::WorkoutNoStrap,
     };
-    sheet.marked(Icon::Heart, SMALL, BEFORE, paint, |l| locale.message(l, heart));
-    sheet.fitted(&[NEAR, SMALL], AFTER, paint, |l| locale.message(l, if r.unarchived { Msg::WorkoutArchiveFailed } else { Msg::WorkoutDownSetUp }));
+    if r.unarchived {
+        sheet.fitted(&[NEAR, SMALL], BEFORE, paint, |l| locale.message(l, Msg::WorkoutArchiveFailed));
+    } else {
+        sheet.marked(Icon::Heart, SMALL, BEFORE, paint, |l| locale.message(l, heart));
+    }
+    sheet.fitted(&[NEAR, SMALL], AFTER, paint, |l| locale.message(l, Msg::WorkoutSetUp));
     sheet.done()
 }
 
@@ -517,19 +505,19 @@ pub fn compose_told(by: EndedBy, look: Look) -> (Glass, Short) {
 
 #[must_use]
 pub fn compose_ended(&Ended { kind, far, laps }: &Ended, look: Look) -> (Glass, Short) {
+    /// Midway between the heading and the band.
+    fn average_on(font: Font) -> i32 {
+        65 + (tall(font) - tall(SMALL)) / 2
+    }
     let mut sheet = Sheet::new(look);
     let (locale, paint) = (look.locale, sheet.base());
     sheet.strip(Place::Start, Some(Icon::Accept), None, None);
+    heading(&mut sheet, Place::Start, |l| locale.message(l, Msg::WorkoutDone));
     if let Some(m) = far.m {
-        if !look.large {
-            sheet.fitted_on(&WORDS, above, paint, |l| average(l, locale, kind, far.s, m));
-        }
+        sheet.fitted_on(&[SMALL], average_on, paint, |l| average(l, locale, kind, far.s, m));
         sheet.figure_band(&FIGURES, |l| length(l, kind, m), unit(kind));
         sheet.fitted_on(&SECONDS, under, paint, |l| time(l, far.s));
     } else {
-        if !look.large {
-            sheet.fitted_on(&WORDS, above, paint, |l| locale.message(l, Msg::WorkoutDone));
-        }
         sheet.figure_band(&FIGURES, |l| time(l, far.s), Msg::WorkoutTime);
         sheet.fitted_on(&[TITLE], under, paint, |l| locale.message(l, Msg::WorkoutLaps { n: laps }));
     }

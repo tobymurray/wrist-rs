@@ -55,10 +55,12 @@ list-wear = worn on
 list-about = about
 list-gps = GPS
 list-advanced = advanced
-# A row that gives up what a sport, or the default for them all, changes; and what is left then.
-list-use-default = use default
-list-as-every-sport = as every sport
-list-as-supplied = as supplied
+# The rows that give up what was changed of GPS's settings, or of a sport's screens; and whether
+# anything was.
+list-reset-gps = reset GPS
+list-reset-screens = reset screens
+list-changed = changed
+list-not-changed = not changed
 # Under the alarms, when there are some and none will ring.
 list-none-due = none due
 # Under the heart strap's row.
@@ -122,7 +124,7 @@ tuning-custom = custom
 tuning-band = band
 tuning-band-dual = L1 and L5
 tuning-band-l1 = L1 only
-tuning-horizon = min height
+tuning-horizon = sky angle
 tuning-degrees = { $n } deg
 tuning-signal = min signal
 tuning-decibels = { $n } dB
@@ -270,7 +272,7 @@ workout-resume = resume
 workout-lap-time = this lap
 workout-time = time
 workout-time-of-day = time of day
-# Over the time of a workout that ended.
+# The heading of what a workout that ended came to.
 workout-done = done
 # The start page: what Select does, or that it cannot yet; what the receiver and the strap are
 # doing; and that Down opens the sport's settings.
@@ -286,7 +288,7 @@ workout-gps-silent = GPS failed
 workout-gps-off = no GPS
 workout-strap-looking = looking
 workout-no-strap = no strap
-workout-down-set-up = set up
+workout-set-up = set up
 # The rowing machine: Select connects it, there is none, it is sought, it is ready, it
 # was not found.
 workout-connect = connect

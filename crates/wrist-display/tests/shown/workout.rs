@@ -78,7 +78,7 @@ pub fn shown() -> Vec<(String, Glass)> {
     let squash = UnderWay { activity: Activity { kind: Kind::Squash, far: false, route: false, ..RUNNING }, far: Far { m: None, ..run.far }, gps: None, ..run };
     let rowing = Activity { kind: Kind::Rowing, route: false, ..RUNNING };
     let row = UnderWay { activity: rowing, rower: Some(RowerState::Connected), far: Far { s: 431, m: Some(1_850) }, pace: Some(236), gps: None, ..run };
-    let ready = Ready { kind: Kind::Running, offer: Offer::Start, gps: Some(Gnss::Searching { s: 12 }), strap: true, bpm: Some(72), unarchived: false };
+    let ready = Ready { kind: Kind::Running, offer: Offer::Start, gps: Some(Gnss::Searching { s: 12 }), strap: true, bpm: Some(72), unarchived: false, on_set_up: false };
     let row_with = |offer| Ready { kind: Kind::Rowing, offer, gps: None, ..ready };
     let white = Scheme::ALL[0].white();
     let mut all = Vec::new();
@@ -89,6 +89,7 @@ pub fn shown() -> Vec<(String, Glass)> {
             ("start", Ready { gps: FIX, ..ready }),
             ("start, no GPS or strap", Ready { gps: None, strap: false, bpm: None, ..ready }),
             ("start, a workout not archived", Ready { unarchived: true, ..ready }),
+            ("start, its set-up marked", Ready { on_set_up: true, ..ready }),
             ("start, the clock not set", Ready { offer: Offer::Not(Refusal::Clock), ..ready }),
             ("start, the log full", Ready { offer: Offer::Anyway(0), ..ready }),
             ("start, room for a few", Ready { offer: Offer::Anyway(3), ..ready }),

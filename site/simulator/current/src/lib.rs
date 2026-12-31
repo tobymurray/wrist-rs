@@ -961,7 +961,7 @@ impl Simulator {
             return Shown::Ended(ended);
         }
         let gps = self.plan().gps().then(|| self.gnss());
-        Shown::Ready(Ready { kind: self.sport(), offer: self.workout.offer(self.now, self.can_start()), gps, strap: self.strap != Strap::None, bpm: self.bpm(), unarchived: false })
+        Shown::Ready(Ready { kind: self.sport(), offer: self.workout.offer(self.now, self.can_start()), gps, strap: self.strap != Strap::None, bpm: self.bpm(), unarchived: false, on_set_up: self.workout.on_set_up() })
     }
 
     fn phone_now(&mut self, phone: Phone) {
@@ -1097,7 +1097,8 @@ impl Simulator {
 
     /// What the page says: a list read down, the row chosen marked, then its strip.
     fn lines(&self) -> Vec<String> {
-        let band = self.nav.rows().map(|_| self.look().scheme.base.reversed().ground);
+        let start = self.nav.page() == Page::Workout && matches!(self.recording_view(), Shown::Ready(_));
+        let band = (start || self.nav.rows().is_some()).then(|| self.look().scheme.base.reversed().ground);
         let mut marked = false;
         let glass = self.glass();
         let mut lines: Vec<_> = glass.lines().collect();

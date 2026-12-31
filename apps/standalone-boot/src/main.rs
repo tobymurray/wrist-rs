@@ -851,6 +851,9 @@ fn show_page(page: Page) {
         let uart = Uart::best_effort();
         uart.write_str("[page] ");
         uart.write_line(page.name());
+        if page == Page::Workout {
+            look_ahead();
+        }
     }
 }
 
@@ -1259,6 +1262,7 @@ fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms, lit }: Pushed) {
         rtc::note_end(left);
         if left.unseen().is_none() {
             uart.write_line("[workout] the recording's end seen");
+            look_ahead();
         }
         return keep_up(up);
     }

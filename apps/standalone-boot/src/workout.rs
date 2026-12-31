@@ -155,9 +155,11 @@ pub fn receiver_sport() -> Option<Kind> {
     recording().or_else(ahead)
 }
 
-/// The wearer opened the workout page for `kind`, or changed the settings from it.
+/// The workout page for `kind` is up or covered: the receiver looks for its fix if the page offers
+/// a start that records a route, and not while it says how the last recording ended.
 pub fn look_ahead(kind: Kind) {
-    set_ahead((with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps()).then_some(kind));
+    let offers = rtc::end_noted().unseen().is_none() && on_page(|p, recorded| p.ready(recorded));
+    set_ahead((offers && with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps()).then_some(kind));
 }
 
 /// The workout page is neither up nor covered.
@@ -443,7 +445,7 @@ pub fn view(now_ms: u64, kind: Kind, charge: Option<u8>) -> (Shown, Option<u64>)
     });
     let offer = page.offer(now_ms, start);
     let gps = plan.gps().then(|| crate::gnss::state(now_ms));
-    let ready = Ready { kind, offer, gps, strap: crate::ble::strap() != Strap::Off, bpm, unarchived: unarchived() };
+    let ready = Ready { kind, offer, gps, strap: crate::ble::strap() != Strap::Off, bpm, unarchived: unarchived(), on_set_up: page.on_set_up() };
     (Shown::Ready(ready), page.waits_until_ms(now_ms, Recorded::None, &Activity::new(kind)))
 }
 

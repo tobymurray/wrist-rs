@@ -55,17 +55,16 @@ const fn pairing_does(pairing: Admission) -> Msg {
     if matches!(pairing, Admission::Until(_)) { Msg::BluetoothStopPairing } else { Msg::BluetoothPairNew }
 }
 
-/// The phone's link, or what is wrong.
+/// The phone's link, or when a radio that failed is tried again.
 fn radio(l: &mut Line, bt: &Bluetooth, look: Look) -> Result<(), Overflow> {
     let locale = look.locale;
-    match (bt.phone, bt.retry, bt.key) {
-        (PhoneStatus::Fault { .. }, Some(at), _) => {
+    match (bt.phone, bt.retry) {
+        (PhoneStatus::Fault { .. }, Some(at)) => {
             locale.message(l, Msg::BluetoothRetry)?;
             l.push_verbatim(" ")?;
             locale.time(l, at)
         }
-        (PhoneStatus::Off | PhoneStatus::Fault { .. }, ..) | (_, _, None) => locale.message(l, phone_word(bt.phone)),
-        (_, _, Some(key)) => locale.message(l, cure(key)),
+        _ => locale.message(l, phone_word(bt.phone)),
     }
 }
 

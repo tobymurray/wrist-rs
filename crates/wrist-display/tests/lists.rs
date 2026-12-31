@@ -3,17 +3,18 @@
 use std::collections::BTreeSet;
 
 use wrist_ble::policy::status::PhoneStatus;
+use wrist_display::glass::icons::Icon;
 use wrist_display::glass::lists::{compose_edit, compose_list, compose_rows, Values};
 use wrist_display::glass::pages::{Status, BUILT_IN, EN_GB};
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::{Across, Glass, Placed};
-use wrist_logic::pages::{Item, Items, Kind, LogicalButton, Nav, Page, Press};
+use wrist_logic::pages::{Items, Kind, LogicalButton, Nav, Page, Press};
 use wrist_logic::time::alarms::{Alarm, Days, Summary};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::screens::Arrange;
 use wrist_logic::wear::WearOrientation;
-use wrist_logic::workout::Activity;
+use wrist_logic::workout::{Activity, LAP};
 
 mod rules;
 
@@ -138,27 +139,32 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
     assert_eq!(of(Page::Utilities)[0], ["utilities", "alarms", "20:08", "settings", "Bluetooth"]);
     assert_eq!(of(Page::Settings)[0], ["settings", "GPS", "off", "about", "heart strap"]);
     assert_eq!(of(Page::SetUp(CARDIO))[0], ["cardio", "GPS", "on foot", "advanced", "heart strap"]);
-    assert_eq!(of(Page::SetUp(CARDIO))[2], ["cardio", "screens", "heart strap", "use default"]);
-    assert_eq!(of(Page::SetUp(CARDIO))[3], ["cardio", "use default", "as every sport", "screens", "advanced"]);
+    assert_eq!(of(Page::SetUp(CARDIO))[2], ["cardio", "screens", "heart strap", "advanced"]);
     assert_eq!(of(Page::Display)[0], ["display", "face", "rail", "text", "ground"]);
     assert_eq!(of(Page::Screens(Kind::Running))[1], ["screens", "lap", "2 of 7", "pace", "laps"]);
     // Two rows are not three.
     assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
-    assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "band", "L1 and L5", "movement", "min height"]);
-    assert_eq!(of(Page::Advanced(CARDIO))[3], ["advanced", "min height", "5 deg", "band", "min signal"]);
+    assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "band", "L1 and L5", "movement", "sky angle"]);
+    assert_eq!(of(Page::Advanced(CARDIO))[3], ["advanced", "sky angle", "5 deg", "band", "min signal"]);
 }
 
-/// Giving up what was chosen for a sport goes back to every sport's, but for a run, which has GPS by
-/// default whatever the others do.
+/// A reset stays in its list with nothing left to do, and says so.
 #[test]
-fn a_default_says_whose_it_is() {
-    for (kind, whose) in [(Kind::Cardio, "as every sport"), (Kind::Running, "the default")] {
-        let scope = Scope::Sport(kind);
-        let mut tuning = Tuning::default();
-        tuning.apply(Change::NextMode(scope));
-        let (page, all, at) = rows(tuning).into_iter().find(|r| r.0 == Page::SetUp(scope) && r.1[r.2] == Item::UseDefault(scope)).unwrap();
+fn a_reset_says_whether_anything_is_changed() {
+    let screens = Page::Screens(Kind::Running);
+    let last = |page, tuning| {
+        let (page, all, at) = rows(tuning).into_iter().rfind(|r| r.0 == page).unwrap();
         let glass = compose_list(page, &all, at, &values(tuning, WearOrientation::LeftWrist, true), LOOK).0;
-        assert_eq!(words(&glass)[1..3], ["use default", whose]);
+        let does = glass.lines().any(|l| l.text().starts_with(Icon::Accept.char()));
+        (words(&glass)[1..3].to_vec(), does)
+    };
+    let run = Scope::Sport(Kind::Running);
+    let changed = [(Page::Advanced(run), "reset GPS", Change::NextMode(run)), (Page::Advanced(Scope::Every), "reset GPS", Change::NextMode(Scope::Every)), (screens, "reset screens", Change::Arrange(Kind::Running, LAP, Arrange::Hide))];
+    for (page, name, change) in changed {
+        let mut tuning = Tuning::default();
+        assert_eq!(last(page, tuning), (vec![name.to_owned(), "not changed".to_owned()], false));
+        tuning.apply(change);
+        assert_eq!(last(page, tuning), (vec![name.to_owned(), "changed".to_owned()], true));
     }
 }
 
@@ -176,7 +182,7 @@ fn an_editor_says_whether_its_choice_is_the_default() {
     let mut tuning = Tuning::default();
     tuning.apply(Change::Set(Scope::Every, Setting::Horizon, 2));
     let says = |draft| words(&compose_edit(CARDIO, Setting::Horizon, draft, &tuning, LOOK).0);
-    assert_eq!(says(2), ["min height", "10 deg", "the default", "battery", "not measured"]);
+    assert_eq!(says(2), ["sky angle", "10 deg", "the default", "battery", "not measured"]);
     assert_eq!(says(0)[1..3], ["0 deg", "default 10 deg"]);
 }
 

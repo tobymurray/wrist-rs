@@ -536,11 +536,13 @@ pub const fn start_check(left: Option<u32>, clock_set: bool, rower: Option<Rower
     }
 }
 
-/// What the page has said of a start.
+/// Which of the page's two rows is marked before a recording, and what it has said of a start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Start {
     #[default]
     Untried,
+    /// The sport's set-up is marked, and not the start.
+    SetUp,
     /// The log failed one.
     LogFailed,
     /// Asked for at `at_ms`, with room for only `left` more.
@@ -661,11 +663,18 @@ impl Page {
         };
     }
 
+    /// The sport's set-up is marked, and not the start.
+    #[must_use]
+    pub const fn on_set_up(self) -> bool {
+        matches!(self, Self::Ready(Start::SetUp))
+    }
+
     /// The page left: a recording's screen is remembered, its menu closed; before one, what it
-    /// held goes.
+    /// said of a start goes, and the row stays marked for the way back.
     pub fn left(&mut self) {
         match self {
             Self::Running { visit, .. } => visit.away(),
+            Self::Ready(Start::SetUp) => {}
             Self::Ready(_) | Self::Ended(_) => *self = Self::new(),
         }
     }
@@ -678,10 +687,10 @@ impl Page {
         }
     }
 
-    /// The wearer on the page afresh. What the last recording came to was seen, if the page
-    /// was covered and left from there.
+    /// The wearer on the page afresh, its start marked. What the last recording came to was seen,
+    /// if the page was covered and left from there.
     pub fn opened(&mut self) {
-        if matches!(self, Self::Ended(_)) {
+        if matches!(self, Self::Ended(_) | Self::Ready(Start::SetUp)) {
             *self = Self::new();
         }
     }
@@ -768,6 +777,13 @@ impl Page {
                 *self = Self::new();
                 if press.button == LogicalButton::Back && press.long { Pressed::Pages } else { Pressed::Leaves }
             }
+            Self::Ready(Start::SetUp) => {
+                if matches!(press.button, LogicalButton::Up | LogicalButton::Down) && !press.long {
+                    *self = Self::new();
+                    return Pressed::Kept(None);
+                }
+                Pressed::Pages
+            }
             Self::Ready(_) => {
                 let offer = self.offer(now_ms, start);
                 let warned = self.waits_until_ms(now_ms, Recorded::None, activity).is_some();
@@ -788,6 +804,10 @@ impl Page {
                 }
                 if warned {
                     *self = Self::new();
+                    return Pressed::Kept(None);
+                }
+                if matches!(press.button, LogicalButton::Up | LogicalButton::Down) && !press.long {
+                    *self = Self::Ready(Start::SetUp);
                     return Pressed::Kept(None);
                 }
                 if select && route { Pressed::Kept(Some(Act::Route)) } else { Pressed::Pages }
@@ -960,14 +980,44 @@ mod tests {
     }
 
     #[test]
-    fn select_starts_and_other_buttons_move_between_pages() {
+    fn select_starts_and_back_moves_between_pages() {
         let mut p = Page::new();
         assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.press(short(LogicalButton::Back), NONE, KIND, 0, ROOM, false), Pressed::Pages);
         for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
-            assert_eq!(p.press(short(button), NONE, KIND, 0, ROOM, false), Pressed::Pages, "{button:?}");
             assert_eq!(p.press(long(button), NONE, KIND, 0, ROOM, false), Pressed::Pages, "{button:?}");
         }
         assert_eq!(p.press(long(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Pages, "no route offered");
+    }
+
+    /// The start and the set-up are a list's two rows: Up and Down only mark the other, at once, and
+    /// a Select on the set-up is the pages' to open.
+    #[test]
+    fn up_and_down_mark_the_set_up_and_select_opens_it() {
+        for button in [LogicalButton::Up, LogicalButton::Down] {
+            let mut p = Page::new();
+            for on_set_up in [true, false, true] {
+                assert_eq!(p.at_once(button, NONE, KIND, 0, ROOM, true), Some(true));
+                assert_eq!(p.press(short(button), NONE, KIND, 0, ROOM, true), Pressed::Kept(None));
+                assert_eq!(p.on_set_up(), on_set_up);
+            }
+            for press in [short(LogicalButton::Select), long(LogicalButton::Select), short(LogicalButton::Back)] {
+                assert_eq!(p.press(press, NONE, KIND, 0, LITTLE, true), Pressed::Pages, "{press:?} starts nothing and turns no route on");
+            }
+            p.left();
+            assert!(p.on_set_up(), "on the way back");
+            assert!(!p.following(ID).on_set_up());
+            p.opened();
+            assert_eq!(p, Page::new(), "afresh");
+        }
+    }
+
+    /// Down on a warning only takes it away.
+    #[test]
+    fn a_warning_is_answered_before_the_other_row_is_marked() {
+        let mut p = warned_at(0);
+        assert_eq!(p.press(short(LogicalButton::Down), NONE, KIND, 1, LITTLE, true), Pressed::Kept(None));
+        assert_eq!(p, Page::new());
     }
 
     /// A page that offers a route turns it on or off with a long Select while none is recorded,
@@ -1090,9 +1140,10 @@ mod tests {
         let mut p = warned_at(0);
         let gone = Err(Refusal::Rower(RowerState::Unselected));
         assert_eq!(p.offer(1, gone), Offer::Not(Refusal::Rower(RowerState::Unselected)));
-        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
+        for (button, does) in [(LogicalButton::Up, Pressed::Kept(None)), (LogicalButton::Down, Pressed::Kept(None)), (LogicalButton::Back, Pressed::Pages)] {
             let mut p = p;
-            assert_eq!(p.press(short(button), NONE, KIND, 1, gone, false), Pressed::Pages, "{button:?} has no warning to take away");
+            assert_eq!(p.press(short(button), NONE, KIND, 1, gone, false), does);
+            assert_eq!(p.on_set_up(), button != LogicalButton::Back, "{button:?} has no warning to take away");
         }
         assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 1, gone, false), Pressed::Opens(Target::Rower));
         assert_eq!(p.offer(1, ROOM), Offer::Start, "and it does not come back");
@@ -1455,7 +1506,8 @@ mod tests {
         assert_eq!([Up, Down, Back, Select].map(|b| quick(menu, b, ID, ROOM, false)), [Some(true), Some(true), Some(true), Some(false)]);
 
         let ready = Page::new();
-        assert_eq!([Up, Down, Back].map(|b| quick(ready, b, NONE, ROOM, true)), [None; 3], "the pages'");
+        assert_eq!([Up, Down, Back].map(|b| quick(ready, b, NONE, ROOM, true)), [Some(true), Some(true), None], "the other row, and the pages' Back");
+        assert_eq!([Back, Select].map(|b| quick(Page::Ready(Start::SetUp), b, NONE, ROOM, true)), [None; 2], "the pages'");
         assert_eq!(quick(ready, Select, NONE, ROOM, false), Some(false), "a start");
         assert_eq!(quick(ready, Select, NONE, Err(Refusal::Rower(RowerState::Unselected)), false), Some(true), "the picker");
         assert_eq!(quick(ready, Select, NONE, Err(Refusal::Rower(RowerState::Unselected)), true), Some(false), "its hold is the route's");

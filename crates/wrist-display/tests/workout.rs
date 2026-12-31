@@ -95,7 +95,9 @@ fn readies() -> Vec<Ready> {
     for gps in RECEIVER.map(Some).into_iter().chain([None]) {
         for &offer in &offers {
             for (strap, bpm) in [(false, None), (true, None), (true, Some(208))] {
-                all.extend([Kind::Running, Kind::Rowing].map(|kind| Ready { kind, offer, gps, strap, bpm, unarchived: kind == Kind::Rowing }));
+                for on_set_up in [false, true] {
+                    all.extend([Kind::Running, Kind::Rowing].map(|kind| Ready { kind, offer, gps, strap, bpm, unarchived: kind == Kind::Rowing, on_set_up }));
+                }
             }
         }
     }
@@ -139,7 +141,7 @@ fn what_changes_on_the_move_is_large_enough() {
     }
 }
 
-/// Large text leaves lines out and makes none smaller.
+/// Large text says all that normal text does, and none of it smaller.
 #[test]
 fn large_text_is_never_smaller() {
     for side in SIDES {
@@ -147,10 +149,12 @@ fn large_text_is_never_smaller() {
         let mut larger = 0;
         for r in runs().iter().chain(&others(Kind::Rowing)).chain(&others(Kind::Squash)) {
             let (normal, large) = (compose_under_way(r, look).0, compose_under_way(r, Look { large: true, ..look }).0);
-            assert!(large.lines().count() <= normal.lines().count(), "{r:?}");
-            for l in large.lines() {
-                // What is said under the band in place of a line over it is new there.
-                let Some(before) = normal.lines().filter(|n| n.text() == l.text()).min_by_key(|n| n.font.face.px) else { continue };
+            if r.visit.up(&r.activity, NOW).unwrap().row.is_some() {
+                continue;
+            }
+            assert_eq!(large.lines().count(), normal.lines().count(), "{r:?}");
+            for (l, before) in large.lines().zip(normal.lines()) {
+                assert_eq!(l.text(), before.text(), "{r:?}");
                 assert!(l.font.face.px >= before.font.face.px, "{:?} of {r:?}", l.text());
                 larger += usize::from(l.font.face.px > before.font.face.px);
             }
@@ -159,7 +163,7 @@ fn large_text_is_never_smaller() {
     }
 }
 
-/// A battery running low is said in large text too, before what the receiver does.
+/// The charge is over the time of day, whatever the receiver has to say under it.
 #[test]
 fn the_clocks_screen_says_the_charge() {
     let clock = UnderWay { visit: on(RUNNING, CLOCK, None), charge: Some(84), ..run() };
@@ -169,12 +173,13 @@ fn the_clocks_screen_says_the_charge() {
             assert!(glass.lines().any(|l| l.text() == says), "{large} {r:?}");
         }
     }
-    let (glass, _) = compose_under_way(&clock, Look { large: true, ..Look::new(Side::Right, &EN_GB) });
-    assert!(!glass.lines().any(|l| l.text() == "84 %"), "the receiver's line");
 }
 
 fn read(r: &UnderWay) -> Vec<String> {
-    let (glass, _) = compose_under_way(r, Look::new(Side::Right, &EN_GB));
+    words(&compose_under_way(r, Look::new(Side::Right, &EN_GB)).0)
+}
+
+fn words(glass: &Glass) -> Vec<String> {
     glass.lines().map(|l| l.text().to_owned()).filter(|t| !t.starts_with(|c: char| c >= '\u{E000}') && !(1..=7).any(|n| *t == n.to_string())).collect()
 }
 
@@ -189,6 +194,28 @@ fn each_screen_reads_as_it_should() {
     assert_eq!(on(HEART), ["zone 4", "152", "bpm"]);
     assert_eq!(on(WHOLE), ["avg 5:34", "4.27", "km", "23:51"]);
     assert_eq!(on(CLOCK), ["81 %", "20:48", "time of day", "GPS ready"]);
+}
+
+/// What a workout came to is not taken for one still going on.
+#[test]
+fn an_ended_workout_says_it_is_done() {
+    for large in [false, true] {
+        let of = |kind, far, laps| words(&compose_ended(&Ended { kind, far, laps }, Look { large, ..Look::new(Side::Right, &EN_GB) }).0);
+        assert_eq!(of(Kind::Running, run().far, 4), ["done", "avg 5:34", "4.27", "km", "23:51"]);
+        assert_eq!(of(Kind::Squash, Far { s: 3_725, m: None }, 1), ["done", "1:02:05", "time", "1 lap"]);
+    }
+}
+
+/// The start and the set-up are rows of a list, and what a start wants is said on either.
+#[test]
+fn a_start_page_is_a_list_of_two() {
+    let ready = Ready { kind: Kind::Running, offer: Offer::Start, gps: Some(Gnss::Starting), strap: true, bpm: Some(72), unarchived: false, on_set_up: false };
+    let of = |r| words(&compose_ready(&r, Look::new(Side::Right, &EN_GB)).0);
+    assert_eq!(of(ready), ["running", "start", "finding GPS", "72 bpm", "set up"]);
+    assert_eq!(of(Ready { unarchived: true, ..ready }), ["running", "start", "finding GPS", "archive failed", "set up"]);
+    let marked = Ready { on_set_up: true, ..ready };
+    assert_eq!(of(marked), ["running", "set up", "start"]);
+    assert_eq!(of(Ready { offer: Offer::Not(Refusal::Clock), ..marked }), ["running", "set up", "not yet"]);
 }
 
 #[test]
@@ -339,19 +366,20 @@ fn the_start_page_shows_what_select_does() {
     for r in readies() {
         let (glass, _) = compose_ready(&r, Look::new(Side::Right, &EN_GB));
         let icons = [Icon::Go, Icon::Accept, Icon::Open].iter().filter(|i| glass.lines().any(|l| l.text().starts_with(i.char()))).count();
-        assert_eq!(icons, usize::from(r.offer.select().is_some()), "{r:?}");
+        assert_eq!(icons, usize::from(r.on_set_up || r.offer.select().is_some()), "{r:?}");
     }
 }
 
-/// A finished workout not archived is said before the next, where the way to its settings was, and
-/// leaves the rest as it is.
+/// A finished workout not archived is said before the next, in the heart rate's place, and leaves
+/// the rest as it is.
 #[test]
 fn a_workout_not_archived_is_said_before_the_next() {
     for offer in [Offer::Start, Offer::Not(Refusal::Clock)] {
-        let ready = Ready { kind: Kind::Running, offer, gps: None, strap: true, bpm: Some(72), unarchived: false };
+        let ready = Ready { kind: Kind::Running, offer, gps: None, strap: true, bpm: Some(72), unarchived: false, on_set_up: false };
         let says = |ready| compose_ready(&ready, Look::new(Side::Right, &EN_GB)).0.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>();
-        let (usual, told) = (says(ready), says(Ready { unarchived: true, ..ready }));
-        assert_eq!(told.last().unwrap(), "archive failed");
-        assert_eq!(told[..told.len() - 1], usual[..usual.len() - 1]);
+        let heart = Icon::Heart.char().to_string();
+        let mut usual: Vec<_> = says(ready).into_iter().filter(|l| *l != heart).collect();
+        *usual.iter_mut().find(|l| *l == "72 bpm").unwrap() = "archive failed".to_owned();
+        assert_eq!(says(Ready { unarchived: true, ..ready }), usual);
     }
 }
