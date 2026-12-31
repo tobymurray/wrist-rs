@@ -44,8 +44,8 @@ EXAMPLES = [
 ]
 
 # What an adapter's app does between pages: controls set, buttons (with a `+`, down together and let go
-# in turn) and milliseconds, and what the page
-# then says or after `~` does not, `lit` with the light on, or a control's value.
+# in turn) and milliseconds, and what the page then says or after `~` does not, `lit` with the light on, or a
+# control's value.
 BETWEEN_PAGES = [
     ('current', 'a list is read down, the row chosen marked, then what it is set to', ['Up'], 'utilities, settings, > alarms, none set, Bluetooth'),
     ('current', 'the machine of a row being recorded is kept, and the picker says so',

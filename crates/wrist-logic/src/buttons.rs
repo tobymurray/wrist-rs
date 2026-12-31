@@ -216,8 +216,7 @@ impl Hold {
 }
 
 /// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),
-/// which for a long one is after its wait. `lit`: the face was as the hold began, so what it said
-/// was read.
+/// which for a long one is after its wait. `lit`: the face was as the hold began.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pushed {
     pub down_ms: u64,
@@ -232,8 +231,7 @@ impl Pushed {
         Self { down_ms: now_ms, made_ms: now_ms, lit }
     }
 
-    /// A hold's next step ([`Sampled::Repeat`]): never `lit`, as the hold's press may have lit the
-    /// face.
+    /// A hold's next step ([`Sampled::Repeat`]): never `lit`, however the face is by then.
     #[must_use]
     pub const fn step(now_ms: u64) -> Self {
         Self::at(now_ms, false)

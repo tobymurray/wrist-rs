@@ -165,7 +165,7 @@ struct Session {
 }
 
 impl Session {
-    /// 0 for a button that went down before the start.
+    /// 0 before the start.
     fn elapsed(&self, now: u64) -> u32 {
         u32::try_from(now.saturating_sub(self.since) / 1000).unwrap_or(u32::MAX)
     }
@@ -413,7 +413,7 @@ impl sim::Watch for Simulator {
                 self.log = index;
                 if index == 2 {
                     if let Some(s) = self.session.take() {
-                        self.came_to(&s);
+                        self.keep_figures(&s);
                         self.notice = Notice::ended(Some(EndedBy::Lost), true);
                     }
                     self.receiver = None;
@@ -866,8 +866,7 @@ impl Simulator {
         self.workout.press(press, self.recorded(), &self.activity(), made, start, route)
     }
 
-    /// What the recording `s`, just over, came to.
-    fn came_to(&mut self, s: &Session) {
+    fn keep_figures(&mut self, s: &Session) {
         self.ended = Some((s.id, s.progress.ended(s.elapsed(self.now), Some(s.metres(self.now)))));
     }
 
@@ -891,7 +890,7 @@ impl Simulator {
             }
             Act::Stop(id) => {
                 if let Some(s) = self.session.take_if(|s| s.id == id) {
-                    self.came_to(&s);
+                    self.keep_figures(&s);
                     self.notice = Notice::ended(None, false);
                 }
             }
