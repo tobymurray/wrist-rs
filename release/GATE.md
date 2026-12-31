@@ -71,8 +71,12 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    compass reset to suspend, and `HAPTIC_RST_N (PF2) low, output`: the vibration motor's
    driver in reset. Under `-- clocks on --`: `ICACHE_CR_EN` set, and
    `RCC_AHB1ENR_BKPSRAMEN` and `RCC_AHB2ENR1_SDMMC1EN` clear (`mmio.rs`).
-7. `cmd modules`: each of `view`, `link1` and `link2` reads `expected`. `cmd "page lag 10"`, wait ten seconds, then
-   `cmd page`: the longest time a task kept the executor is a few milliseconds at most.
+7. `cmd modules`: each of `view`, `link1` and `link2` reads `expected`. With no alarm on at 12:00, ringing or
+   missed (`cmd alarm`), `cmd "set face swiss;time set <today> 11:59:45;page"` wears the Swiss face just before
+   12:00 and clears `page`'s maxima. `cmd "page lag 30;time"` before 12:00, wait fifteen seconds, then
+   `cmd "page;time"` after 12:00: the page is `face` both times, the probe is still `armed until`, and the longest
+   time a task kept the executor is 5 ms at most, `over 5 ms 0 times`. That face and minute are the dearest to
+   draw. Put the clock and the zone back with `tools/wrist-time.py`, and the face.
    `cmd "page bus"`: the bus keeps the data window, and `failed 0`.
    The vibration motor: `cmd haptic` ends with the probe, `CHIP_ID 13 (DRV2625 rev 3)`, each
    register as written and `PF2 low`. Wearing the watch, `cmd "haptic alarm"`: a buzz about

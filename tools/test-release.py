@@ -618,6 +618,81 @@ class GateScript(unittest.TestCase):
                 g.booted = lambda: f'[boot] state boot\n[usb] standalone-boot 0.3.0 {line}\n'
                 self.assertEqual(g.version_is(4, build), ok, line)
 
+    CLOCK = '  calendar set; shadow registers synchronised: 2026-12-31 {}  (weekday 4, 1 = Monday)'
+    ARMED = '[glass] executor-latency probe armed for 30 s (10 ms wakes); `page` reads it\n' + CLOCK.format('11:59:51')
+    PAGE = ('[glass] page face\n'
+            '[glass] longest compose 0.7 ms, render 3.3 ms; executor late by at most 2.4 ms at 306374 ms, over 5 ms 0 times\n'
+            '[glass] latency probe ran 20 s since the last `page`; armed until 310000 ms\n' + CLOCK.format('12:00:11'))
+    FACE = '[set] face {}, default rail, of rail horizon swiss; battery 0 uA'
+    SWISS = FACE.format('swiss') + '\n[rtc] set; running from LSE\n[glass] page face'
+    ALARMS = '[alarm] 07:00 on, weekdays; rings in 7 h 25 min\n[alarm] 12:00 off, once\n[alarm] checked to 2026-12-31 11:40:00 (BKP4R 00B4F2BC)'
+    ZONE = '[rtc] set; running from LSE\n[rtc] zone -05:00, 2 change(s) kept'
+    TURN = ['set face swiss;time set 2026-12-31 11:59:45;page', 'page lag 30;time', 'page;time', 'wrist-time.py', 'set face horizon']
+
+    def test_the_face_worn_and_the_executors_lateness(self):
+        text = '[set] max-heart 190, default 190, of 150 155; battery 0 uA\n' + self.FACE.format('swiss')
+        self.assertEqual((gate.face_worn(text), gate.lateness(self.PAGE)), ('swiss', (2.4, 0)))
+        self.assertEqual((gate.face_worn('[set] usage'), gate.lateness('[glass] page face')), (None, None))
+        self.assertTrue(gate.noon_free(self.ALARMS))
+        for was, now in [('12:00 off', '12:00 on'), ('(BKP4R 00B4F2BC)', '(BKP4R 00B4F2BC); ringing'), (' (BKP4R', ', one missed and not yet seen (BKP4R'),
+                         ('(BKP4R 00B4F2BC)', 'alarm A matched')]:
+            self.assertFalse(gate.noon_free(self.ALARMS.replace(was, now)), now)
+        self.assertTrue(gate.turned_noon(self.SWISS, self.ARMED, self.PAGE))
+        for was, now in [('face swiss', 'face rail'), ('page face', 'page battery'), ('[glass]', '[alarm] ringing\n[glass]')]:
+            self.assertFalse(gate.turned_noon(self.SWISS.replace(was, now), self.ARMED, self.PAGE), now)
+        for was, now in [('probe armed', 'usage'), ('11:59:51', '12:00:01'), ('11:59:51', '10:59:56')]:
+            self.assertFalse(gate.turned_noon(self.SWISS, self.ARMED.replace(was, now), self.PAGE), now)
+        for was, now in [('12:00:11', '11:59:58'), ('12:00:11', '12:01:02'), ('page face', 'page alarms'), ('armed until 310000 ms', 'off since 310000 ms')]:
+            self.assertFalse(gate.turned_noon(self.SWISS, self.ARMED, self.PAGE.replace(was, now)), now)
+
+    def step7(self, stop=None, tool=None, **answers):
+        """Step 7 up to `page bus`: the commands sent and tools run, in order, and the checks failed. `stop` is raised
+        by the wait, or by the command or tool of that name."""
+        g = gate.Gate(argparse.Namespace())
+        done, failed = [], []
+        g.log = g.save = g.ask = lambda *a: None
+        g.check = lambda step, ok, what: ok or failed.append(what)
+        answers = {'set': self.FACE.format('horizon'), 'alarm': self.ALARMS, self.TURN[0]: self.SWISS,
+                   self.TURN[1]: self.ARMED, self.TURN[2]: self.PAGE, self.TURN[4]: self.FACE.format('horizon')} | answers
+
+        def run(what, *a, **k):
+            if what == 'page bus':
+                raise StopIteration
+            done.append(what)
+            if what == stop:
+                raise KeyboardInterrupt
+            return (0, self.ZONE if tool is None else tool) if what.endswith('.py') else answers.get(what, '')
+        g.cmd = g.tool = run
+        with mock.patch.object(gate.time, 'sleep', side_effect=KeyboardInterrupt if stop == 'wait' else None), \
+                mock.patch.object(gate.time, 'strftime', return_value='2026-12-31'):
+            with self.assertRaises(KeyboardInterrupt if stop else StopIteration):
+                g.step7()
+        return done[1:], failed
+
+    def test_step_7_turns_noon_on_the_swiss_face(self):
+        self.assertEqual(self.step7(), (['set', 'alarm', *self.TURN], []))
+        probe = 'the Swiss face was worn and the probe running as 12:00 came'
+        for answers, fails in [({self.TURN[0]: '[set] usage: set'}, [probe]),
+                               ({self.TURN[1]: self.ARMED.replace('11:59:51', '12:00:01')}, [probe]),
+                               ({self.TURN[2]: self.PAGE.replace('2.4 ms', '5.1 ms')}, ['executor late by at most 5.1 ms, over 5 ms 0 times']),
+                               ({self.TURN[2]: self.PAGE.replace('5 ms 0 times', '5 ms 1 times')}, ['executor late by at most 2.4 ms, over 5 ms 1 times']),
+                               ({self.TURN[2]: self.PAGE.replace('executor late', 'late')}, ['executor late by at most ? ms']),
+                               ({self.TURN[4]: self.FACE.format('rail')}, ['the face put back to horizon'])]:
+            self.assertEqual(self.step7(**answers), (['set', 'alarm', *self.TURN], fails), answers)
+        for tool in ['[rtc] set; running from LSE', '[rtc] zone -05:00, 2 change(s) kept']:
+            self.assertEqual(self.step7(tool=tool)[1], ['the clock and the zone put back with wrist-time.py'])
+
+    def test_step_7_leaves_the_watch_alone_unless_it_can_put_it_back(self):
+        unread = ['the face worn is read, and no alarm is on at 12:00, ringing or missed']
+        self.assertEqual(self.step7(set=''), (['set'], unread))
+        for alarms in ['', self.ALARMS.replace('12:00 off', '12:00 on')]:
+            self.assertEqual(self.step7(alarm=alarms), (['set', 'alarm'], unread))
+
+    def test_step_7_puts_the_clock_and_the_face_back_when_stopped(self):
+        self.assertEqual(self.step7(stop='wait')[0], ['set', 'alarm', *self.TURN[:2], *self.TURN[3:]])
+        self.assertEqual(self.step7(stop=self.TURN[0])[0], ['set', 'alarm', self.TURN[0], *self.TURN[3:]])
+        self.assertEqual(self.step7(stop='wrist-time.py')[0], ['set', 'alarm', *self.TURN])
+
     def test_wake_rate(self):
         power = ('[power] last on battery: 11 min, mean -560 uA over 12 readings\n'
                  '[sleep] policy=auto input=external stop1_wakes=0 stop2_wakes=432 stop_ms=705028')
