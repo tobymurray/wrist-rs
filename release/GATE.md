@@ -20,7 +20,7 @@ that writes flash is a numbered install in the validation records, failures incl
 this checklist: it does the console and drive work, checks what it can read, asks for each
 press, hold and unplug, and keeps every step's output under one directory. Its `gate.log`,
 named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. It runs
-the sections in the order below: A, C, D when it runs, E, F, then B.
+the sections in the order below: A, C, D when it runs, E, F, G, then B.
 
 ### Prepare
 
@@ -166,8 +166,9 @@ installed, on a computer with Bluetooth on.
     dialog left a few seconds; the page reads `pairing`, with nothing for Select to do, until the
     dialog is accepted, then `pairing over`, and a Select then leaves `cmd ble` reading
     `connected` or `advertising`.
-21. Turn Bluetooth off on every phone, and every other computer, paired with the watch: one that
-    keeps connecting takes the console from this computer. `ble "boot;version"` answers
+21. Turn Bluetooth off on every phone, and every other computer, paired with the watch: the
+    console answers only the one connected longest, so one that connects first takes it from this
+    computer. Section G has the phone connected. `ble "boot;version"` answers
     `state boot` and the build. `.venv/bin/python tools/wrist-time.py --ble` prints
     `[rtc] set` and reads the clock back within 0.25 s.
     Unplug, then `ble --update app.bin`: it ends `kept: state boot`. Still unplugged, the
@@ -189,7 +190,7 @@ installed, on a computer with Bluetooth on.
     `alarms none` and `phone hang-ups` with no reason but `13`.
 23. On the Bluetooth page, Select on `turn off`: the row becomes `turn on`, over
     `now off`, `cmd ble` reads `off (chip asleep)`, and `ble ping` says no watch is found. The radio
-    stays off for section B.
+    stays off for section F.
 
 ### F. The archive
 
@@ -203,6 +204,25 @@ installed, on a computer with Bluetooth on.
 26. `cmd --follow "archive check"` ends `[archive] checked: … whole, 0 not`, as many whole as
     `cmd "workout list all"` has archived and `cmd "archive captures"` lists, which may take a
     minute or more; Ctrl-C then.
+
+### G. Phone sync
+
+A phone keeps the watch connected in Gadgetbridge, built from its [`wrist-rs`
+branch](https://codeberg.org/bride_salon/Gadgetbridge/src/branch/wrist-rs) and paired with the
+watch. The build is the one the release is to give people.
+
+27. Turn Bluetooth on as in step 19, on the phone too, and connect the watch in Gadgetbridge. Once it
+    has stopped fetching, `cmd "workout list all"` ends each workout `archived as` a number with
+    `copied off`, step 24's among them. Unplug, start a workout on the watch, and finish it half a
+    minute later: Gadgetbridge lists it within a minute of `finish`. Plug back in: `cmd "workout
+    list all"` has it, `archived as` a number and `copied off`.
+28. With the phone still connected, ask `cmd "ble status"` every few seconds for a minute:
+    `phone=connected` each time, and `cmd ble` counts no more `phone hang-ups` than before. A phone that
+    connects and leaves, over and over, fails this. Then, beside the phone, `.venv/bin/python
+    tools/wrist-sync.py --out FOLDER WORKOUT`, a new folder and the newest workout's eight digits,
+    saves its FIT file, whole; delete the file, and the same command saves the same bytes again. `cmd
+    "ble status"` reads `phone=connected`, and `cmd ble` counts `failures none`, `chip restarts none` and
+    `alarms none`. Turn Bluetooth off as in step 23: it stays off for section B.
 
 ### B. On battery, last
 
@@ -237,10 +257,10 @@ rest is unplugging, waiting and plugging back in.
 
 ### Record
 
-27. Write each install into the validation records, with its output; failures too.
-28. On `main`, add anything learned to HARDWARE.md.
-29. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
-    `round_trip_validated` true only if steps 4 to 12 and 19 to 26 passed, and 13 to 18 when
+29. Write each install into the validation records, with its output; failures too.
+30. On `main`, add anything learned to HARDWARE.md.
+31. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
+    `round_trip_validated` true only if steps 4 to 12 and 19 to 28 passed, and 13 to 18 when
     they ran.
     After a round trip: `round_trip_release` as this version and `round_trip_fingerprint` as
     step 1 noted it.

@@ -3,6 +3,7 @@
 import argparse
 import ast
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -655,7 +656,7 @@ class GateScript(unittest.TestCase):
 
     def test_steps(self):
         self.assertEqual(gate.steps('4-6,11'), {4, 5, 6, 11})
-        self.assertEqual(gate.run_order(gate.steps('1-26')), [4, 5, 6, 7, 8, 12, *range(13, 27), 9, 10, 11])
+        self.assertEqual(gate.run_order(gate.steps('1-28')), [4, 5, 6, 7, 8, 12, *range(13, 29), 9, 10, 11])
         self.assertEqual(gate.run_order(gate.steps('9-11')), [9, 10, 11])
 
     def test_modules(self):
@@ -1112,6 +1113,93 @@ class GateScript(unittest.TestCase):
             self.assertIn(('check', False, '30 min soak off the cable, over the air alone: PASSED'), self.step21(soak)[0], soak)
 
     STATUS = '[ble] status phone={} peers={} radio=ok plan=ok drift=0s pairing=locked'
+
+    SYNCED = LISTED.replace('archived as 8', 'archived as 8, copied off')
+    NEW = '[workout] c02b91aa cardio: 2026-12-28 11:30:00 -05:00, 0:00:30, heart rate none, archived as 9{}\r\n'
+
+    def step27(self, before, after):
+        with tempfile.TemporaryDirectory() as d:
+            g, failed = self.archive_gate(d, [before, after])
+            g.radio_on = g.do = lambda *a: None
+            g.step27()
+        return failed
+
+    def test_step_27_wants_the_phone_to_have_the_archived_workouts_and_the_new_one(self):
+        self.assertEqual(self.step27(self.SYNCED, self.NEW.format(', copied off') + self.SYNCED), [])
+        self.assertEqual(self.step27(self.LISTED, self.NEW.format(', copied off') + self.LISTED),
+                         ['the phone has the archived workouts: 1 of 2 copied off'])
+        self.assertEqual(self.step27(self.SYNCED, self.NEW.format('') + self.SYNCED), ['workout c02b91aa archived, and copied off'])
+        self.assertEqual(self.step27(self.SYNCED, self.SYNCED), ['workout None archived, and copied off'])
+        self.assertEqual(len(self.step27('', '')), 2, 'a console that answers nothing')
+
+    def step28(self, phone=lambda: 'connected', ended=lambda: 4, client=lambda n, whole: (0, whole)):
+        """The failed checks of step 28: `phone` as each `ble status` reads it, `ended` as each `ble` counts the links ended,
+        and `client` giving wrist-sync.py's exit code and the bytes it saves, or None, at its `n`th run."""
+        crc = 0
+        for byte in self.FIT:
+            crc ^= byte
+            for _ in range(8):
+                crc = crc >> 1 ^ (0xA001 if crc & 1 else 0)
+        whole, runs, off = self.FIT + crc.to_bytes(2, 'little'), [], []
+        with tempfile.TemporaryDirectory() as d:
+            g, failed = self.archive_gate(d, [self.LISTED])
+            listed = g.cmd
+
+            def cmd(text, *a, **k):
+                if text == 'ble status':
+                    return self.STATUS.format(phone(), '-')
+                if text == 'ble':
+                    return f'[ble] counts: failures none; phone hang-ups 13 x{ended()}; chip restarts none; alarms none; operations'
+                return listed(text, *a, **k)
+
+            def tool(name, out, folder, workout):
+                self.assertEqual((name, out, workout), ('wrist-sync.py', '--out', '3fa9c01b'))
+                runs.append(workout)
+                rc, data = client(len(runs), whole)
+                folder.mkdir(exist_ok=True)
+                if data is not None:
+                    (folder/f'wrist-rs-20261228T153000Z-{workout}-0a1b2c3d.fit').write_bytes(data)
+                return rc, ''
+
+            g.cmd, g.tool, g.radio_on, g.radio_off, g.do = cmd, tool, lambda *a: None, off.append, lambda *a: None
+            real = time.time
+            with mock.patch.multiple(gate, STATUS_EVERY_S=0.01, PHONE_HOLDS_S=0.05), \
+                    mock.patch.object(gate.time, 'time', lambda: real() * 100), mock.patch('builtins.print'), \
+                    mock.patch.object(gate.time, 'sleep', lambda s, sleep=time.sleep: sleep(min(s, 0.01))):
+                g.step28()
+        self.assertEqual(off, [28])
+        return failed
+
+    def test_step_28_wants_the_phone_to_stay_and_the_file_whole_twice(self):
+        self.assertEqual(self.step28(), [])
+        reads = iter(['connected', 'discoverable(100ms)'])
+        [left] = self.step28(phone=lambda: next(reads, 'connected'))
+        self.assertIn('the phone linked in each of', left)
+        counts = itertools.count(4)
+        self.assertEqual(self.step28(ended=lambda: next(counts)), ['no link ended meanwhile'])
+        self.assertEqual(self.step28(phone=lambda: 'connected+connected'), ['this computer left, the phone still linked'])
+        fetched, again = 'this computer fetched workout 3fa9c01b beside the phone, whole', 'deleted here, it was fetched again, the same bytes'
+        for client, wrong in [(lambda n, whole: (0, whole[:-1]), fetched), (lambda n, whole: (1, whole), fetched), (lambda n, whole: (0, None), fetched),
+                              (lambda n, whole: (0, whole if n == 1 else None), again), (lambda n, whole: (0, whole if n == 1 else whole[1:]), again)]:
+            self.assertEqual(self.step28(client=client), [wrong])
+
+    def test_hang_ups(self):
+        line = '[ble] counts: failures none; phone hang-ups{}; pairings and bonded reconnects ok 2, pairings failed none; chip restarts none'
+        for said, want in [(' none', 0), (' 13 x4', 4), (' 13 x4 08 x1', 5), (' 13 x4 other x3', 7)]:
+            self.assertEqual(gate.hang_ups(line.format(said)), want)
+        self.assertIsNone(gate.hang_ups(''))
+
+    def test_the_steps_are_gate_mds(self):
+        given = {int(n) for n in re.findall(r'^(\d+)\. ', (r.ROOT/'release/GATE.md').read_text().partition('### Record')[0], re.M)}
+        self.assertEqual(given - {1, 2, 3}, {int(n[4:]) for n in dir(gate.Gate) if re.fullmatch(r'step\d+', n)})
+
+    def test_missing_ble_names_the_steps_and_the_package(self):
+        with mock.patch.object(gate, 'importable', lambda module: module != 'wrist_sync_pb2'):
+            self.assertIsNone(gate.missing_ble({4, 20, 27}))
+            self.assertIn('step 28 needs protobuf, ', gate.missing_ble({4, 20, 27, 28}))
+        with mock.patch.object(gate, 'importable', lambda module: module != 'bleak'):
+            self.assertIn('steps 20, 28 need bleak, ', gate.missing_ble({20, 28}))
+        self.assertFalse(gate.importable('no_such_module'))
 
     def test_links_counts_the_secure_centrals_and_reads_the_strap(self):
         for phone, peers, want in [('connected+connected', 'hr:live(72bpm,0.4s)', (2, True)),

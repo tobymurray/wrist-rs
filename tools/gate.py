@@ -8,7 +8,7 @@ CANDIDATE_DIR holds wrist-rs-VERSION.zip and SHA256SUMS, as CI's artifact unpack
 from a checkout at the candidate's commit. Every step's output goes under
 target/gate-BUILD_ID-TIME/ (or --out), with summary.md at the end. Section D runs when the
 candidate's round-trip fingerprint is not gate.json's, or with --round-trip.
-The battery stretch, section B (steps 9 to 11), runs last, after sections C, D, E and F.
+The battery stretch, section B (steps 9 to 11), runs last, after sections C to G.
 """
 import argparse
 import contextlib
@@ -102,6 +102,7 @@ BOTH_LINKED_S = 60
 PHONE_JOINS_WITHIN_S = 60
 STATUS_EVERY_S = 1
 READINGS_APART_S = 15
+PHONE_HOLDS_S = 60
 
 
 def links(text):
@@ -133,6 +134,13 @@ def clean_counts(text):
 def only_hang_ups(text):
     """Whether every central's link that `ble` counts ended with the central hanging up, reason 13."""
     return bool(re.search(r'^\[ble\] counts: (?:.*; )?phone hang-ups 13 x\d+(?:;|$)', text, re.M))
+
+
+
+def hang_ups(text):
+    """Step 28: how many centrals' links `ble` counts as ended, for any reason, or None."""
+    m = re.search(r'^\[ble\] counts: (?:.*; )?phone hang-ups ([^;\n]*)', text, re.M)
+    return sum(map(int, re.findall(r' x(\d+)', m[1]))) if m else None
 
 
 SLOTS = ('view', 'link1', 'link2')
@@ -262,6 +270,11 @@ def archived(text, workout):
 def workouts(text):
     """Steps 24 to 26: the names of the archived workouts that read in a `workout list`, by archive number, in its order."""
     return {n: name for name, n in re.findall(r'^\[workout\] ([0-9a-f]{8}) .*, archived as (\d+)(?:, copied off)?\s*$', text, re.M)}
+
+
+def copied_off(text):
+    """Step 27: the names of the archived workouts that a `workout list` says were copied off the watch."""
+    return set(re.findall(r'^\[workout\] ([0-9a-f]{8}) .*, archived as \d+, copied off\s*$', text, re.M))
 
 
 def captures(text):
@@ -1077,10 +1090,10 @@ class Gate:
     def ble(self, *args, timeout=180):
         return self.tool('wrist-ble.py', *args, timeout=timeout)
 
-    def ble_state(self, want, timeout=20):
-        """`ble`'s line, once it reads `want` or `timeout` s have passed."""
+    def ble_state(self, want, timeout=20, command='ble'):
+        """`command`'s answer, once it reads `want` or `timeout` s have passed."""
         end = time.time() + timeout
-        while want not in (text := self.cmd('ble', 2)) and time.time() < end:
+        while want not in (text := self.cmd(command, 2)) and time.time() < end:
             time.sleep(2)
         return text
 
@@ -1118,7 +1131,7 @@ class Gate:
 
     def step21(self):
         self.do(21, 'turn Bluetooth off on every phone, and every other computer, paired with the watch: '
-                    'one that keeps connecting fails this step')
+                    'the console answers only the one connected longest')
         self.radio_on(21)
         rc, out = self.ble('boot;version')
         self.save('step21-version.txt', out)
@@ -1209,10 +1222,13 @@ class Gate:
             self.check(22, ok, what)
         self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
 
+    def radio_off(self, step):
+        self.do(step, 'on the Bluetooth page, press Select on turn off')
+        self.ask(step, 'the row reads turn on, over now off?')
+        self.check(step, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
+
     def step23(self):
-        self.do(23, 'on the Bluetooth page, press Select on turn off')
-        self.ask(23, 'the row reads turn on, over now off?')
-        self.check(23, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
+        self.radio_off(23)
         rc, out = self.ble('ping', timeout=60)
         self.check(23, rc != 0 and 'not found' in out, 'ping over the air: not found')
 
@@ -1270,6 +1286,58 @@ class Gate:
         self.check(26, count > 0 and found == (count, 0),
                    f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
 
+    def step27(self):
+        self.radio_on(27)
+        self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Gadgetbridge, built from its wrist-rs branch and '
+                    'paired with the watch, then wait until it has stopped fetching')
+        before = self.workout_list()
+        held, copied = set(workouts(before).values()), copied_off(before)
+        self.check(27, bool(held) and held == copied, f'the phone has the archived workouts: {len(copied)} of {len(held)} copied off')
+        self.do(27, 'unplug the cable, start a workout on the watch, and half a minute later press Select and choose finish')
+        self.ask(27, 'within a minute of finish, the cable still out, Gadgetbridge listed the workout?')
+        self.do(27, 'plug the cable back in')
+        after = self.workout_list()
+        self.save('step27-workouts.txt', before + '\n--- after the workout ---\n' + after)
+        new = set(workouts(after).values()) - held
+        self.check(27, bool(new) and new <= copied_off(after), f'workout {", ".join(sorted(new)) or None} archived, and copied off')
+
+    def step28(self):
+        self.radio_on(28)
+        self.do(28, 'leave the phone connected in Gadgetbridge')
+        ended, said = hang_ups(self.cmd('ble', 2)), []
+        end = time.monotonic() + PHONE_HOLDS_S
+        print(f'  reading `ble status` for {PHONE_HOLDS_S} s', flush=True)
+        while time.monotonic() < end:
+            said.append(self.cmd('ble status', 3, until=' pairing='))
+            time.sleep(STATUS_EVERY_S)
+        seen = [centrals for text in said for centrals, _ in links(text)]
+        self.check(28, bool(seen) and all(seen), f'the phone linked in each of {len(seen)} readings over {PHONE_HOLDS_S} s')
+        self.check(28, ended is not None and hang_ups(self.cmd('ble', 2)) == ended, 'no link ended meanwhile')
+        workout = next(reversed(workouts(self.workout_list()).values()), None)
+        folder = self.out / 'step28-synced'
+
+        def fetch():
+            """The one file the client has of `workout`, or None."""
+            rc, out = self.tool('wrist-sync.py', '--out', folder, workout)
+            said.append(out)
+            files = list(folder.glob(f'*-{workout}-*.fit'))
+            return files[0] if rc == 0 and len(files) == 1 else None
+
+        first = fetch() if workout else None
+        data = first.read_bytes() if first else b''
+        self.check(28, fit_problem(data) is None, f'this computer fetched workout {workout} beside the phone, whole')
+        if first:
+            first.unlink()
+            again = fetch()
+            self.check(28, again is not None and again.read_bytes() == data, 'deleted here, it was fetched again, the same bytes')
+        text = self.ble_state('phone=connected ', command='ble status')
+        self.check(28, [centrals for centrals, _ in links(text)] == [1], 'this computer left, the phone still linked')
+        counts = self.cmd('ble', 2)
+        self.save('step28-sync.txt', '\n'.join([*said, text, counts]))
+        for ok, what in clean_counts(counts):
+            self.check(28, ok, what)
+        self.radio_off(28)
+
     def summary(self):
         failed = [r for r in self.results if r[1] == 'FAIL']
         lines = [f'# Gate run: build {self.m["build_id"]}, image CRC {self.m["image_crc32"]}', '',
@@ -1294,14 +1362,24 @@ def steps(spec):
     return chosen
 
 
-BLE_STEPS = {20, 21, 22, 23}
+# What wrist-ble.py and wrist-sync.py import: the second's schema wants a protobuf as new as it is.
+NEEDS = [('bleak', 'bleak', {20, 21, 22, 23, 28}), ('protobuf', 'wrist_sync_pb2', {28})]
+
+
+def importable(module):
+    try:
+        importlib.import_module(module)
+        return True
+    except Exception:
+        return False
 
 
 def missing_ble(chosen):
     """Why this interpreter cannot run the chosen steps, or None."""
-    if (ble := sorted(chosen & BLE_STEPS)) and importlib.util.find_spec('bleak') is None:
-        return (f'{"steps" if len(ble) > 1 else "step"} {", ".join(map(str, ble))} {"need" if len(ble) > 1 else "needs"} bleak, which {sys.executable} lacks: '
-                f'{sys.executable} -m pip install -r tools/requirements-ble.txt, or leave them out of --steps')
+    for package, module, needed in NEEDS:
+        if (ble := sorted(chosen & needed)) and not importable(module):
+            return (f'{"steps" if len(ble) > 1 else "step"} {", ".join(map(str, ble))} {"need" if len(ble) > 1 else "needs"} {package}, which {sys.executable} lacks: '
+                    f'{sys.executable} -m pip install -r tools/requirements-ble.txt, or leave them out of --steps')
     return None
 
 
@@ -1315,7 +1393,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('candidate', type=Path, help="the directory holding the candidate's zips and SHA256SUMS")
     ap.add_argument('--ota', type=Path, help='the stock .ota, for section D')
-    ap.add_argument('--steps', default='4-26', help='which steps, as 4-8,11; 1 to 3 always run')
+    ap.add_argument('--steps', default='4-28', help='which steps, as 4-8,11; 1 to 3 always run')
     ap.add_argument('--round-trip', action='store_true', help='run section D even when it carries over')
     ap.add_argument('--port')
     ap.add_argument('--out', type=Path)
