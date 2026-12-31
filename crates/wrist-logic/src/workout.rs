@@ -821,6 +821,8 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buttons::{Buttons, Hold, Pushed, Sampled, COUNTDOWN_SAMPLES, SAMPLE_MS};
+    use crate::wear::{PhysicalButton, WearOrientation};
 
     const ID: Recorded = Recorded::Now(7);
     const NONE: Recorded = Recorded::None;
@@ -1339,6 +1341,44 @@ mod tests {
         for other in [Notice::Open, Notice::Seen] {
             assert_eq!(other.pressed(true, 9_000, Some(1_000)), other);
         }
+    }
+
+    /// A button held for `samples` from `from_ms`, each press lighting the face: what is left of an
+    /// end up since boot.
+    fn held_over_an_end(down: PhysicalButton, mut lit: bool, from_ms: u64, samples: u32) -> (Notice, u32) {
+        let (mut buttons, mut hold, mut left, mut given) = (Buttons::new(), Hold::default(), Notice::Unseen(EndedBy::Full), 0);
+        buttons.sample(0, WearOrientation::LeftWrist, true, |_| true);
+        for n in 0..samples {
+            let now = from_ms + u64::from(n) * SAMPLE_MS;
+            hold.follow(&buttons, now, lit);
+            let pushed = match buttons.sample(1 << down.index(), WearOrientation::LeftWrist, true, |_| true) {
+                Sampled::Press(_) => hold.pushed(&buttons, now),
+                Sampled::Repeat(_) => Pushed::step(now),
+                _ => continue,
+            };
+            (lit, given) = (true, given + 1);
+            left = left.pressed(pushed.lit, pushed.made_ms, Some(0));
+        }
+        (left, given)
+    }
+
+    #[test]
+    fn a_hold_begun_in_the_dark_leaves_an_end_to_be_seen_though_its_press_lights_the_face() {
+        for role in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
+            let button = WearOrientation::LeftWrist.button_for(role);
+            let (left, given) = held_over_an_end(button, false, 9_000, COUNTDOWN_SAMPLES - 1);
+            assert!(given > 1, "{role:?} gives more than its press");
+            assert_eq!(left, Notice::Unseen(EndedBy::Full), "{role:?}");
+            assert_eq!(held_over_an_end(button, true, 9_000, 1), (Notice::Seen, 1), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_hold_begun_before_an_end_could_be_read_leaves_it_as_it_scrolls() {
+        let down = WearOrientation::LeftWrist.button_for(LogicalButton::Down);
+        let (left, given) = held_over_an_end(down, true, 0, COUNTDOWN_SAMPLES - 1);
+        assert!(given > 1);
+        assert_eq!(left, Notice::Unseen(EndedBy::Full));
     }
 
     #[test]

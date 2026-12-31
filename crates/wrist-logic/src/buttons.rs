@@ -193,6 +193,53 @@ impl Buttons {
     }
 }
 
+/// When the hold under way began, and whether the face was lit then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hold {
+    pub from_ms: u64,
+    lit: bool,
+}
+
+impl Hold {
+    /// Before each sample of `buttons`, the face `lit` or not.
+    pub const fn follow(&mut self, buttons: &Buttons, now_ms: u64, lit: bool) {
+        if !buttons.held() {
+            *self = Self { from_ms: now_ms, lit };
+        }
+    }
+
+    /// The press `buttons` has just given.
+    #[must_use]
+    pub const fn pushed(self, buttons: &Buttons, now_ms: u64) -> Pushed {
+        Pushed { down_ms: now_ms.saturating_sub(buttons.down_ms_ago()), made_ms: now_ms.saturating_sub(buttons.pressed_ms_ago()), lit: self.lit }
+    }
+}
+
+/// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),
+/// which for a long one is after its wait. `lit`: the face was as the hold began, so what it said
+/// was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    pub down_ms: u64,
+    pub made_ms: u64,
+    pub lit: bool,
+}
+
+impl Pushed {
+    /// A press with no hold, the face `lit` or not.
+    #[must_use]
+    pub const fn at(now_ms: u64, lit: bool) -> Self {
+        Self { down_ms: now_ms, made_ms: now_ms, lit }
+    }
+
+    /// A hold's next step ([`Sampled::Repeat`]): never `lit`, as the hold's press may have lit the
+    /// face.
+    #[must_use]
+    pub const fn step(now_ms: u64) -> Self {
+        Self::at(now_ms, false)
+    }
+}
+
 /// Repeats due `held_for` samples into a hold.
 const fn steps(held_for: u32) -> u32 {
     held_for.saturating_sub(SCROLL_SAMPLES) * SCROLL_RATE / SECOND_SAMPLES

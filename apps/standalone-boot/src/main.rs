@@ -72,7 +72,7 @@ use wrist_display::panel::Rotation;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::console::Heartbeat;
-use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
+use wrist_logic::buttons::{Buttons, Hold, Pushed, Sampled, SAMPLE_MS};
 use wrist_logic::power::ChargeNow;
 use wrist_logic::pages::{Action, Arrival, Nav, Page, Press, Taker};
 use wrist_logic::wear::PhysicalButton;
@@ -979,17 +979,15 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
     // The light's end while a workout's menu or a start's warning holds it.
     let mut menu_lit: Option<Instant> = None;
     let mut compare_lit = false;
-    // When the hold began and whether the face was lit, and when an injected one did if it may scroll.
-    let (mut held_from, mut held_lit) = (0, false);
+    let mut hold = Hold::default();
+    // When an injected hold began, if it may scroll.
     let mut injected_from = None;
     loop {
         watchdog::refresh();
         let down = buttons_down();
         let was_held = buttons.held();
-        if !was_held {
-            (held_from, held_lit) = (now_ms(), lcd::light_on());
-        }
-        let free = scrolls(held_from);
+        hold.follow(&buttons, now_ms(), lcd::light_on());
+        let free = scrolls(hold.from_ms);
         match buttons.sample(down, settings::worn(), free, |button| free && at_once(button)) {
             Sampled::Nothing => {}
             Sampled::Down => light_early(&mut light_until),
@@ -997,9 +995,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 if !press.long {
                     PRESSES.fetch_add(1, Ordering::Relaxed);
                 }
-                let now = now_ms();
-                let pushed = Pushed { down_ms: now.saturating_sub(buttons.down_ms_ago()), made_ms: now.saturating_sub(buttons.pressed_ms_ago()), lit: held_lit };
-                on_press(uart, press, pushed, false, &mut light_until, compare_lit);
+                on_press(uart, press, hold.pushed(&buttons, now_ms()), false, &mut light_until, compare_lit);
             }
             Sampled::Repeat(button) => on_repeat(uart, button, &mut light_until),
             Sampled::Countdown(left) => {
@@ -1037,7 +1033,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                     INJECTED.fetch_add(1, Ordering::Relaxed);
                     let from = now_ms();
                     injected_from = scrolls(from).then_some(from);
-                    on_press(uart, press, Pushed::at(from), true, &mut light_until, compare_lit);
+                    on_press(uart, press, Pushed::at(from, lcd::light_on()), true, &mut light_until, compare_lit);
                 }
                 Sampled::Repeat(button) if injected_from.is_some_and(scrolls) => on_repeat(uart, button, &mut light_until),
                 _ => injected_from = None,
@@ -1211,23 +1207,7 @@ fn on_repeat(uart: Uart, button: wrist_logic::pages::LogicalButton, light_until:
     if light_until.is_some() {
         *light_until = Some(Instant::now() + LIT_FOR);
     }
-    move_by(uart, Press { button, long: false }, Pushed { lit: false, ..Pushed::at(now_ms()) });
-}
-
-/// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),
-/// which for a long one is after its wait. `lit`: the face was as the hold began, so what it said
-/// was read; never for a hold's next steps, whose first may have lit it.
-#[derive(Clone, Copy)]
-struct Pushed {
-    down_ms: u64,
-    made_ms: u64,
-    lit: bool,
-}
-
-impl Pushed {
-    fn at(ms: u64) -> Self {
-        Self { down_ms: ms, made_ms: ms, lit: lcd::light_on() }
-    }
+    move_by(uart, Press { button, long: false }, Pushed::step(now_ms()));
 }
 
 /// The pages' move for a press.
