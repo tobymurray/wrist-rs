@@ -536,13 +536,11 @@ pub const fn start_check(left: Option<u32>, clock_set: bool, rower: Option<Rower
     }
 }
 
-/// Which of the page's two rows is marked before a recording, and what it has said of a start.
+/// What the page has said of a start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Start {
     #[default]
     Untried,
-    /// The sport's set-up is marked, and not the start.
-    SetUp,
     /// The log failed one.
     LogFailed,
     /// Asked for at `at_ms`, with room for only `left` more.
@@ -599,11 +597,13 @@ pub enum Recorded {
     Over(u32, Ended),
 }
 
-/// The workout page's own state, following the recording by its id.
+/// The workout page's own state, following the recording by its id. All zero bytes when new, as
+/// [`crate::maybe::Maybe`] is.
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// None recording.
-    Ready(Start),
+    /// None recording: a list of the start and the sport's set-up, which of them is marked.
+    Ready { start: Start, on_set_up: bool },
     /// Recording `id`, and where the wearer is in it.
     Running { id: u32, visit: Visit<Command> },
     /// The recording ended: what it came to shows until the page is left.
@@ -619,7 +619,7 @@ impl Default for Page {
 impl Page {
     #[must_use]
     pub const fn new() -> Self {
-        Self::Ready(Start::Untried)
+        Self::Ready { start: Start::Untried, on_set_up: false }
     }
 
     /// The page as it is with `recorded`: a menu open over another recording, or a start tried or
@@ -641,8 +641,8 @@ impl Page {
     pub const fn offer(self, now_ms: u64, start: Result<u32, Refusal>) -> Offer {
         match (self, start) {
             (_, Err(why)) => Offer::Not(why),
-            (Self::Ready(Start::Warned { at_ms, left }), _) if waiting(at_ms, now_ms) => Offer::Anyway(left),
-            (Self::Ready(Start::LogFailed), _) => Offer::Again(Refusal::Log),
+            (Self::Ready { start: Start::Warned { at_ms, left }, .. }, _) if waiting(at_ms, now_ms) => Offer::Anyway(left),
+            (Self::Ready { start: Start::LogFailed, .. }, _) => Offer::Again(Refusal::Log),
             _ => Offer::Start,
         }
     }
@@ -650,15 +650,15 @@ impl Page {
     /// The page would start a recording.
     #[must_use]
     pub const fn ready(self, recorded: Recorded) -> bool {
-        matches!(self.following(recorded), Self::Ready(_))
+        matches!(self.following(recorded), Self::Ready { .. })
     }
 
     /// A start tried with `recorded` as it still is, refused for `why`, if it was. What
     /// [`start_check`] sees by itself needs no remembering.
     pub fn tried(&mut self, recorded: Recorded, why: Option<Refusal>) {
         *self = match (self.following(recorded), why) {
-            (Self::Ready(_), Some(Refusal::Log)) => Self::Ready(Start::LogFailed),
-            (Self::Ready(_), Some(Refusal::Clock | Refusal::Rower(_))) => Self::new(),
+            (Self::Ready { on_set_up, .. }, Some(Refusal::Log)) => Self::Ready { start: Start::LogFailed, on_set_up },
+            (Self::Ready { on_set_up, .. }, Some(Refusal::Clock | Refusal::Rower(_))) => Self::Ready { start: Start::Untried, on_set_up },
             (page, _) => page,
         };
     }
@@ -666,7 +666,7 @@ impl Page {
     /// The sport's set-up is marked, and not the start.
     #[must_use]
     pub const fn on_set_up(self) -> bool {
-        matches!(self, Self::Ready(Start::SetUp))
+        matches!(self, Self::Ready { on_set_up: true, .. })
     }
 
     /// The page left: a recording's screen is remembered, its menu closed; before one, what it
@@ -674,8 +674,8 @@ impl Page {
     pub fn left(&mut self) {
         match self {
             Self::Running { visit, .. } => visit.away(),
-            Self::Ready(Start::SetUp) => {}
-            Self::Ready(_) | Self::Ended(_) => *self = Self::new(),
+            Self::Ready { start, .. } => *start = Start::Untried,
+            Self::Ended(_) => *self = Self::new(),
         }
     }
 
@@ -690,7 +690,7 @@ impl Page {
     /// The wearer on the page afresh, its start marked. What the last recording came to was seen,
     /// if the page was covered and left from there.
     pub fn opened(&mut self) {
-        if matches!(self, Self::Ended(_) | Self::Ready(Start::SetUp)) {
+        if matches!(self, Self::Ended(_) | Self::Ready { .. }) {
             *self = Self::new();
         }
     }
@@ -698,8 +698,8 @@ impl Page {
     /// A warning gives way to what stands in the way of a start, whose outcome would be `start`
     /// ([`start_check`]).
     pub fn meets(&mut self, start: Result<u32, Refusal>) {
-        if start.is_err() && matches!(self, Self::Ready(Start::Warned { .. })) {
-            *self = Self::new();
+        if let (Self::Ready { start: said @ Start::Warned { .. }, .. }, Err(_)) = (self, start) {
+            *said = Start::Untried;
         }
     }
 
@@ -708,7 +708,7 @@ impl Page {
     pub const fn visit(self, recorded: Recorded) -> Option<Visit<Command>> {
         match self.following(recorded) {
             Self::Running { visit, .. } => Some(visit),
-            Self::Ready(_) | Self::Ended(_) => None,
+            Self::Ready { .. } | Self::Ended(_) => None,
         }
     }
 
@@ -717,7 +717,7 @@ impl Page {
     pub const fn ended(self, recorded: Recorded) -> Option<Ended> {
         match self.following(recorded) {
             Self::Ended(came) => Some(came),
-            Self::Ready(_) | Self::Running { .. } => None,
+            Self::Ready { .. } | Self::Running { .. } => None,
         }
     }
 
@@ -727,8 +727,8 @@ impl Page {
     pub fn waits_until_ms(self, now_ms: u64, recorded: Recorded, activity: &Activity) -> Option<u64> {
         match self.following(recorded) {
             Self::Running { visit, .. } => visit.closes_ms(activity, now_ms),
-            Self::Ready(Start::Warned { at_ms, .. }) if waiting(at_ms, now_ms) => Some(at_ms.saturating_add(CONFIRM_MS)),
-            Self::Ready(_) | Self::Ended(_) => None,
+            Self::Ready { start: Start::Warned { at_ms, .. }, .. } if waiting(at_ms, now_ms) => Some(at_ms.saturating_add(CONFIRM_MS)),
+            Self::Ready { .. } | Self::Ended(_) => None,
         }
     }
 
@@ -777,20 +777,20 @@ impl Page {
                 *self = Self::new();
                 if press.button == LogicalButton::Back && press.long { Pressed::Pages } else { Pressed::Leaves }
             }
-            Self::Ready(Start::SetUp) => {
+            Self::Ready { on_set_up: on_set_up @ true, .. } => {
                 if matches!(press.button, LogicalButton::Up | LogicalButton::Down) && !press.long {
-                    *self = Self::new();
+                    *on_set_up = false;
                     return Pressed::Kept(None);
                 }
                 Pressed::Pages
             }
-            Self::Ready(_) => {
+            Self::Ready { .. } => {
                 let offer = self.offer(now_ms, start);
                 let warned = self.waits_until_ms(now_ms, Recorded::None, activity).is_some();
                 if select && !press.long {
                     return match (offer.select(), offer, start) {
                         (Some(Select::Start), Offer::Start | Offer::Again(_), Ok(left)) if warns(left) => {
-                            *self = Self::Ready(Start::Warned { at_ms: now_ms, left });
+                            *self = Self::Ready { start: Start::Warned { at_ms: now_ms, left }, on_set_up: false };
                             Pressed::Kept(None)
                         }
                         (Some(Select::Start), ..) => {
@@ -807,7 +807,9 @@ impl Page {
                     return Pressed::Kept(None);
                 }
                 if matches!(press.button, LogicalButton::Up | LogicalButton::Down) && !press.long {
-                    *self = Self::Ready(Start::SetUp);
+                    if let Self::Ready { on_set_up, .. } = self {
+                        *on_set_up = true;
+                    }
                     return Pressed::Kept(None);
                 }
                 if select && route { Pressed::Kept(Some(Act::Route)) } else { Pressed::Pages }
@@ -1010,6 +1012,21 @@ mod tests {
             p.opened();
             assert_eq!(p, Page::new(), "afresh");
         }
+    }
+
+    /// A start that fails once the other row is marked neither moves the mark nor is lost by it.
+    #[test]
+    fn a_start_refused_is_still_said_after_a_look_at_the_other_row() {
+        let mut p = Page::new();
+        p.press(short(LogicalButton::Down), NONE, KIND, 0, ROOM, true);
+        p.tried(NONE, Some(Refusal::Log));
+        assert!(p.on_set_up());
+        for on_set_up in [false, true, false] {
+            p.press(short(LogicalButton::Up), NONE, KIND, 0, ROOM, true);
+            assert_eq!((p.on_set_up(), p.offer(0, ROOM)), (on_set_up, Offer::Again(Refusal::Log)));
+        }
+        p.left();
+        assert_eq!(p.offer(0, ROOM), Offer::Start);
     }
 
     /// Down on a warning only takes it away.
@@ -1507,7 +1524,7 @@ mod tests {
 
         let ready = Page::new();
         assert_eq!([Up, Down, Back].map(|b| quick(ready, b, NONE, ROOM, true)), [Some(true), Some(true), None], "the other row, and the pages' Back");
-        assert_eq!([Back, Select].map(|b| quick(Page::Ready(Start::SetUp), b, NONE, ROOM, true)), [None; 2], "the pages'");
+        assert_eq!([Back, Select].map(|b| quick(Page::Ready { start: Start::Untried, on_set_up: true }, b, NONE, ROOM, true)), [None; 2], "the pages'");
         assert_eq!(quick(ready, Select, NONE, ROOM, false), Some(false), "a start");
         assert_eq!(quick(ready, Select, NONE, Err(Refusal::Rower(RowerState::Unselected)), false), Some(true), "the picker");
         assert_eq!(quick(ready, Select, NONE, Err(Refusal::Rower(RowerState::Unselected)), true), Some(false), "its hold is the route's");

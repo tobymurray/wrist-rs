@@ -95,7 +95,7 @@ pub enum Msg {
     // Under the alarms, when there are some and none will ring.
     /// `none due`
     ListNoneDue,
-    // Under the heart strap's row.
+    // Under the heart strap's row and the rower's.
     /// `chosen`
     ListChosen,
     /// `none chosen`
@@ -281,7 +281,7 @@ pub enum Msg {
     // A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
     /// `change it`
     SensorSelectChanges,
-    // A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
+    // A sensor chosen, or pairing marked, the radio off; or held after a fault, its retry on the Bluetooth page.
     /// `Bluetooth off`
     SensorRadioOff,
     /// `Bluetooth failed`
@@ -393,7 +393,7 @@ pub enum Msg {
     // The heading of what a workout that ended came to.
     /// `done`
     WorkoutDone,
-    // The start page: what Select does, or that it cannot yet; what the receiver and the strap are doing; and that Down opens the sport's settings.
+    // The start page: what Select does, or that it cannot yet; what the receiver and the strap are doing; and the row that opens the sport's settings.
     /// `start`
     WorkoutStart,
     /// `start anyway`

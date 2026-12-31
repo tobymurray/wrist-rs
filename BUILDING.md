@@ -222,12 +222,12 @@ receiver is switched to another band without being turned off, its GNSS stopped 
 again around the band, and the `[gps] L1 setup done; tracking L1` line says which it tracks; a
 workout's receiver line names each band it tracked.
 
-`set face rail|horizon|swiss`, `set ground dark|white`, `set colours coral|distinct` and `set text
-normal|large` are the rows under `display`: `distinct` tells the places apart with red-green or
-blue-yellow colour blindness, and `large` makes words a size larger where they fit and leaves out
-lines of some pages, a workout's not among them. `set running screens` lists a sport's screens in their order, then those hidden, `set running
-screens pace lap heart` shows those three in that order, and `set running screens default` gives
-the sport its own again.
+`set face rail|horizon|swiss`, `set ground dark|white`, `set colours coral|distinct` and
+`set text normal|large` are the rows under `display`: `distinct` tells the places apart with
+red-green or blue-yellow colour blindness, and `large` makes words a size larger where they
+fit. `set running screens` lists a sport's screens in their order, then those hidden, `set
+running screens pace lap heart` shows those three in that order, and `set running screens
+default` gives the sport its own again.
 
 `page dump`
 writes the frame last drawn, upright whatever the wear, one run-length row a line, and

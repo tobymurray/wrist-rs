@@ -86,14 +86,15 @@ Installing replaces the watch's kernel, at your own risk.
   Concept2 PM5 chosen on its workout page or under the settings;
   [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
   *set up*, under *start* on a sport's page, has its sensors, its screens, to hide, show and
-  put in order, and, for cardio and running on a watch with the GPS module, GPS off, on foot or
-  faster. Advanced, its last row, has every setting
-  of the receiver, and its finer ones make GPS *custom*; a sport keeps only what it changes from
-  the settings every sport shares, and *reset GPS* gives that up. Running has GPS on unless it is turned off there. One of them is the band: the
-  receiver tracks L1 and L5 unless *L1 only* is chosen, which uses less battery. Holding Select on the
-  sport's page is a shortcut to GPS on or off. With GPS on, the receiver looks for its fix from
-  when that page opens until you leave it, and the page says when it is ready; the route goes in the FIT file, and the receiver is
-  powered down when the workout ends.
+  put in order, and, for cardio and running on a watch with the GPS module, GPS off, on foot
+  or faster. Advanced, its last row, has the rest of the receiver's settings, and its finer
+  ones make GPS *custom*; a sport keeps only what it changes from the settings every sport
+  shares, and *reset GPS* gives that up. Running has GPS on unless it is turned off there. One
+  of them is the band: the receiver tracks L1 and L5 unless *L1 only* is chosen, which uses
+  less battery. Holding Select on the sport's page is a shortcut to GPS on or off. With GPS
+  on, the receiver looks for its fix from when that page opens until you leave it, and the
+  page says when it is ready; the route goes in the FIT file, and the receiver is powered down
+  when the workout ends.
   A run shows its pace, distance and time on one screen, and has others for the lap under way, the
   laps so far, the heart rate and its zone, the whole run, the route and the time of day. It
   marks a lap itself every kilometre. Without GPS the time leads instead, and without a

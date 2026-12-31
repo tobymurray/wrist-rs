@@ -21,10 +21,6 @@ use crate::l10n::{Clock, Locale, Msg};
 
 /// The band of the row chosen, in the middle of the glass.
 pub(super) const BAND: core::ops::Range<i32> = 84..156;
-/// The same for large text, which has the glass to itself, and its lines.
-const WIDE_BAND: core::ops::Range<i32> = 70..170;
-const WIDE_NAME: i32 = 114;
-const WIDE_VALUE: i32 = 151;
 /// The heading's ground, at the top of the glass.
 const CAP: core::ops::Range<i32> = 0..46;
 /// The baselines, one for each line whatever its letters, so that nothing jumps as the rows go by.
@@ -47,6 +43,8 @@ pub struct Values {
     pub phone: PhoneStatus,
     /// A heart strap was chosen.
     pub strap: bool,
+    /// A rowing machine is chosen.
+    pub rower: bool,
     pub wear: WearOrientation,
     pub tuning: Tuning,
     /// The watch has the GPS receiver.
@@ -208,7 +206,13 @@ fn value(l: &mut Line, locale: &Locale, row: Item, v: &Values) -> Result<bool, O
             PhoneStatus::Fault { .. } => Msg::BluetoothFailed,
             _ => Msg::RecordOn,
         },
-        Item::Open(Page::Picker(Target::HeartRate)) => if v.strap { Msg::ListChosen } else { Msg::ListNoneChosen },
+        Item::Open(Page::Picker(target)) => {
+            let chosen = match target {
+                Target::HeartRate => v.strap,
+                Target::Rower => v.rower,
+            };
+            if chosen { Msg::ListChosen } else { Msg::ListNoneChosen }
+        }
         Item::Open(Page::System) => worn(v.wear),
         Item::Open(Page::SetUp(scope)) | Item::Mode(scope) => mode(v.tuning.mode(scope)),
         Item::Sport(kind) if v.gps && Scope::Sport(kind).takes(Setting::Route) => {
@@ -259,23 +263,20 @@ pub(super) fn choose<'a>(c: &Choosing, look: Look<'a>) -> Sheet<'a> {
     let mut sheet = Sheet::new(look);
     let base = sheet.base();
     sheet.strip(c.place, c.does, c.count, None);
-    // Large, the one chosen has the glass where the strip counts the rest.
-    let alone = look.large && (c.count.is_some() || c.around == (None, None));
-    let (band, on, under) = if alone { (WIDE_BAND, WIDE_NAME, WIDE_VALUE) } else { (BAND, NAME, VALUE) };
-    sheet.band(sheet.free(), band, base.reversed());
+    sheet.band(sheet.free(), BAND, base.reversed());
     heading(&mut sheet, c.place, c.head);
     let mut said = Line::new();
     let has = (c.value)(&mut said);
-    sheet.fitted(&[TITLE, NEAR, SMALL], if has == Ok(false) { ALONE } else { on }, base.reversed(), |l| (c.name)(l, c.chosen));
+    sheet.fitted(&[TITLE, NEAR, SMALL], if has == Ok(false) { ALONE } else { NAME }, base.reversed(), |l| (c.name)(l, c.chosen));
     if has != Ok(false) {
-        sheet.fitted(&[SMALL], under, base.reversed(), |l| {
+        sheet.fitted(&[SMALL], VALUE, base.reversed(), |l| {
             *l = said;
             has.map(|_| ())
         });
     }
     let (before, after) = c.around;
     for (at, baseline) in [(before, BEFORE), (after, AFTER)] {
-        if let Some(at) = at.filter(|_| !alone) {
+        if let Some(at) = at {
             sheet.fitted(&[NEAR, SMALL], baseline, base, |l| (c.name)(l, at));
         }
     }
@@ -366,14 +367,11 @@ pub fn compose_edit(scope: Scope, s: Setting, on: usize, tuning: &Tuning, look: 
         },
     }, look);
     let cost = d.choice(draft).cost_ua;
-    // Large text has room for one line, and "not measured" alone would not say of what.
-    if d.free() || look.large && cost.is_none() {
+    if d.free() {
         return sheet.done();
     }
     let how = (sheet.edge(), sheet.base());
-    if !look.large {
-        sheet.line(SMALL, BATTERY, how, |l| locale.message(l, Msg::TuningBattery));
-    }
+    sheet.line(SMALL, BATTERY, how, |l| locale.message(l, Msg::TuningBattery));
     sheet.line(SMALL, COST, how, |l| match cost {
         Some(ua) => locale.message(l, Msg::TuningCost { ua }),
         None => locale.message(l, Msg::TuningNotMeasured),

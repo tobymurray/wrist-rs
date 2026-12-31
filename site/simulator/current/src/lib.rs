@@ -424,7 +424,7 @@ impl sim::Watch for Simulator {
         }
         self.go_to(SHOWN[page]);
         if SHOWN[page].records() {
-            self.workout_opened();
+            self.workout.opened();
         }
     }
 
@@ -596,7 +596,6 @@ impl Simulator {
         }
         if pressed.opened == Some(Page::Workout) {
             self.workout.opened();
-            self.workout_opened();
         }
         if pressed.opened == Some(Page::AlarmEditor) {
             self.editor = Editor::open(&self.alarms);
@@ -630,9 +629,6 @@ impl Simulator {
     fn tune(&mut self, change: Change) {
         self.tuning.apply(change);
         self.offer();
-        if self.nav.holds(Page::Workout) {
-            self.workout_opened();
-        }
     }
 
     fn offer(&mut self) {
@@ -810,7 +806,7 @@ impl Simulator {
             self.nav.pressed(press(LogicalButton::Down), self.now, self.now, Pairings::NONE, None);
         }
         self.nav.pressed(press(LogicalButton::Select), self.now, self.now, Pairings::NONE, None);
-        self.workout_opened();
+        self.workout.opened();
     }
 
     fn recording(&self) -> Option<Sport> {
@@ -888,15 +884,9 @@ impl Simulator {
         refusal(self.headroom().is_some(), self.clock.is_some(), self.rower_state())
     }
 
-    /// The app's `workout::page_opened`.
-    fn workout_opened(&mut self) {
-        if self.session.is_none() {
-            self.power_receiver(self.headroom().is_some() && self.plan().gps());
-        }
-    }
-
+    /// The app's `workout::look_ahead`.
     fn follow_receiver(&mut self) {
-        let ahead = self.receiver.is_some() && self.nav.holds(Page::Workout);
+        let ahead = self.nav.holds(Page::Workout) && self.workout.ready(self.recorded()) && self.headroom().is_some() && self.plan().gps();
         self.power_receiver(self.session.map_or(ahead, |s| s.progress.plan().gps()));
     }
 
@@ -1161,6 +1151,7 @@ impl Simulator {
                     alarms: self.alarms.summary(next),
                     phone: core.phone,
                     strap: self.strap != Strap::None,
+                    rower: self.rower != Strap::None,
                     wear: self.wear,
                     tuning: self.tuning,
                     gps: self.fitted(),

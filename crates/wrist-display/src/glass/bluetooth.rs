@@ -90,9 +90,17 @@ pub const fn phone_word(phone: PhoneStatus) -> Msg {
     }
 }
 
-/// A key's trouble, or until when one can pair, or how many have paired, if that is known.
+/// The radio down, a key's trouble, or until when one can pair, or how many have paired, if that is known.
 fn pairing(l: &mut Line, bt: &Bluetooth, look: Look) -> Result<bool, Overflow> {
     let locale = look.locale;
+    let down = match bt.phone {
+        PhoneStatus::Off => Some(Msg::SensorRadioOff),
+        PhoneStatus::Fault { .. } => Some(Msg::SensorRadioHeld),
+        _ => None,
+    };
+    if let Some(down) = down {
+        return locale.message(l, down).map(|()| true);
+    }
     match (bt.pairing, bt.key, bt.bonded) {
         // An old key is only met while pairing is open.
         (_, Some(key), _) => locale.message(l, cure(key))?,

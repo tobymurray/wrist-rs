@@ -760,28 +760,12 @@ fn now_ms() -> u64 {
 
 /// Change where the wearer is.
 fn nav<T>(f: impl FnOnce(&mut Nav) -> T) -> T {
-    let (out, workout) = NAV.lock(|n| {
+    NAV.lock(|n| {
         let mut nav = n.get();
         let out = f(&mut nav);
         n.set(nav);
-        (out, nav.holds(Page::Workout))
-    });
-    if !workout {
-        workout::page_gone();
-    }
-    out
-}
-
-fn look_ahead() {
-    workout::look_ahead(workout_sport());
-}
-
-/// A setting was changed: a running receiver takes it, and the workout page may want it running.
-pub fn tuned() {
-    if workout::recording().is_none() && NAV.lock(|n| n.get().holds(Page::Workout)) {
-        look_ahead();
-    }
-    gnss::wake();
+        out
+    })
 }
 
 /// The face over whatever is up, for the alarm's ring.
@@ -851,9 +835,6 @@ fn show_page(page: Page) {
         let uart = Uart::best_effort();
         uart.write_str("[page] ");
         uart.write_line(page.name());
-        if page == Page::Workout {
-            look_ahead();
-        }
     }
 }
 
@@ -1262,7 +1243,6 @@ fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms, lit }: Pushed) {
         rtc::note_end(left);
         if left.unseen().is_none() {
             uart.write_line("[workout] the recording's end seen");
-            look_ahead();
         }
         return keep_up(up);
     }
@@ -1304,7 +1284,6 @@ fn move_by(uart: Uart, press: Press, Pushed { down_ms, made_ms, lit }: Pushed) {
     }
     if pressed.opened == Some(Page::Workout) {
         workout::page_opened();
-        look_ahead();
     }
     if pressed.opened == Some(Page::AlarmEditor) {
         alarm::open_editor();
@@ -1411,6 +1390,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         show_held();
         let nav = nav_now().0;
+        workout::look_ahead(nav.holds(Page::Workout).then(workout_sport));
         let page = nav.page();
         let opened = page != core::mem::replace(&mut shown_page, page);
         // A press sees its page first and the readings after; else one frame has both.
@@ -1528,6 +1508,7 @@ fn list_values() -> Values {
         alarms: alarm::summary(),
         phone: ble::page().phone,
         strap: ble::sensor() != wrist_display::glass::peers::Sensor::NONE,
+        rower: workout::rower_chosen(),
         wear: settings::worn(),
         tuning: settings::tuning(),
         gps: gnss::available(),

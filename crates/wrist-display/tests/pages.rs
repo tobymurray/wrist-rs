@@ -259,6 +259,9 @@ fn bluetooths_rows_say_what_select_does_and_how_things_stand() {
     assert_eq!(of(Bluetooth { bonded: Some(0), pairing: Admission::Open, ..LINKED }, 1)[2], "open now");
     let unread = Bluetooth { bonded: None, ..LINKED };
     assert_eq!(of(unread, 1), ["Bluetooth", "pair a phone", "turn off"], "locked, and how many are paired not yet read");
+    for key in [None, Some(KeyNotice::OldKey)] {
+        assert_eq!(of(Bluetooth { phone: PhoneStatus::Off, key, ..LINKED }, 1), ["Bluetooth", "pair a phone", "Bluetooth off", "turn on"], "why Select does nothing");
+    }
     // The radio's row says how it is, and pairing's what to do about a key.
     let held = Bluetooth { phone: phones()[8], retry: Some(late), key: Some(KeyNotice::OldKey), ..LINKED };
     assert_eq!(of(held, 0)[1..3], ["turn off", "retry 14:32"]);
@@ -364,7 +367,7 @@ fn a_straps_number_is_whole_under_the_cursor() {
     assert_eq!(words(&of(2, PickerScan::Looking))[..2], ["looking", "HR-SIM"]);
     let page = ChosenPage { label: Label::new("Polar H10 720C3224"), try_again: true, selected: 0 };
     assert_eq!(words(&compose_picker(&Picker { page: Some(page), ..Picker::window(&heard, 0, PickerScan::Done) }, look())), ["heart strap", "try again", "720C3224", "forget it"]);
-    assert_eq!(words(&of(0, PickerScan::Off))[0], "look again");
+    assert_eq!(words(&of(1, PickerScan::Off))[..3], ["heart strap", "Polar H10", "look again"], "the heading names the page, and the row says what Select does");
     let none = |scan| compose_picker(&Picker::window(&[], 0, scan), look());
     assert_eq!((words(&none(PickerScan::Looking)), answers(&none(PickerScan::Looking))), (vec!["heart strap", "looking", "wear or wake it"], [false, false]));
     assert_eq!((words(&none(PickerScan::Done))[1..].to_vec(), answers(&none(PickerScan::Done))), (vec!["none found", "look again"], [true, false]));

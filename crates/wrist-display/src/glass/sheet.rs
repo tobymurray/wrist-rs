@@ -92,7 +92,7 @@ pub struct Look<'a> {
     pub locale: &'a Locale,
     /// Back goes to a page under this one, which its heading's arrow says, and not to the face.
     pub under: bool,
-    /// Words a size larger where there is room, and fewer of them.
+    /// Words a size larger where there is room.
     pub large: bool,
 }
 

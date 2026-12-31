@@ -93,7 +93,7 @@ pub enum Page {
     /// The few choices, and the sensors, for a sport; or the choices of every sport that does not
     /// change them.
     SetUp(Scope),
-    /// Every setting there is ([`Setting`]).
+    /// Every setting of GPS's but whether it is on ([`Setting::GPS`]).
     Advanced(Scope),
     /// Choosing one setting's value.
     Edit(Scope, Setting),
@@ -155,7 +155,7 @@ impl Item {
             Self::Mode(scope) => Selects::Steps(Change::NextMode(scope)),
             Self::Choice(scope, s, at) => Selects::Takes(Change::Set(scope, s, at)),
             Self::ResetGps(scope) => if tuning.differs(scope) { Selects::Takes(Change::UseDefault(scope)) } else { Selects::Nothing },
-            Self::Arrange(kind, id, how) => Selects::Takes(Change::Arrange(kind, id, how)),
+            Self::Arrange(kind, id, how) => if tuning.screens().can(kind, id, how) { Selects::Takes(Change::Arrange(kind, id, how)) } else { Selects::Nothing },
             Self::ResetScreens(kind) => if tuning.screens().list(kind) == Chosen::NONE { Selects::Nothing } else { Selects::Takes(Change::OwnScreens(kind)) },
             Self::Radio => Selects::Radio,
             Self::Pairing => Selects::Pairing,
@@ -856,7 +856,11 @@ impl Nav {
                 )
             }
             Page::Edit(scope, setting) => Items::of((0..).zip(setting.definition().choices).map(|(at, _)| Item::Choice(scope, setting, at))),
-            Page::Advanced(scope) => Items::of(tunes(scope).into_iter().flat_map(|_| Setting::GPS.map(|s| Item::Setting(scope, s)).into_iter().chain([Item::ResetGps(scope)]))),
+            // GPS itself is turned on and off by the set-up's own row.
+            Page::Advanced(scope) => {
+                let settings = Setting::GPS.into_iter().filter(|&s| s != Setting::Route).map(move |s| Item::Setting(scope, s));
+                Items::of(tunes(scope).into_iter().flat_map(|_| settings.clone().chain([Item::ResetGps(scope)])))
+            }
             Page::Bluetooth => Items::of(BLUETOOTH_ROWS),
             Page::Display => Items::of(Setting::LOOK.map(|s| Item::Setting(Scope::Every, s))),
             Page::Screens(kind) => {
@@ -1730,7 +1734,7 @@ mod tests {
         use Page::{About, Advanced, AlarmEditor, Edit, SetUp, Alarms, Battery, Bluetooth, Face, Picker, Sensor, Settings, SportPicker, System, Utilities, Workout};
         [Face, Alarms, Battery, Bluetooth, Sensor, Workout, Utilities, Settings, System, About, SportPicker, AlarmEditor, Picker(Target::HeartRate), Picker(Target::Rower)]
             .into_iter()
-            .chain([Scope::Every, Scope::Sport(Kind::Cardio)].into_iter().flat_map(|s| [SetUp(s), Advanced(s), Edit(s, Setting::Route), Edit(s, Setting::Signal)]))
+            .chain([Scope::Every, Scope::Sport(Kind::Cardio)].into_iter().flat_map(|s| [SetUp(s), Advanced(s), Edit(s, Setting::Horizon), Edit(s, Setting::Signal)]))
     }
 
     /// Each page names itself, no two alike.
@@ -1775,9 +1779,8 @@ mod tests {
         press(&mut nav, Up);
         assert_eq!(row(&nav), Some(Item::Open(Page::Advanced(cardio))), "Advanced is last");
         press(&mut nav, Select);
-        let everything: Vec<_> = Setting::GPS.map(|s| Item::Setting(cardio, s)).into_iter().chain([Item::ResetGps(cardio)]).collect();
+        let everything: Vec<_> = [Setting::Movement, Setting::Band, Setting::Horizon, Setting::Signal].map(|s| Item::Setting(cardio, s)).into_iter().chain([Item::ResetGps(cardio)]).collect();
         assert_eq!(*nav.rows().unwrap().0, everything[..], "and has everything");
-        press(&mut nav, Down);
         press(&mut nav, Down);
         press(&mut nav, Down);
         press(&mut nav, Select);

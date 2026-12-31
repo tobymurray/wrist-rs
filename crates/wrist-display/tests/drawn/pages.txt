@@ -1,6 +1,6 @@
 dark Bluetooth, an old key by pairing: a12d94eb7e4778f1
 dark Bluetooth, an old key: 453666bfa82dd63c
-dark Bluetooth, off by pairing: 4204af85aae19ebf
+dark Bluetooth, off by pairing: d80ef464790c8c02
 dark Bluetooth, off: 1f6648dec1054b4f
 dark Bluetooth, pairing marked: 1e6410fdae3a7d51
 dark Bluetooth, pairing open: 1fad16ac9d36298c
@@ -38,31 +38,31 @@ dark picker, an address: 9425d21f33ef64b0
 dark picker, another marked: 2be5940d6f4686fa
 dark picker, looking: 502d8635af19d3b6
 dark picker, the chosen marked: 71a25d257bb77272
-dark picker, the radio off: ddd2e83345535fba
+dark picker, the radio off: 64756bffcc476a82
 dark restart in 3: 2a32451c13a2dfa2
 dark restarting: e3f21c05eb6c2f47
 dark worn on: 350469365ed2809d
-large Bluetooth, an old key by pairing: 7b54d0f6ae203f1f
-large Bluetooth, an old key: 2e9e843c8ae46219
-large Bluetooth, off by pairing: 85026ddc6e8eb4a8
-large Bluetooth, off: b5f4a8981def70c6
-large Bluetooth, pairing marked: e96c92213a3ca010
-large Bluetooth, pairing open: 20a57f0e5e71c991
-large Bluetooth: 2e9e843c8ae46219
+large Bluetooth, an old key by pairing: 372212c59eba070b
+large Bluetooth, an old key: 4ae610b37f11d83e
+large Bluetooth, off by pairing: cb23e2f373e860cf
+large Bluetooth, off: 1907d46b2fe6f3d5
+large Bluetooth, pairing marked: 92c94c26d6ae27dc
+large Bluetooth, pairing open: a0512e60184cc4a5
+large Bluetooth: 4ae610b37f11d83e
 large Swiss, being chosen: d35310019b9f4b37
 large Swiss, low and recording: 130c62cd257b118d
 large Swiss, nothing known: 2132a10a43b27ed4
 large Swiss: 383357118f80705e
 large a chosen strap: 436031b17f7c1827
-large a pairing over: 87664a39f6698abe
+large a pairing over: 5bc2ff581727e15a
 large a pairing's digits compared: f9ccf4dcbced1d81
 large a pairing's digits to type: 94369f457ffc6c07
-large about: 26d83a4462be5baf
+large about: 394397fbf5d9f419
 large alarm ringing: b73d198ffb0e9f79
 large alarms, one marked: 5972292bdc7c5884
 large alarms: 2b2e190cc4037c45
-large an alarm chosen: 03eb746e319ebaf8
-large an alarm's days: d6b97ff0b6747ef7
+large an alarm chosen: eb878a0683d320f8
+large an alarm's days: f0f80da30d3409f0
 large an alarm's hour: c3c192453d0e986f
 large an alarm's minute: 4fb231edb626b68f
 large face, low and recording: 2940b3bd7d630a20
@@ -78,17 +78,17 @@ large horizon at night, with news: ab1499aa2e1537dd
 large horizon: d683fb99d1ac75db
 large next alarm: 79a00907e29899db
 large no alarm: e1a2f60813c96a1d
-large picker, an address: d35c5712c214760e
+large picker, an address: e4054f267e9d8baa
 large picker, another marked: 069d41b26536d305
-large picker, looking: 8172311080284bfc
+large picker, looking: c26c973c97467163
 large picker, the chosen marked: d024e5e16321f4ef
-large picker, the radio off: d7ff1bf4dc7acbc7
+large picker, the radio off: 17b739a15e5af28f
 large restart in 3: ed27a9d1f0614165
 large restarting: 885e48013f9d4ccf
-large worn on: 9f10538a5a5849ae
+large worn on: 31b0b1402c86bbd6
 left Bluetooth, an old key by pairing: 79b719af4ff83e5b
 left Bluetooth, an old key: d4bd7b7c604844a0
-left Bluetooth, off by pairing: 478ef80935357c39
+left Bluetooth, off by pairing: 7006fc3b77a73ec6
 left Bluetooth, off: 91d36d29613eb395
 left Bluetooth, pairing marked: 4fe4d9060e534533
 left Bluetooth, pairing open: a62d87f5694b6bd4
@@ -126,13 +126,13 @@ left picker, an address: 3b893d2b0c7daebc
 left picker, another marked: cf36f3f9a9c3f5f6
 left picker, looking: 1c30e13743c4aed8
 left picker, the chosen marked: 3876f3bc8cd4a716
-left picker, the radio off: ca63569660528f2a
+left picker, the radio off: 331704aa20537192
 left restart in 3: 2a32451c13a2dfa2
 left restarting: e3f21c05eb6c2f47
 left worn on: aa684d9d9058c50b
 light Bluetooth, an old key by pairing: d0c1edf99986f5bb
 light Bluetooth, an old key: db50802df308ebd6
-light Bluetooth, off by pairing: 55e39a3c04e290f5
+light Bluetooth, off by pairing: 80bccb22bfde492c
 light Bluetooth, off: f11839483bf9da81
 light Bluetooth, pairing marked: 3e18a45f62082b63
 light Bluetooth, pairing open: 68d44e6b6133e67e
@@ -170,7 +170,7 @@ light picker, an address: c769294fc72b62b2
 light picker, another marked: b42396ea99c54354
 light picker, looking: 90759d1eb9a53060
 light picker, the chosen marked: 8475dcb1cb8fd030
-light picker, the radio off: 185754641fc6e5b0
+light picker, the radio off: 9832eef1bf5686e4
 light restart in 3: 5bfad792391687d2
 light restarting: ed5e96d148f2633f
 light worn on: 098da94ed57db18b

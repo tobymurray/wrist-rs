@@ -35,15 +35,15 @@ log full, large: 8e26cd386b2804ce
 log full, left: 52860bdf4d3c0eff
 log full, light: b7f4a306bcf7f599
 menu, dark: 2a2435126a2667cb
-menu, large: bd62a7859fd93d66
+menu, large: c5b6277ccbfcfbf6
 menu, left: 270d4b38dd7d1de7
 menu, light: fdaf29c2f3cfb139
 menu, pause, dark: 745bb01abf9331b7
-menu, pause, large: 979cece178288392
+menu, pause, large: a3101b4c6724cec7
 menu, pause, left: 39e4bdfef3f19f31
 menu, pause, light: d9ef3285317fcf3d
 menu, paused, dark: 32afd7606578c295
-menu, paused, large: 945507fd73dad915
+menu, paused, large: e81d43d34c1a8436
 menu, paused, left: 7233b4f5769aa4e1
 menu, paused, light: 39522929daf24a4f
 restarted, dark: 2c183e32511febf4
@@ -156,7 +156,7 @@ start, finding GPS, large: a5ffd72ffb0a5828
 start, finding GPS, left: 63de546e144645ab
 start, finding GPS, light: 6b065831359a8e35
 start, its set-up marked, dark: 21f61bbee35236ff
-start, its set-up marked, large: 27e986af06fa7493
+start, its set-up marked, large: fdf7123eba0861fd
 start, its set-up marked, left: 3c630518090622bb
 start, its set-up marked, light: 30c0372dd19bf935
 start, large: 94eab1f634f3c9d4

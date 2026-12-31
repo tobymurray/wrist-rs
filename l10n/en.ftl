@@ -63,7 +63,7 @@ list-changed = changed
 list-not-changed = not changed
 # Under the alarms, when there are some and none will ring.
 list-none-due = none due
-# Under the heart strap's row.
+# Under the heart strap's row and the rower's.
 list-chosen = chosen
 list-none-chosen = none chosen
 
@@ -196,7 +196,7 @@ sensor-none = no strap
 sensor-select-chooses = choose one
 # A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
 sensor-select-changes = change it
-# A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
+# A sensor chosen, or pairing marked, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off
 sensor-radio-held = Bluetooth failed
 # Looked for, not linked since it was chosen.
@@ -275,7 +275,7 @@ workout-time-of-day = time of day
 # The heading of what a workout that ended came to.
 workout-done = done
 # The start page: what Select does, or that it cannot yet; what the receiver and the strap are
-# doing; and that Down opens the sport's settings.
+# doing; and the row that opens the sport's settings.
 workout-start = start
 workout-start-anyway = start anyway
 workout-not-yet = not yet

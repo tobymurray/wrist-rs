@@ -82,7 +82,7 @@ fn tried(look: Look) -> impl Iterator<Item = Tuning> {
 }
 
 fn values(tuning: Tuning, wear: WearOrientation, on: bool) -> Values {
-    Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, phone: if on { PhoneStatus::Connected } else { PhoneStatus::Off }, strap: on, wear, tuning, gps: on }
+    Values { alarms: if on { Summary::Next(Alarm::new(20, 8, Days::ONCE).unwrap()) } else { Summary::NoneDue }, phone: if on { PhoneStatus::Connected } else { PhoneStatus::Off }, strap: on, rower: on, wear, tuning, gps: on }
 }
 
 #[test]
@@ -144,8 +144,9 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
     assert_eq!(of(Page::Screens(Kind::Running))[1], ["screens", "lap", "2 of 7", "pace", "laps"]);
     // Two rows are not three.
     assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
-    assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "band", "L1 and L5", "movement", "sky angle"]);
-    assert_eq!(of(Page::Advanced(CARDIO))[3], ["advanced", "sky angle", "5 deg", "band", "min signal"]);
+    assert_eq!(of(Page::SetUp(Scope::Sport(Kind::Rowing)))[0], ["rowing", "rower", "chosen", "screens", "heart strap"]);
+    assert_eq!(of(Page::Advanced(CARDIO))[1], ["advanced", "band", "L1 and L5", "movement", "sky angle"]);
+    assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "sky angle", "5 deg", "band", "min signal"]);
 }
 
 /// A reset stays in its list with nothing left to do, and says so.
@@ -165,6 +166,32 @@ fn a_reset_says_whether_anything_is_changed() {
         assert_eq!(last(page, tuning), (vec![name.to_owned(), "not changed".to_owned()], false));
         tuning.apply(change);
         assert_eq!(last(page, tuning), (vec![name.to_owned(), "changed".to_owned()], true));
+    }
+}
+
+/// Moving the first screen earlier, or the last one later, does nothing, and has no tick beside it.
+#[test]
+fn a_screen_at_an_end_does_not_offer_to_go_past_it() {
+    let run = Kind::Running;
+    let ends = [Activity::screens(run)[0], *Activity::screens(run).last().unwrap()];
+    let ticked = |id| {
+        let all: Vec<_> = rows(Tuning::default()).into_iter().filter(|r| r.0 == Page::Screen(run, id)).collect();
+        [0, 1].map(|at| compose_list(all[at].0, &all[at].1, at, &values(Tuning::default(), WearOrientation::LeftWrist, true), LOOK).0.lines().any(|l| l.text().starts_with(Icon::Accept.char())))
+    };
+    assert_eq!(ends.map(ticked), [[false, true], [true, false]]);
+}
+
+/// Large text says all that normal text does, and none of it smaller.
+#[test]
+fn large_text_leaves_nothing_out() {
+    let large = Look { large: true, ..LOOK };
+    for tuning in [Tuning::default(), tunings()[1]] {
+        let lists = rows(tuning).into_iter().map(|(page, rows, at)| [LOOK, large].map(|look| compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), look).0));
+        let editors = Setting::ALL.into_iter().flat_map(|s| (0..s.definition().choices.len()).map(move |draft| [LOOK, large].map(|look| compose_edit(Scope::Every, s, draft, &tuning, look).0)));
+        for [normal, large] in lists.chain(editors) {
+            assert_eq!(words(&large), words(&normal));
+            assert!(large.lines().zip(normal.lines()).all(|(l, n)| l.font.face.px >= n.font.face.px), "{:?}", words(&normal));
+        }
     }
 }
 

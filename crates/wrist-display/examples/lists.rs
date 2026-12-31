@@ -21,7 +21,7 @@ fn main() {
     let mut tuning = Tuning::default();
     tuning.apply(Change::NextMode(cardio));
     tuning.apply(Change::Arrange(Kind::Running, wrist_logic::workout::LAPS, wrist_logic::screens::Arrange::Hide));
-    let values = Values { alarms: Summary::Next(Alarm::new(7, 0, Days::ONCE).unwrap()), phone: wrist_ble::policy::status::PhoneStatus::Connected, strap: true, wear: WearOrientation::LeftWrist, tuning, gps: true };
+    let values = Values { alarms: Summary::Next(Alarm::new(7, 0, Days::ONCE).unwrap()), phone: wrist_ble::policy::status::PhoneStatus::Connected, strap: true, rower: true, wear: WearOrientation::LeftWrist, tuning, gps: true };
     let pages = [
         Page::SportPicker, Page::Utilities, Page::Settings, Page::SetUp(Scope::Every), Page::SetUp(cardio), Page::SetUp(Scope::Sport(Kind::Rowing)),
         Page::SetUp(Scope::Sport(Kind::Squash)), Page::Advanced(cardio), Page::Edit(cardio, Setting::Movement), Page::Edit(cardio, Setting::Band),

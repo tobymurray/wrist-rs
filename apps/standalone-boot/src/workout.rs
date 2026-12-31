@@ -155,16 +155,12 @@ pub fn receiver_sport() -> Option<Kind> {
     recording().or_else(ahead)
 }
 
-/// The workout page for `kind` is up or covered: the receiver looks for its fix if the page offers
-/// a start that records a route, and not while it says how the last recording ended.
-pub fn look_ahead(kind: Kind) {
-    let offers = rtc::end_noted().unseen().is_none() && on_page(|p, recorded| p.ready(recorded));
-    set_ahead((offers && with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps()).then_some(kind));
-}
-
-/// The workout page is neither up nor covered.
-pub fn page_gone() {
-    set_ahead(None);
+/// The receiver looks for the fix of a start of `page`, the sport whose workout page is up or
+/// covered, if that offers one that records a route, and not while it says how the last recording
+/// ended.
+pub fn look_ahead(page: Option<Kind>) {
+    let offers = |kind: &Kind| selected(*kind).gps() && rtc::end_noted().unseen().is_none() && on_page(|p, recorded| p.ready(recorded)) && with(|w| w.session.is_none()).unwrap_or(false);
+    set_ahead(page.filter(offers));
 }
 
 /// A recording started or ended, for the recorder and the receiver.
@@ -295,6 +291,10 @@ pub fn recording() -> Option<Kind> {
 /// none.
 fn rower(kind: Kind) -> Option<RowerState> {
     kind.records_rower().then(|| crate::ble::pm5::shown().fresh(rowing(now_ms()).is_some()))
+}
+
+pub fn rower_chosen() -> bool {
+    crate::ble::pm5::shown() != RowerState::Unselected
 }
 
 /// What the page follows.
@@ -835,7 +835,6 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
         Some(Ok(nonce)) => {
             rtc::note_end(Notice::Open);
             give_notice();
-            set_ahead(None);
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");

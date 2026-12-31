@@ -149,9 +149,6 @@ fn large_text_is_never_smaller() {
         let mut larger = 0;
         for r in runs().iter().chain(&others(Kind::Rowing)).chain(&others(Kind::Squash)) {
             let (normal, large) = (compose_under_way(r, look).0, compose_under_way(r, Look { large: true, ..look }).0);
-            if r.visit.up(&r.activity, NOW).unwrap().row.is_some() {
-                continue;
-            }
             assert_eq!(large.lines().count(), normal.lines().count(), "{r:?}");
             for (l, before) in large.lines().zip(normal.lines()) {
                 assert_eq!(l.text(), before.text(), "{r:?}");
@@ -160,6 +157,15 @@ fn large_text_is_never_smaller() {
             }
         }
         assert!(larger > 1_000, "{larger}");
+    }
+}
+
+/// The start page too, whichever row is marked.
+#[test]
+fn a_start_page_says_the_same_in_large_text() {
+    for r in readies() {
+        let of = |large| words(&compose_ready(&r, Look { large, ..Look::new(Side::Right, &EN_GB) }).0);
+        assert_eq!(of(true), of(false), "{r:?}");
     }
 }
 
