@@ -53,10 +53,8 @@ pub fn compose_about(a: &About<'_>, look: Look) -> (Glass, Short) {
     let (id, rest) = a.build.split_at_checked(split).unwrap_or((a.build, ""));
     let rest = rest.strip_prefix('-').unwrap_or(rest);
     let how = (sheet.edge(), sheet.base());
-    if !look.large {
-        sheet.line(NEAR, BEFORE, how, |l| locale.message(l, Msg::AboutProduct));
-    }
-    let first = if look.large { AFTER + 6 } else { AFTER - 4 };
+    sheet.line(NEAR, BEFORE, how, |l| locale.message(l, Msg::AboutProduct));
+    let first = AFTER - 4;
     for (text, y) in [(id, first), (rest, first + STEP)] {
         if !text.is_empty() {
             sheet.line(SMALL, y, how, |l| push_upper(l, text));

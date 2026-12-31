@@ -463,8 +463,12 @@ impl Tuning {
     fn set(&mut self, scope: Scope, setting: Setting, choice: u8) {
         let d = setting.definition();
         if scope.takes(setting) && usize::from(choice) < d.choices.len() {
-            // How the watch is supplied does not change, so choosing it is no choice.
-            let kept = if scope == Scope::Every && choice == d.supplied { 0 } else { choice + 1 };
+            // Choosing a default that never changes is no choice; one that follows the others' is kept.
+            let fixed = match scope {
+                Scope::Every => true,
+                Scope::Sport(kind) => setting == Setting::Route && kind.wants_gps(),
+            };
+            let kept = if fixed && choice == self.default_of(scope, setting) { 0 } else { choice + 1 };
             self.layer(scope).0[setting as usize] = kept;
         }
     }
@@ -649,6 +653,28 @@ mod tests {
             t.apply(Change::Set(Scope::Every, s, s.definition().supplied));
         }
         assert!(!t.differs(Scope::Every), "as the watch is supplied");
+    }
+
+    /// A run's GPS turned off and on again leaves nothing to reset. A choice that every sport's would
+    /// otherwise change does, though it is the same for now.
+    #[test]
+    fn a_reset_gives_up_whatever_the_sport_would_keep() {
+        let run = Scope::Sport(Kind::Running);
+        let mut t = Tuning::default();
+        t.apply(Change::ToggleRoute(Kind::Running));
+        assert!(t.differs(run));
+        t.apply(Change::ToggleRoute(Kind::Running));
+        assert!(!t.differs(run));
+        for _ in 0..3 {
+            t.apply(Change::NextMode(run));
+        }
+        assert_eq!((t.mode(run), t.differs(run)), (Tuning::default().mode(run), true));
+        t.apply(Change::ToggleRoute(Kind::Cardio));
+        t.apply(Change::ToggleRoute(Kind::Cardio));
+        assert!(t.differs(CARDIO), "off, whatever the others are");
+        t.apply(Change::UseDefault(CARDIO));
+        t.apply(Change::UseDefault(run));
+        assert_eq!(t, Tuning::default());
     }
 
     #[test]

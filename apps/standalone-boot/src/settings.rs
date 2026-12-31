@@ -151,7 +151,7 @@ pub fn tune(change: Change) {
     let mut t = tuning();
     t.apply(change);
     hold(t);
-    crate::tuned();
+    crate::gnss::wake();
     UNSAVED.signal(());
 }
 

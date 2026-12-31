@@ -134,7 +134,6 @@ pub fn compose_picker(p: &Picker, look: Look) -> (Glass, Short) {
         chosen: p.selected,
         head: &|l| {
             locale.message(l, match row(p.selected) {
-                _ if p.scan == PickerScan::Off => Msg::PickerLookAgain,
                 _ if looking => Msg::PickerLooking,
                 Some(PickerRow::Sensor { chosen: true, .. }) => Msg::ListChosen,
                 _ => title,
@@ -147,6 +146,7 @@ pub fn compose_picker(p: &Picker, look: Look) -> (Glass, Short) {
         },
         value: &|l| match row(p.selected) {
             Some(_) if p.held => locale.message(l, Msg::PickerHeld).map(|()| true),
+            Some(_) if p.scan == PickerScan::Off => locale.message(l, Msg::PickerLookAgain).map(|()| true),
             Some(PickerRow::Sensor { label, .. }) => {
                 let id = parted(label.as_str()).1;
                 l.push_verbatim(id).map(|()| !id.is_empty())

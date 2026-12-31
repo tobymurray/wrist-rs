@@ -92,7 +92,7 @@ pub struct Look<'a> {
     pub locale: &'a Locale,
     /// Back goes to a page under this one, which its heading's arrow says, and not to the face.
     pub under: bool,
-    /// Words a size larger where there is room, and fewer of them.
+    /// Words a size larger where there is room.
     pub large: bool,
 }
 
@@ -353,10 +353,9 @@ impl<'a> Sheet<'a> {
         self.put_figure(&[LARGE], &pushed(f), caption, (74..166, 156));
     }
 
-    /// The figure `f` pushes in the first of `fonts` it fits in, on a band with what it counts; the
-    /// band is taller for large text, whose screen has no line over it.
+    /// The figure `f` pushes in the first of `fonts` it fits in, on a band with what it counts.
     pub fn figure_band(&mut self, fonts: &[Font], f: impl FnOnce(&mut Line) -> Result<(), Overflow>, caption: Msg) {
-        self.put_figure(fonts, &pushed(f), caption, if self.look.large { (66..172, 161) } else { (74..166, 156) });
+        self.put_figure(fonts, &pushed(f), caption, (74..166, 156));
     }
 
     /// On the rows `band`, what it counts on the baseline `under`.

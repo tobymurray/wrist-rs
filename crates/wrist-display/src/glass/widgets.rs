@@ -142,7 +142,6 @@ const SWITCH_BAND: i32 = 16;
 /// A figure over what it counts, a level if it is a part of a whole, and what there is to say of
 /// it, the group in the middle of the glass.
 fn reading(sheet: &mut Sheet, r: &Record, sizes: &[Font], details: &[Msg]) {
-    let details = if sheet.look.large { &details[..details.len().min(1)] } else { details };
     let (paint, locale, edge) = (sheet.base(), sheet.look.locale, sheet.edge());
     let room = sheet.measure().len().try_into().unwrap_or(0);
     let state = shown(r.standing);

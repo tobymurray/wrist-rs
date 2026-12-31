@@ -1,6 +1,7 @@
 //! Every face at every time and date, and the alarm over it.
 
 use wrist_display::glass::face::{compose_choosing, compose_face, compose_ringing};
+use wrist_display::glass::icons::Icon;
 use wrist_display::glass::pages::{Status, BUILT_IN, EN_GB};
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::Scheme;
@@ -120,7 +121,10 @@ fn the_face_says_only_what_is_news() {
     for (worn, time) in [(Worn::Horizon, "16:27 "), (Worn::Swiss, "")] {
         assert_eq!(read(worn, status()), format!("{time}Sat 26"));
         assert!(read(worn, Status { soc_pct: Some(9), ..status() }).contains("9 %"));
-        assert!(read(worn, Status { soc_pct: Some(9), recording: true, ..status() }).contains("9 %"), "before that it records");
+        // Low in a recording, the charge has the date's place and the recording's mark its own.
+        let both = Status { soc_pct: Some(9), recording: true, ..status() };
+        assert_eq!(read(worn, both), format!("{time}9 %"));
+        assert!(compose_face(worn, &both, look).0.lines().any(|l| l.text().starts_with(Icon::Go.char())), "{worn:?}");
         assert!(read(worn, Status { missed: true, ..status() }).ends_with("missed"));
         assert!(read(worn, EMPTY).ends_with("set time"));
         let marked = |recording, alarm| compose_face(worn, &Status { recording, alarm, ..status() }, look).0;

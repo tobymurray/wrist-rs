@@ -155,14 +155,12 @@ pub fn receiver_sport() -> Option<Kind> {
     recording().or_else(ahead)
 }
 
-/// The wearer opened the workout page for `kind`, or changed the settings from it.
-pub fn look_ahead(kind: Kind) {
-    set_ahead((with(|w| w.session.is_none()).unwrap_or(false) && selected(kind).gps()).then_some(kind));
-}
-
-/// The workout page is neither up nor covered.
-pub fn page_gone() {
-    set_ahead(None);
+/// The receiver looks for the fix of a start of `page`, the sport whose workout page is up or
+/// covered, if that offers one that records a route, and not while it says how the last recording
+/// ended.
+pub fn look_ahead(page: Option<Kind>) {
+    let offers = |kind: &Kind| selected(*kind).gps() && rtc::end_noted().unseen().is_none() && on_page(|p, recorded| p.ready(recorded)) && with(|w| w.session.is_none()).unwrap_or(false);
+    set_ahead(page.filter(offers));
 }
 
 /// A recording started or ended, for the recorder and the receiver.
@@ -293,6 +291,10 @@ pub fn recording() -> Option<Kind> {
 /// none.
 fn rower(kind: Kind) -> Option<RowerState> {
     kind.records_rower().then(|| crate::ble::pm5::shown().fresh(rowing(now_ms()).is_some()))
+}
+
+pub fn rower_chosen() -> bool {
+    crate::ble::pm5::shown() != RowerState::Unselected
 }
 
 /// What the page follows.
@@ -443,7 +445,7 @@ pub fn view(now_ms: u64, kind: Kind, charge: Option<u8>) -> (Shown, Option<u64>)
     });
     let offer = page.offer(now_ms, start);
     let gps = plan.gps().then(|| crate::gnss::state(now_ms));
-    let ready = Ready { kind, offer, gps, strap: crate::ble::strap() != Strap::Off, bpm, unarchived: unarchived() };
+    let ready = Ready { kind, offer, gps, strap: crate::ble::strap() != Strap::Off, bpm, unarchived: unarchived(), on_set_up: page.on_set_up() };
     (Shown::Ready(ready), page.waits_until_ms(now_ms, Recorded::None, &Activity::new(kind)))
 }
 
@@ -833,7 +835,6 @@ async fn try_start(uart: Uart, plan: Plan) -> Result<Nonce, Option<Refusal>> {
         Some(Ok(nonce)) => {
             rtc::note_end(Notice::Open);
             give_notice();
-            set_ahead(None);
             changed();
             crate::wake_display();
             uart.write_str("[workout] ");

@@ -55,17 +55,16 @@ const fn pairing_does(pairing: Admission) -> Msg {
     if matches!(pairing, Admission::Until(_)) { Msg::BluetoothStopPairing } else { Msg::BluetoothPairNew }
 }
 
-/// The phone's link, or what is wrong.
+/// The phone's link, or when a radio that failed is tried again.
 fn radio(l: &mut Line, bt: &Bluetooth, look: Look) -> Result<(), Overflow> {
     let locale = look.locale;
-    match (bt.phone, bt.retry, bt.key) {
-        (PhoneStatus::Fault { .. }, Some(at), _) => {
+    match (bt.phone, bt.retry) {
+        (PhoneStatus::Fault { .. }, Some(at)) => {
             locale.message(l, Msg::BluetoothRetry)?;
             l.push_verbatim(" ")?;
             locale.time(l, at)
         }
-        (PhoneStatus::Off | PhoneStatus::Fault { .. }, ..) | (_, _, None) => locale.message(l, phone_word(bt.phone)),
-        (_, _, Some(key)) => locale.message(l, cure(key)),
+        _ => locale.message(l, phone_word(bt.phone)),
     }
 }
 
@@ -91,9 +90,18 @@ pub const fn phone_word(phone: PhoneStatus) -> Msg {
     }
 }
 
-/// A key's trouble, or until when one can pair, or how many have paired, if that is known.
+/// The radio down, a key's trouble, until when one can pair, or how many have paired, if that is
+/// known.
 fn pairing(l: &mut Line, bt: &Bluetooth, look: Look) -> Result<bool, Overflow> {
     let locale = look.locale;
+    let down = match bt.phone {
+        PhoneStatus::Off => Some(Msg::SensorRadioOff),
+        PhoneStatus::Fault { .. } => Some(Msg::SensorRadioHeld),
+        _ => None,
+    };
+    if let Some(down) = down {
+        return locale.message(l, down).map(|()| true);
+    }
     match (bt.pairing, bt.key, bt.bonded) {
         // An old key is only met while pairing is open.
         (_, Some(key), _) => locale.message(l, cure(key))?,

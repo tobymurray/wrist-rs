@@ -3,7 +3,7 @@
 use crate::glass::art::{Art, Dial, Sky};
 use crate::glass::icons::Icon;
 use crate::glass::lists::face;
-use crate::glass::pages::{Date, Short, Status};
+use crate::glass::pages::{Short, Status};
 use crate::glass::scheme::{Paint, Place};
 use crate::glass::sheet::{Look, Sheet, BACK_ROW, HUGE, LARGE, SELECT_ROW, SMALL, TITLE};
 use crate::glass::text::{Across, Glass, Line, Overflow};
@@ -101,12 +101,17 @@ fn rail<'a>(s: &Status, look: Look<'a>) -> Sheet<'a> {
     sheet
 }
 
-/// What a face with no strip says besides the time and the date, one thing at a time.
+/// The charge, once it is low.
+fn low(s: &Status) -> Option<u8> {
+    s.soc_pct.filter(|&pct| pct <= LOW_PCT)
+}
+
+/// What a face with no strip says besides the time and [`below`], one thing at a time.
 fn aside(sheet: &mut Sheet, s: &Status, (x, y): (i32, i32), paint: Paint) {
     let (how, locale) = ((Across::Middle(x), paint), sheet.look.locale);
-    match s.soc_pct {
-        Some(pct) if pct <= LOW_PCT => sheet.centred(SMALL, y, how, |l| locale.message(l, Msg::RecordInPercent { n: pct.into() })),
+    match low(s) {
         _ if s.recording => sheet.icon(Icon::Go, (x, y), paint),
+        Some(pct) => sheet.centred(SMALL, y, how, |l| locale.message(l, Msg::RecordInPercent { n: pct.into() })),
         _ if s.alarm || s.missed => sheet.icon(Icon::Bell, (x, y), paint),
         _ => {}
     }
@@ -116,10 +121,16 @@ fn minute(s: &Status) -> Option<u16> {
     s.clock.map(|c| u16::from(c.h) * 60 + u16::from(c.m))
 }
 
-fn day(l: &mut Line, look: Look, date: Date) -> Result<(), Overflow> {
-    look.locale.weekday(l, date)?;
-    l.push_verbatim(" ")?;
-    l.number(date.day.into())
+/// The date in words, or in its place the charge once it is low in a recording, whose mark has
+/// [`aside`]'s place; `None` with neither.
+fn below(s: &Status, locale: &crate::l10n::Locale) -> Option<(Line, Result<(), Overflow>)> {
+    let mut l = Line::new();
+    let pushed = match (low(s).filter(|_| s.recording), s.date.filter(|d| d.named())) {
+        (Some(pct), _) => locale.message(&mut l, Msg::RecordInPercent { n: pct.into() }),
+        (None, Some(date)) => locale.weekday(&mut l, date).and_then(|()| l.push_verbatim(" ")).and_then(|()| l.number(date.day.into())),
+        (None, None) => return None,
+    };
+    Some((l, pushed))
 }
 
 fn horizon<'a>(s: &Status, top: i32, look: Look<'a>) -> Sheet<'a> {
@@ -139,8 +150,11 @@ fn horizon<'a>(s: &Status, top: i32, look: Look<'a>) -> Sheet<'a> {
         Some(c) => look.locale.time(l, c),
         None => l.push_verbatim("--:--"),
     });
-    if let Some(date) = s.date.filter(|d| d.named()) {
-        sheet.line(TITLE, 208, (Across::Middle(MIDDLE), sea), |l| day(l, look, date));
+    if let Some((says, pushed)) = below(s, look.locale) {
+        sheet.line(TITLE, 208, (Across::Middle(MIDDLE), sea), |l| {
+            *l = says;
+            pushed
+        });
     }
     sheet
 }
@@ -152,8 +166,11 @@ fn swiss<'a>(s: &Status, top: i32, look: Look<'a>) -> Sheet<'a> {
     let dial = Dial { minute: minute(s), top, paint: base, hub: look.scheme.face.ground };
     sheet.art(Art::Dial(dial));
     let at = dial.clear_of_the_hands(None);
-    if let Some(date) = s.date.filter(|d| d.named()) {
-        sheet.centred(SMALL, at.1, (Across::Middle(at.0), base), |l| day(l, look, date));
+    if let Some((says, pushed)) = below(s, look.locale) {
+        sheet.centred(SMALL, at.1, (Across::Middle(at.0), base), |l| {
+            *l = says;
+            pushed
+        });
     }
     aside(&mut sheet, s, dial.clear_of_the_hands(Some(at)), base);
     sheet

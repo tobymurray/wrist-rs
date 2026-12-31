@@ -424,7 +424,7 @@ impl sim::Watch for Simulator {
         }
         self.go_to(SHOWN[page]);
         if SHOWN[page].records() {
-            self.workout_opened();
+            self.workout.opened();
         }
     }
 
@@ -596,7 +596,6 @@ impl Simulator {
         }
         if pressed.opened == Some(Page::Workout) {
             self.workout.opened();
-            self.workout_opened();
         }
         if pressed.opened == Some(Page::AlarmEditor) {
             self.editor = Editor::open(&self.alarms);
@@ -630,9 +629,6 @@ impl Simulator {
     fn tune(&mut self, change: Change) {
         self.tuning.apply(change);
         self.offer();
-        if self.nav.holds(Page::Workout) {
-            self.workout_opened();
-        }
     }
 
     fn offer(&mut self) {
@@ -810,7 +806,7 @@ impl Simulator {
             self.nav.pressed(press(LogicalButton::Down), self.now, self.now, Pairings::NONE, None);
         }
         self.nav.pressed(press(LogicalButton::Select), self.now, self.now, Pairings::NONE, None);
-        self.workout_opened();
+        self.workout.opened();
     }
 
     fn recording(&self) -> Option<Sport> {
@@ -888,15 +884,9 @@ impl Simulator {
         refusal(self.headroom().is_some(), self.clock.is_some(), self.rower_state())
     }
 
-    /// The app's `workout::page_opened`.
-    fn workout_opened(&mut self) {
-        if self.session.is_none() {
-            self.power_receiver(self.headroom().is_some() && self.plan().gps());
-        }
-    }
-
+    /// The app's `workout::look_ahead`.
     fn follow_receiver(&mut self) {
-        let ahead = self.receiver.is_some() && self.nav.holds(Page::Workout);
+        let ahead = self.nav.holds(Page::Workout) && self.workout.ready(self.recorded()) && self.headroom().is_some() && self.plan().gps();
         self.power_receiver(self.session.map_or(ahead, |s| s.progress.plan().gps()));
     }
 
@@ -961,7 +951,7 @@ impl Simulator {
             return Shown::Ended(ended);
         }
         let gps = self.plan().gps().then(|| self.gnss());
-        Shown::Ready(Ready { kind: self.sport(), offer: self.workout.offer(self.now, self.can_start()), gps, strap: self.strap != Strap::None, bpm: self.bpm(), unarchived: false })
+        Shown::Ready(Ready { kind: self.sport(), offer: self.workout.offer(self.now, self.can_start()), gps, strap: self.strap != Strap::None, bpm: self.bpm(), unarchived: false, on_set_up: self.workout.on_set_up() })
     }
 
     fn phone_now(&mut self, phone: Phone) {
@@ -1097,7 +1087,8 @@ impl Simulator {
 
     /// What the page says: a list read down, the row chosen marked, then its strip.
     fn lines(&self) -> Vec<String> {
-        let band = self.nav.rows().map(|_| self.look().scheme.base.reversed().ground);
+        let start = self.nav.page() == Page::Workout && matches!(self.recording_view(), Shown::Ready(_));
+        let band = (start || self.nav.rows().is_some()).then(|| self.look().scheme.base.reversed().ground);
         let mut marked = false;
         let glass = self.glass();
         let mut lines: Vec<_> = glass.lines().collect();
@@ -1160,6 +1151,7 @@ impl Simulator {
                     alarms: self.alarms.summary(next),
                     phone: core.phone,
                     strap: self.strap != Strap::None,
+                    rower: self.rower != Strap::None,
                     wear: self.wear,
                     tuning: self.tuning,
                     gps: self.fitted(),
