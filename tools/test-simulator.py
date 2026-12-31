@@ -43,8 +43,9 @@ EXAMPLES = [
     (['sports', 'cardio'], 'sports', {}),
 ]
 
-# What an adapter's app does between pages: controls set, buttons and milliseconds, and what the page
-# then says or after `~` does not, `lit` with the light on, or a control's value.
+# What an adapter's app does between pages: controls set, buttons (with a `+`, down together and let go
+# in turn) and milliseconds, and what the page then says or after `~` does not, `lit` with the light on, or a
+# control's value.
 BETWEEN_PAGES = [
     ('current', 'a list is read down, the row chosen marked, then what it is set to', ['Up'], 'utilities, settings, > alarms, none set, Bluetooth'),
     ('current', 'the machine of a row being recorded is kept, and the picker says so',
@@ -69,6 +70,20 @@ BETWEEN_PAGES = [
      ['sport=running', 'Select', 5000, 'Select', 'Up', 'Select', 'Back'], '> running'),
     ('current', 'a run left for the face is a press away', ['sport=running', 'Select', 5000, 'hold Back', 'Select'], 'min/km'),
     ('current', 'Back marks a lap', ['sport=squash', 'Select', 5000, 'Back', 'Down'], 'lap 2'),
+    ('current', 'a lap by a button down since before the start is at the start', ['sport=squash', 'Select+Back', 'Down'], 'last 0:00'),
+    ('current', 'a run the log fails says so', ['sport=running', 'Select', 5000, 'log=not working', 1000], 'recording ended'),
+    ('current', 'over any page', ['sport=running', 'Select', 5000, 'hold Back', 'page battery', 'log=not working', 1000], 'recording ended'),
+    ('current', 'a press in the dark leaves that to be seen', ['sport=running', 'Select', 5000, 'log=not working', 4000, 'Down'], 'recording ended'),
+    ('current', 'and so does a hold, though it lights the face',
+     ['sport=running', 'Select', 5000, 'log=not working', 4000, '3000 Down'], 'recording ended'),
+    ('current', 'and a held Back', ['sport=running', 'Select', 5000, 'log=not working', 4000, 'hold Back'], 'recording ended'),
+    ('current', 'a press with the light on has seen it', ['sport=running', 'Select', 5000, 'log=not working', 4000, 'Down', 1000, 'Down'], '~recording ended'),
+    ('current', 'a run cut by a reset says so', ['sport=running', 'Select', 5000, '10050 Down', 2000, 2000], 'recording ended'),
+    ('current', 'one the wearer finished does not',
+     ['sport=running', 'Select', 5000, 'Select', 'Up', 'Select', '10050 Down', 2000, 2000], '~recording ended'),
+    ('current', 'a missed alarm is said on the face', ['alarms=one', 'alarm-state=missed'], 'missed'),
+    ('current', 'until a press there', ['alarms=one', 'alarm-state=missed', 'Down', 'hold Back'], '~missed'),
+    ('current', 'not on another page, nor the rest of a held Back from there', ['alarms=one', 'page battery', 'alarm-state=missed', 'Down', 'hold Back'], 'missed'),
     ('current', 'choosing a rowing machine turns the radio on',
      ['phone=radio off', 'sport=rowing', 'Select', 2000, 2000], 'PM5, 430000001'),
     ('current', 'a picker opened as the radio starts looks once it is up',
@@ -271,10 +286,11 @@ def between_pages(adapter, module, about):
             elif word == 'page':
                 lines.append(f"show {about['pages'].index(rest)}")
             else:
-                button = ['Up', 'Down', 'Back', 'Select'].index(rest or word)
-                lines.append(f'button {button} 1')
-                wait(60 if not rest else 1300 if word == 'hold' else int(word))
-                lines.append(f'button {button} 0')
+                buttons = [['Up', 'Down', 'Back', 'Select'].index(b) for b in (rest or word).split('+')]
+                lines += [f'button {b} 1' for b in buttons]
+                for b in buttons:
+                    wait(60 if not rest else 1300 if word == 'hold' else int(word))
+                    lines.append(f'button {b} 0')
             wait(50)
         state = split(node(module, lines=lines))[-1][1]
         if '=' in said:

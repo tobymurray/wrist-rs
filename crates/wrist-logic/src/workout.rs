@@ -6,7 +6,8 @@ use wrist_workout::Ending;
 pub use wrist_workout::Loss;
 
 use crate::app::{App, Came, Does, Go, Key, ScreenId, Visit, MENU_WAITS_MS};
-use crate::pages::{Kind, LogicalButton, Press, Target, READ_MS};
+use crate::buttons::Pushed;
+use crate::pages::{self, Kind, LogicalButton, Press, Taker, Target, READ_MS};
 use crate::screens::{Chosen, Screens};
 pub use wrist_workout::route;
 use wrist_workout::record::{LapBy, Plan};
@@ -422,6 +423,39 @@ impl Notice {
     }
 }
 
+/// Since when the page has said why a recording ended, while it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    shown_ms: Option<u64>,
+}
+
+impl Told {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { shown_ms: None }
+    }
+
+    /// The page up at `now_ms`: what it says in place of all else, if anything.
+    pub fn up(&mut self, notice: Notice, now_ms: u64) -> Option<EndedBy> {
+        let why = notice.unseen();
+        self.shown_ms = why.and(self.shown_ms.or(Some(now_ms)));
+        why
+    }
+
+    /// The page left or covered.
+    pub const fn away(&mut self) {
+        self.shown_ms = None;
+    }
+
+    /// A press for `taker` with `up` up: what is left of `notice`, if the press does no more than
+    /// see it, the page staying.
+    #[must_use]
+    pub fn pressed(self, notice: Notice, taker: Taker, up: pages::Page, pushed: Pushed) -> Option<Notice> {
+        let sees = taker != Taker::Nobody && up.records() && notice.unseen().is_some();
+        sees.then(|| notice.pressed(pushed.lit, pushed.made_ms, self.shown_ms))
+    }
+}
+
 /// What the page asks of the recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -647,10 +681,10 @@ impl Page {
         }
     }
 
-    /// The page would start a recording.
+    /// The page would start a recording, with no end of the last left to see.
     #[must_use]
-    pub const fn ready(self, recorded: Recorded) -> bool {
-        matches!(self.following(recorded), Self::Ready { .. })
+    pub const fn ready(self, recorded: Recorded, notice: Notice) -> bool {
+        matches!(self.following(recorded), Self::Ready { .. }) && notice.unseen().is_none()
     }
 
     /// A start tried with `recorded` as it still is, refused for `why`, if it was. What
@@ -734,10 +768,14 @@ impl Page {
 
     /// Whether a short press of `button` asks nothing of the recording and its hold does nothing
     /// here, so that it can be given as the button goes down ([`crate::buttons::Buttons::sample`]);
-    /// `None` for the pages to say ([`crate::pages::Nav::at_once`]). The rest as for
-    /// [`Page::press`].
+    /// `None` for the pages to say ([`crate::pages::Nav::at_once`]). One that only sees `notice`
+    /// ([`Told::pressed`]) is. The rest as for [`Page::press`].
     #[must_use]
-    pub fn at_once(self, button: LogicalButton, recorded: Recorded, activity: &Activity, now_ms: u64, start: Result<u32, Refusal>, route: bool) -> Option<bool> {
+    #[allow(clippy::too_many_arguments, reason = "those of `press`, and the notice over it")]
+    pub fn at_once(self, button: LogicalButton, notice: Notice, recorded: Recorded, activity: &Activity, now_ms: u64, start: Result<u32, Refusal>, route: bool) -> Option<bool> {
+        if notice.unseen().is_some() {
+            return Some(true);
+        }
         let tried = |long| {
             let mut page = self;
             page.press(Press { button, long }, recorded, activity, now_ms, start, route)
@@ -821,6 +859,8 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buttons::{Hold, Sampled, COUNTDOWN_SAMPLES, SAMPLE_MS};
+    use crate::wear::{PhysicalButton, WearOrientation};
 
     const ID: Recorded = Recorded::Now(7);
     const NONE: Recorded = Recorded::None;
@@ -999,7 +1039,7 @@ mod tests {
         for button in [LogicalButton::Up, LogicalButton::Down] {
             let mut p = Page::new();
             for on_set_up in [true, false, true] {
-                assert_eq!(p.at_once(button, NONE, KIND, 0, ROOM, true), Some(true));
+                assert_eq!(p.at_once(button, Notice::Seen, NONE, KIND, 0, ROOM, true), Some(true));
                 assert_eq!(p.press(short(button), NONE, KIND, 0, ROOM, true), Pressed::Kept(None));
                 assert_eq!(p.on_set_up(), on_set_up);
             }
@@ -1172,12 +1212,12 @@ mod tests {
     fn what_a_recording_came_to_outlasts_being_covered() {
         let mut p = finishing(0).following(OVER);
         p.covered();
-        assert!(p.ended(NONE) == Some(CAME) && !p.ready(NONE));
+        assert!(p.ended(NONE) == Some(CAME) && !p.ready(NONE, Notice::Seen));
         assert_eq!(p.press(short(LogicalButton::Select), NONE, KIND, 0, ROOM, false), Pressed::Leaves);
         let mut p = finishing(0).following(OVER);
         p.covered();
         p.opened();
-        assert!(p.ready(NONE));
+        assert!(p.ready(NONE, Notice::Seen));
         let mut p = finishing(0);
         p.covered();
         p.opened();
@@ -1194,7 +1234,8 @@ mod tests {
         p.tried(NONE, Some(Refusal::Log));
         p.tried(ID, None);
         assert_eq!(p, Page::Running { id: 7, visit: Visit::new() });
-        assert_eq!((p.ready(ID), p.ready(OVER), Page::new().ready(NONE), Page::new().ready(ID)), (false, false, true, false));
+        let ready = |p: Page, recorded| p.ready(recorded, Notice::Seen);
+        assert_eq!((ready(p, ID), ready(p, OVER), ready(Page::new(), NONE), ready(Page::new(), ID)), (false, false, true, false));
         p.left();
         assert_eq!(p.following(OVER), Page::Ended(CAME));
         assert_eq!(p.following(NONE), Page::new(), "the log gone with it");
@@ -1339,6 +1380,72 @@ mod tests {
         for other in [Notice::Open, Notice::Seen] {
             assert_eq!(other.pressed(true, 9_000, Some(1_000)), other);
         }
+    }
+
+    /// A button held for `samples` from `from_ms`, each press lighting the face: what is left of an
+    /// end up since boot.
+    fn held_over_an_end(down: PhysicalButton, mut lit: bool, from_ms: u64, samples: u32) -> (Notice, u32) {
+        let (mut hold, mut told, mut left, mut given) = (Hold::default(), Told::new(), Notice::Unseen(EndedBy::Full), 0);
+        told.up(left, 0);
+        hold.sample(0, WearOrientation::LeftWrist, 0, lit, |_| true, |_| true);
+        for n in 0..samples {
+            let now = from_ms + u64::from(n) * SAMPLE_MS;
+            let (came, pushed) = hold.sample(1 << down.index(), WearOrientation::LeftWrist, now, lit, |from| from == from_ms, |_| true);
+            if matches!(came, Sampled::Press(_) | Sampled::Repeat(_)) {
+                (lit, given) = (true, given + 1);
+                left = told.pressed(left, Taker::Workout, pages::Page::Workout, pushed).unwrap_or(left);
+            }
+        }
+        (left, given)
+    }
+
+    #[test]
+    fn a_hold_begun_in_the_dark_leaves_an_end_to_be_seen_though_its_press_lights_the_face() {
+        for role in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
+            let button = WearOrientation::LeftWrist.button_for(role);
+            let (left, given) = held_over_an_end(button, false, 9_000, COUNTDOWN_SAMPLES - 1);
+            assert!(given > 1, "{role:?} gives more than its press");
+            assert_eq!(left, Notice::Unseen(EndedBy::Full), "{role:?}");
+            assert_eq!(held_over_an_end(button, true, 9_000, 1), (Notice::Seen, 1), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_hold_begun_before_an_end_could_be_read_leaves_it_as_it_scrolls() {
+        let down = WearOrientation::LeftWrist.button_for(LogicalButton::Down);
+        let (left, given) = held_over_an_end(down, true, 0, COUNTDOWN_SAMPLES - 1);
+        assert!(given > 1);
+        assert_eq!(left, Notice::Unseen(EndedBy::Full));
+    }
+
+    #[test]
+    fn a_press_on_the_page_that_says_an_end_only_sees_it() {
+        let (unseen, mut told) = (Notice::Unseen(EndedBy::Cut), Told::new());
+        let read = Pushed::at(1_000 + READ_MS, true);
+        let workout = |told: Told, notice| told.pressed(notice, Taker::Workout, pages::Page::Workout, read);
+        assert_eq!(workout(told, unseen), Some(unseen), "not up yet, and still the page's");
+        assert_eq!((told.up(unseen, 1_000), told.up(unseen, 9_000)), (Some(EndedBy::Cut), Some(EndedBy::Cut)));
+        assert_eq!(workout(told, unseen), Some(Notice::Seen), "up since the first");
+        assert_eq!(told.pressed(unseen, Taker::Pages, pages::Page::Workout, read), Some(Notice::Seen), "a held Back");
+        assert_eq!(told.pressed(unseen, Taker::Nobody, pages::Page::Workout, read), None);
+        assert_eq!(told.pressed(unseen, Taker::Pages, pages::Page::Face, read), None);
+        for other in [Notice::Open, Notice::Seen] {
+            assert_eq!(workout(told, other), None);
+        }
+        told.away();
+        assert_eq!(workout(told, unseen), Some(unseen));
+        told.up(unseen, 1_000);
+        assert_eq!(told.up(Notice::Seen, 2_000), None);
+        assert_eq!(told, Told::new());
+    }
+
+    #[test]
+    fn an_end_to_be_seen_takes_every_press_as_its_button_goes_down_and_starts_nothing() {
+        let unseen = Notice::Unseen(EndedBy::Lost);
+        for button in LogicalButton::ALL {
+            assert_eq!(Page::new().at_once(button, unseen, NONE, KIND, 0, ROOM, true), Some(true), "{button:?}");
+        }
+        assert_eq!([unseen, Notice::Open, Notice::Seen].map(|n| Page::new().ready(NONE, n)), [false, true, true]);
     }
 
     #[test]
@@ -1514,7 +1621,7 @@ mod tests {
     fn only_a_press_that_asks_something_of_the_recording_waits() {
         use LogicalButton::{Back, Down, Select, Up};
         let running = Page::new().following(ID);
-        let quick = |p: Page, b, id, start, route| p.at_once(b, id, KIND, 0, start, route);
+        let quick = |p: Page, b, id, start, route| p.at_once(b, Notice::Seen, id, KIND, 0, start, route);
         for button in [Up, Down, Select] {
             assert_eq!(quick(running, button, ID, ROOM, false), Some(true), "{button:?}");
         }

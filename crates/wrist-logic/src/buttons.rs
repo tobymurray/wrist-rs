@@ -193,6 +193,64 @@ impl Buttons {
     }
 }
 
+/// The buttons, with when the hold under way began and whether the face was lit then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hold {
+    buttons: Buttons,
+    from_ms: u64,
+    lit: bool,
+}
+
+impl Hold {
+    /// [`Buttons::held`].
+    #[must_use]
+    pub const fn held(&self) -> bool {
+        self.buttons.held()
+    }
+
+    /// [`Buttons::sample`] at `now_ms`, the face `lit` or not, and what a press or a step given was
+    /// ([`Pushed`]). `scrolls` is asked of when the hold began, and `at_once` only if it may.
+    pub fn sample(&mut self, down: u32, wear: WearOrientation, now_ms: u64, lit: bool, scrolls: impl FnOnce(u64) -> bool, at_once: impl FnOnce(LogicalButton) -> bool) -> (Sampled, Pushed) {
+        if !self.held() {
+            (self.from_ms, self.lit) = (now_ms, lit);
+        }
+        let free = scrolls(self.from_ms);
+        let sampled = self.buttons.sample(down, wear, free, |button| free && at_once(button));
+        let pushed = match sampled {
+            Sampled::Repeat(_) => Pushed::step(now_ms),
+            _ => Pushed {
+                down_ms: now_ms.saturating_sub(self.buttons.down_ms_ago()),
+                made_ms: now_ms.saturating_sub(self.buttons.pressed_ms_ago()),
+                lit: self.lit,
+            },
+        };
+        (sampled, pushed)
+    }
+}
+
+/// When a press's button went down, and when the press was made ([`Buttons::pressed_ms_ago`]),
+/// which for a long one is after its wait. `lit`: the face was as the hold began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    pub down_ms: u64,
+    pub made_ms: u64,
+    pub lit: bool,
+}
+
+impl Pushed {
+    /// A press with no hold, the face `lit` or not.
+    #[must_use]
+    pub const fn at(now_ms: u64, lit: bool) -> Self {
+        Self { down_ms: now_ms, made_ms: now_ms, lit }
+    }
+
+    /// A hold's next step ([`Sampled::Repeat`]): never `lit`, however the face is by then.
+    #[must_use]
+    pub const fn step(now_ms: u64) -> Self {
+        Self::at(now_ms, false)
+    }
+}
+
 /// Repeats due `held_for` samples into a hold.
 const fn steps(held_for: u32) -> u32 {
     held_for.saturating_sub(SCROLL_SAMPLES) * SCROLL_RATE / SECOND_SAMPLES
@@ -224,6 +282,23 @@ mod tests {
         let mut b = Buttons::new();
         assert_eq!(b.sample(0, LeftWrist, false, |_| false), Sampled::Nothing);
         b
+    }
+
+    #[test]
+    fn a_hold_keeps_when_it_began_and_the_light_it_found() {
+        let mut hold = Hold::default();
+        let mut at = |now, down, lit, free, at_once| {
+            let mut began = None;
+            let came = hold.sample(down, LeftWrist, now, lit, |from| { began = Some(from); free }, |_| at_once);
+            (came, began.unwrap())
+        };
+        at(1_000, 0, true, true, true);
+        assert_eq!(at(2_000, BOTTOM_LEFT, false, false, true).0.0, Sampled::Down, "not at once on a page not free to scroll");
+        assert_eq!(at(2_050, BOTTOM_LEFT, true, false, true).1, 2_000);
+        let ((came, pushed), began) = at(2_100, 0, true, false, true);
+        assert_eq!((came, began), (DOWN, 2_000));
+        assert_eq!(pushed, Pushed { down_ms: 2_000, made_ms: 2_000, lit: false });
+        assert_eq!(at(3_000, BOTTOM_LEFT, true, true, true), ((DOWN, Pushed::at(3_000, true)), 3_000), "the next hold's own");
     }
 
     #[test]

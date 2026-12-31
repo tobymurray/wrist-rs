@@ -27,7 +27,7 @@ use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, 
 use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::Editor;
-use wrist_logic::buttons::{self, Buttons, Sampled};
+use wrist_logic::buttons::{self, Hold, Pushed, Sampled};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::haptic::ALARM_FOR_MS;
 use wrist_logic::power::ChargeNow;
@@ -37,7 +37,8 @@ use wrist_logic::time::alarms::{Alarm, Alarms, Checked, Days, Found, Minute, DAY
 use wrist_logic::time::{civil_of_seconds, Civil};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
-use wrist_logic::workout::{average_s_km, refusal, start_check, Act, Activity, Ended, Far, Page as WorkoutPage, Pressed, Progress, Recorded, Refusal, RowerState, ROUTE};
+use wrist_logic::workout::{average_s_km, refusal, start_check, Act, Activity, Ended, EndedBy, Far, Notice, Page as WorkoutPage, Pressed, Progress, Recorded, Refusal, RowerState, Told, ROUTE};
+use wrist_workout::read::Ending;
 use wrist_workout::record::{LapBy, Plan};
 use wrist_workout::route::{Route, Sketch};
 
@@ -164,8 +165,9 @@ struct Session {
 }
 
 impl Session {
+    /// 0 before the start.
     fn elapsed(&self, now: u64) -> u32 {
-        u32::try_from((now - self.since) / 1000).unwrap_or(u32::MAX)
+        u32::try_from(now.saturating_sub(self.since) / 1000).unwrap_or(u32::MAX)
     }
 
     /// Pretend: 5:30 a kilometre, running or rowing.
@@ -198,10 +200,8 @@ pub struct Simulator {
     now: u64,
     clock: Option<Civil>,
     nav: Nav,
-    buttons: Buttons,
     wear: WearOrientation,
-    /// When the button held went down.
-    held_from: u64,
+    hold: Hold,
     restart: Option<Restart>,
     restarted_at: Option<u64>,
     lit_until: Option<u64>,
@@ -235,6 +235,8 @@ pub struct Simulator {
     receiver: Option<u64>,
     /// What the last recording to end came to.
     ended: Option<(u32, Ended)>,
+    notice: Notice,
+    told: Told,
     tuning: Tuning,
     gps: usize,
     log: usize,
@@ -280,8 +282,8 @@ impl sim::Watch for Simulator {
     const SAMPLE_MS: u64 = buttons::SAMPLE_MS;
 
     fn boot() -> Self {
-        let mut buttons = Buttons::new();
-        buttons.sample(0, WearOrientation::LeftWrist, false, |_| false);
+        let mut hold = Hold::default();
+        hold.sample(0, WearOrientation::LeftWrist, 0, false, |_| false, |_| false);
         Self {
             now: 0,
             clock: None,
@@ -290,9 +292,8 @@ impl sim::Watch for Simulator {
                 nav.tuned(Tuning::SUPPLIED, true);
                 nav
             },
-            buttons,
             wear: WearOrientation::LeftWrist,
-            held_from: 0,
+            hold,
             restart: None,
             restarted_at: None,
             lit_until: None,
@@ -322,6 +323,8 @@ impl sim::Watch for Simulator {
             sessions: 0,
             receiver: None,
             ended: None,
+            notice: Notice::default(),
+            told: Told::new(),
             tuning: Tuning::SUPPLIED,
             gps: 0,
             log: 0,
@@ -331,28 +334,24 @@ impl sim::Watch for Simulator {
     fn sample(&mut self, now: u64, down: u32) {
         self.now = now;
         if self.restarted_at.is_some() {
-            self.buttons = Buttons::new();
-            self.buttons.sample(self.physical(down), self.wear, false, |_| false);
+            self.hold = Hold::default();
+            self.hold.sample(self.physical(down), self.wear, now, false, |_| false, |_| false);
             return;
         }
-        let was_held = self.buttons.held();
-        if !was_held {
-            self.held_from = now;
-        }
-        let scrolls = self.nav.scrolls(self.held_from, self.ringing_since.is_some(), self.restart.is_some());
-        let mut buttons = self.buttons;
-        let sampled = buttons.sample(self.physical(down), self.wear, scrolls, |button| scrolls && self.at_once(button));
-        self.buttons = buttons;
+        let mut hold = self.hold;
+        let scrolls = |from| self.nav.scrolls(from, self.ringing_since.is_some(), self.restart.is_some());
+        let (sampled, pushed) = hold.sample(self.physical(down), self.wear, now, self.lit(), scrolls, |button| self.at_once(button));
+        self.hold = hold;
         match sampled {
             Sampled::Nothing => {}
             Sampled::Down => self.lit_until = self.lit_until.max(Some(now + LIT_FOR_MS)),
             Sampled::Press(press) => {
                 self.note = "";
-                self.press(press, now.saturating_sub(self.buttons.down_ms_ago()), now.saturating_sub(self.buttons.pressed_ms_ago()));
+                self.press(press, pushed);
             }
             Sampled::Repeat(button) => {
                 self.lit_until = self.lit_until.map(|_| now + LIT_FOR_MS);
-                self.move_by(Press { button, long: false }, now, now);
+                self.move_by(Press { button, long: false }, pushed);
             }
             Sampled::Countdown(left) => {
                 self.lit_until = None;
@@ -409,7 +408,10 @@ impl sim::Watch for Simulator {
             LOG => {
                 self.log = index;
                 if index == 2 {
-                    self.session = None;
+                    if let Some(s) = self.session.take() {
+                        self.keep_figures(&s);
+                        self.notice = Notice::ended(Some(EndedBy::Lost), true);
+                    }
                     self.receiver = None;
                 }
             }
@@ -450,7 +452,7 @@ impl sim::Watch for Simulator {
         if self.ringing_since.is_none() {
             self.nav.ring_over(now);
         }
-        if let Some(page) = held(self.pairings().ask(), self.ringing_since.is_some(), false) {
+        if let Some(page) = held(self.pairings().ask(), self.ringing_since.is_some(), self.notice.unseen().is_some()) {
             self.show_page(page);
         }
         if let Some(left) = self.nav.tick(now, self.pairings(), self.recording()) {
@@ -459,6 +461,7 @@ impl sim::Watch for Simulator {
         if self.nav.page() == Page::Workout {
             self.workout = self.workout.following(self.recorded());
             self.workout.meets(self.can_start());
+            self.told.up(self.notice, now);
         }
         if let Some(s) = &mut self.session {
             if s.progress.laps_itself(s.metres(now)) {
@@ -500,7 +503,7 @@ impl sim::Watch for Simulator {
                 state(self.rower),
                 index(Some(self.log)),
             ],
-            light: self.lit_until.is_some() || self.compare_lit || self.ringing_since.is_some() || self.restart.is_some(),
+            light: self.lit(),
             note: self.note,
         }
     }
@@ -515,36 +518,47 @@ impl Simulator {
             .fold(0, |bits, drawn| bits | 1 << self.wear.as_drawn(drawn).index())
     }
 
+    fn lit(&self) -> bool {
+        self.lit_until.is_some() || self.compare_lit || self.ringing_since.is_some() || self.restart.is_some()
+    }
+
     /// The app's `at_once`.
     fn at_once(&self, button: LogicalButton) -> bool {
         self.nav.at_once(button, self.now, self.pairings(), self.recording(), |taker| match taker {
             Taker::AlarmEditor => Some(self.editor.at_once(button, &self.alarms)),
-            Taker::Workout => self.workout.at_once(button, self.recorded(), &self.activity(), self.now, self.can_start(), self.offers_route(self.sport())),
+            Taker::Workout => self.workout.at_once(button, self.notice, self.recorded(), &self.activity(), self.now, self.can_start(), self.offers_route(self.sport())),
             _ => None,
         })
     }
 
     /// The app's `on_press`.
-    fn press(&mut self, press: Press, down: u64, made: u64) {
+    fn press(&mut self, press: Press, pushed: Pushed) {
         let lit = Some(self.now + LIT_FOR_MS);
         if self.restart.take().is_some() || self.ringing_since.take().is_some() {
             self.lit_until = lit;
             self.nav.ring_over(self.now);
             return;
         }
-        self.checked = self.checked.map(|c| Checked { missed: false, ..c });
+        let on_face = self.nav.page() == Page::Face;
+        self.checked = self.checked.map(|c| c.pressed(press, on_face));
         if !press.long && !self.nav.comparing() {
             self.lit_until = lit;
         }
-        self.move_by(press, down, made);
+        self.move_by(press, pushed);
     }
 
     /// The pages' move for a press, or for a held Up or Down's next step.
-    fn move_by(&mut self, press: Press, down: u64, made: u64) {
+    fn move_by(&mut self, press: Press, pushed: Pushed) {
+        let Pushed { down_ms: down, made_ms: made, .. } = pushed;
         let (pairings, recording) = (self.pairings(), self.recording());
         let Arrival { left, up, taker } = self.nav.arrive(press, down, self.now, pairings, recording);
         if let Some(left) = left {
             self.left(left);
+        }
+        if let Some(left) = self.told.pressed(self.notice, taker, up, pushed) {
+            self.notice = left;
+            self.nav.take(up, self.now);
+            return;
         }
         match taker {
             Taker::Nobody => return,
@@ -695,6 +709,7 @@ impl Simulator {
     fn left(&mut self, page: Page) {
         if page.records() {
             self.workout.left();
+            self.told.away();
         }
         self.close_picker(page);
     }
@@ -703,6 +718,7 @@ impl Simulator {
     fn covered(&mut self, page: Page) {
         if page.records() {
             self.workout.covered();
+            self.told.away();
         }
         self.close_picker(page);
     }
@@ -722,7 +738,8 @@ impl Simulator {
         self.key = None;
         self.picker = None;
         self.workout = WorkoutPage::new();
-        self.session = None;
+        self.notice = self.notice.at_boot(self.session.take().map(|_| Ending::Open));
+        self.told.away();
         self.window_until = None;
         self.receiver = None;
         self.lit_until = None;
@@ -845,6 +862,10 @@ impl Simulator {
         self.workout.press(press, self.recorded(), &self.activity(), made, start, route)
     }
 
+    fn keep_figures(&mut self, s: &Session) {
+        self.ended = Some((s.id, s.progress.ended(s.elapsed(self.now), Some(s.metres(self.now)))));
+    }
+
     fn record(&mut self, act: Act) {
         match act {
             Act::RetryRower => self.sensor_now(Target::Rower, Strap::Finding),
@@ -865,7 +886,8 @@ impl Simulator {
             }
             Act::Stop(id) => {
                 if let Some(s) = self.session.take_if(|s| s.id == id) {
-                    self.ended = Some((s.id, s.progress.ended(s.elapsed(self.now), Some(s.metres(self.now)))));
+                    self.keep_figures(&s);
+                    self.notice = Notice::ended(None, false);
                 }
             }
             Act::Start => {
@@ -874,6 +896,7 @@ impl Simulator {
                 if refused.is_none() {
                     self.sessions += 1;
                     self.session = Some(Session { id: self.sessions, progress: Progress::new(self.plan()), since: self.now });
+                    self.notice = Notice::Open;
                     self.follow_receiver();
                 }
             }
@@ -886,7 +909,7 @@ impl Simulator {
 
     /// The app's `workout::look_ahead`.
     fn follow_receiver(&mut self) {
-        let ahead = self.nav.holds(Page::Workout) && self.workout.ready(self.recorded()) && self.headroom().is_some() && self.plan().gps();
+        let ahead = self.nav.holds(Page::Workout) && self.workout.ready(self.recorded(), self.notice) && self.headroom().is_some() && self.plan().gps();
         self.power_receiver(self.session.map_or(ahead, |s| s.progress.plan().gps()));
     }
 
@@ -925,6 +948,9 @@ impl Simulator {
 
     /// The app's `workout::view`.
     fn recording_view(&self) -> Shown {
+        if let Some(by) = self.notice.unseen() {
+            return Shown::Told(by);
+        }
         if let Some(s) = self.session {
             let (activity, far) = (self.activity(), s.far(self.now));
             let visit = self.workout.visit(self.recorded()).unwrap_or_default();

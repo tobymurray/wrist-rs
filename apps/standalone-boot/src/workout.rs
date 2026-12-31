@@ -31,11 +31,12 @@ use wrist_workout::{Ending, Error, Header, Log, Mark, NotAPrefix, Nonce, Pick, P
 
 use wrist_display::glass::pages::Clock;
 use wrist_logic::maybe::Maybe;
-use wrist_logic::pages::{LogicalButton, Press};
+use wrist_logic::buttons::Pushed;
+use wrist_logic::pages::{self, LogicalButton, Press};
 use wrist_logic::tuning::{Change, Scope, Setting};
 use wrist_display::glass::workout::{Ready, Shown, UnderWay};
 use wrist_logic::haptic::Pattern;
-use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Activity, Ended, EndedBy, Far, Notice, Page, Pressed, Progress, Recorded, Refusal, RowerState, ROUTE};
+use wrist_logic::workout::{full_in as minutes_left, refusal, start_check, Act, Activity, Ended, EndedBy, Far, Notice, Page, Pressed, Progress, Recorded, Refusal, RowerState, Told, ROUTE};
 use wrist_workout::route::Sketch;
 
 use crate::archive::WORKOUTS;
@@ -107,11 +108,25 @@ static NOTICE_DUE: AtomicBool = AtomicBool::new(false);
 /// The workout page's state.
 static PAGE: Mutex<CriticalSectionRawMutex, Cell<Page>> = Mutex::new(Cell::new(Page::new()));
 
-/// Since when the page has shown why a recording ended, while it does.
-static END_SHOWN: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+static TOLD: Mutex<CriticalSectionRawMutex, Cell<Told>> = Mutex::new(Cell::new(Told::new()));
 
-pub fn end_shown_ms() -> Option<u64> {
-    END_SHOWN.lock(|s| s.get())
+fn told<R>(f: impl FnOnce(&mut Told) -> R) -> R {
+    TOLD.lock(|t| {
+        let mut told = t.get();
+        let r = f(&mut told);
+        t.set(told);
+        r
+    })
+}
+
+/// Whether a press with `up` up only saw how a recording ended ([`Told::pressed`]).
+pub fn sees_end(uart: Uart, taker: pages::Taker, up: pages::Page, pushed: Pushed) -> bool {
+    let Some(left) = told(|t| t.pressed(rtc::end_noted(), taker, up, pushed)) else { return false };
+    rtc::note_end(left);
+    if left.unseen().is_none() {
+        uart.write_line("[workout] the recording's end seen");
+    }
+    true
 }
 
 fn offers_route(kind: Kind) -> bool {
@@ -159,7 +174,7 @@ pub fn receiver_sport() -> Option<Kind> {
 /// covered, if that offers one that records a route, and not while it says how the last recording
 /// ended.
 pub fn look_ahead(page: Option<Kind>) {
-    let offers = |kind: &Kind| selected(*kind).gps() && rtc::end_noted().unseen().is_none() && on_page(|p, recorded| p.ready(recorded)) && with(|w| w.session.is_none()).unwrap_or(false);
+    let offers = |kind: &Kind| selected(*kind).gps() && on_page(|p, recorded| p.ready(recorded, rtc::end_noted())) && with(|w| w.session.is_none()).unwrap_or(false);
     set_ahead(page.filter(offers));
 }
 
@@ -321,13 +336,13 @@ fn on_page<R>(f: impl FnOnce(&mut Page, Recorded) -> R) -> R {
 /// The page left: the screen of a recording is kept, its menu and what else the page held go.
 pub fn page_left() {
     on_page(|p, _| p.left());
-    END_SHOWN.lock(|s| s.set(None));
+    told(Told::away);
 }
 
 /// Another page over the workout page, which comes back.
 pub fn page_covered() {
     on_page(|p, _| p.covered());
-    END_SHOWN.lock(|s| s.set(None));
+    told(Told::away);
 }
 
 /// The wearer on the workout page afresh.
@@ -349,13 +364,9 @@ fn can_start(plan: Plan) -> Result<u32, Refusal> {
 /// Whether a press on the workout page for `kind` is given as the button goes down
 /// ([`Page::at_once`]).
 pub fn at_once(button: LogicalButton, now_ms: u64, kind: Kind) -> Option<bool> {
-    // A press on how a recording ended only sees it.
-    if rtc::end_noted().unseen().is_some() {
-        return Some(true);
-    }
     let start = can_start(selected(kind));
     let activity = activity().unwrap_or(Activity::new(kind));
-    on_page(|p, recorded| p.at_once(button, recorded, &activity, now_ms, start, offers_route(kind)))
+    on_page(|p, recorded| p.at_once(button, rtc::end_noted(), recorded, &activity, now_ms, start, offers_route(kind)))
 }
 
 /// `press`, made at `made_ms`, on the workout page for `kind`: what it did, the act it asked for
@@ -396,9 +407,7 @@ pub fn view(now_ms: u64, kind: Kind, charge: Option<u8>) -> (Shown, Option<u64>)
         *p = p.following(recorded);
         *p
     });
-    let ended = rtc::end_noted().unseen();
-    END_SHOWN.lock(|s| s.set(ended.and(s.get().or(Some(now_ms)))));
-    if let Some(by) = ended {
+    if let Some(by) = told(|t| t.up(rtc::end_noted(), now_ms)) {
         return (Shown::Told(by), None);
     }
     let bpm = heart_rate(now_ms, kind).map(u16::from);

@@ -1,4 +1,4 @@
-use wrist_logic::console::{after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, STALL_MS};
+use wrist_logic::console::{after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, SKIP_MAX, STALL_MS};
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -420,6 +420,26 @@ fn a_replay_counts_what_was_overwritten_before_it_was_read() {
         }
     });
     assert_eq!(text, "[log] since 32\n0.000 e\n[log] next 64 at 61.005, 24 bytes lost", "the rest gone meanwhile");
+}
+
+#[test]
+fn a_read_from_what_is_gone_looks_only_so_far_for_a_whole_line() {
+    const N: usize = 1_024;
+    // The first line end kept, by how far it is from the oldest byte kept.
+    let read = |newline: u64| {
+        let mut log = Log::<N>::new();
+        log.record(0, &[b'a'; 2 * N]);
+        log.record(0, b"\n");
+        log.record(0, &vec![b'b'; N - usize::try_from(newline).unwrap() - 1 - "0.000 ".len()]);
+        let start = log.start();
+        assert!(start > SKIP_MAX);
+        let r = log.read(0, log.end(), &mut [0; 2 * N]);
+        (r.from - start, r.len as u64)
+    };
+    let kept = N as u64;
+    assert!(kept > SKIP_MAX);
+    assert_eq!(read(SKIP_MAX - 1), (SKIP_MAX, kept - SKIP_MAX), "the last place looked at");
+    assert_eq!(read(SKIP_MAX), (0, kept), "past it, from the oldest byte");
 }
 
 #[test]
