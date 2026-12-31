@@ -23,11 +23,12 @@ Integers are little endian.
 | 25 | 1 | Zero |
 | 26 | 4 | The GATT table every bond was last told of, `wrist_bluenrg2::gatt::fingerprint` |
 | 30 | 2 | Zero |
-| 32 | 18 | The settings, `Tuning::encode`: every sport's, then each sport's for GPS, a half-byte a setting, the low half first: its choice's place, from 1, or 0 where it changes nothing |
-| 50 | 30 | Each sport's screens in the wearer's order, `Screens::encode`: a half-byte a screen, its number, 0 after the last; all 0 for a sport left as it is supplied |
-| 80 | 8 | `SETDONE!` |
-| 88 | 4 | CRC-32/ISO-HDLC over bytes 0–79 (`wrist_flash::plan::crc32`) |
-| 92 | 4 | Complement of the CRC |
+| 32 | 20 | The settings, `Tuning::encode`: every sport's, then each sport's for GPS, a half-byte a setting, the low half first: its choice's place, from 1, or 0 where it changes nothing |
+| 52 | 36 | Each sport's screens in the wearer's order, `Screens::encode`: a half-byte a screen, its number, 0 after the last; all 0 for a sport left as it is supplied |
+| 88 | 8 | Zero |
+| 96 | 8 | `SETDONE!` |
+| 104 | 4 | CRC-32/ISO-HDLC over bytes 0–95 (`wrist_flash::plan::crc32`) |
+| 108 | 4 | Complement of the CRC |
 
 The last quad-word is programmed last, then the whole record is read back. A record is used
 only when its envelope, CRC and every field are canonical, but for a sport's screens: one

@@ -55,6 +55,7 @@ pub(super) const fn sport(kind: Kind) -> Msg {
     match kind {
         Kind::Cardio => Msg::SportCardio,
         Kind::Running => Msg::SportRunning,
+        Kind::Walking => Msg::SportWalking,
         Kind::Squash => Msg::SportSquash,
         Kind::Volleyball => Msg::SportVolleyball,
         Kind::Rowing => Msg::SportRowing,

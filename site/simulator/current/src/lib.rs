@@ -143,6 +143,15 @@ enum Strap {
     NotFound,
 }
 
+const SPORT_WORDS: [&str; Sport::ALL.len()] = {
+    let mut words = [""; Sport::ALL.len()];
+    let mut at = 0;
+    while at < words.len() {
+        words[at] = Sport::ALL[at].word();
+        at += 1;
+    }
+    words
+};
 const STRAP_NAMES: &[&str] =
     &["none chosen", "looking", "connecting", "live", "gone quiet", "poor signal", "off the skin", "lost, reconnecting", "not found"];
 const STRAP_STATES: [Strap; 9] = [
@@ -170,7 +179,7 @@ impl Session {
         u32::try_from(now.saturating_sub(self.since) / 1000).unwrap_or(u32::MAX)
     }
 
-    /// Pretend: 5:30 a kilometre, running or rowing.
+    /// Pretend: 5:30 a kilometre, whatever the sport.
     fn metres(&self, now: u64) -> u32 {
         self.progress.far(self.elapsed(now), 0).s.saturating_mul(100) / 33
     }
@@ -271,7 +280,7 @@ impl sim::Watch for Simulator {
         Control::new("key", "Bluetooth", "Key trouble", Kind::Choice(&["none", "phone kept an old key", "phone lost its key"])),
         Control::new("strap", "Heart-rate strap", "Strap", Kind::Choice(STRAP_NAMES)),
         Control::new("bpm", "Heart-rate strap", "Heart rate", Kind::Range { min: 30, max: 220, unit: "bpm" }),
-        Control::new("sport", "Workout", "Sport", Kind::Choice(&["cardio", "running", "squash", "volleyball", "rowing"])),
+        Control::new("sport", "Workout", "Sport", Kind::Choice(&SPORT_WORDS)),
         Control::new("gps", "Workout", "GPS receiver", Kind::Choice(&["finds a fix", "keeps looking", "loses its fix", "does not answer", "not fitted"])),
         Control::new("rower", "Workout", "Rowing machine", Kind::Choice(STRAP_NAMES)),
         Control::new("log", "Workout", "Workout log", Kind::Choice(&["empty", "nearly full", "not working"])),

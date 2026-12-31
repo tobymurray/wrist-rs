@@ -17,6 +17,7 @@ pub enum Kind {
     Squash,
     Volleyball,
     Rowing,
+    Walking,
 }
 
 /// What ended a lap.
@@ -27,17 +28,31 @@ pub enum LapBy {
     Distance,
 }
 
+/// A route from the GPS receiver, for a sport.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// It stays in one place.
+    None,
+    /// The wearer can turn it on.
+    Offered,
+    /// It is of little use without one.
+    Expected,
+}
+
 struct Profile {
     sport: Sport,
     sub_sport: SubSport,
     channels: Channels,
+    route: Route,
+    /// It marks a lap each [`crate::track::AUTO_LAP_M`].
+    laps_itself: bool,
     word: &'static str,
 }
 
 impl Kind {
-    /// Every kind the watch records, in console help order.
-    pub const ALL: [Self; 5] =
-        [Self::Cardio, Self::Running, Self::Squash, Self::Volleyball, Self::Rowing];
+    /// Every kind the watch records, in the order they are listed.
+    pub const ALL: [Self; 6] =
+        [Self::Cardio, Self::Running, Self::Walking, Self::Squash, Self::Volleyball, Self::Rowing];
 
     const fn profile(self) -> Profile {
         match self {
@@ -45,31 +60,49 @@ impl Kind {
                 sport: Sport::TRAINING,
                 sub_sport: SubSport::CARDIO_TRAINING,
                 channels: Channels::HEART_RATE,
+                route: Route::Offered,
+                laps_itself: false,
                 word: "cardio",
             },
             Self::Running => Profile {
                 sport: Sport::RUNNING,
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
-                word: "running",
+                route: Route::Expected,
+                laps_itself: true,
+                word: "run",
+            },
+            Self::Walking => Profile {
+                sport: Sport::WALKING,
+                sub_sport: SubSport::GENERIC,
+                channels: Channels::HEART_RATE,
+                route: Route::Expected,
+                laps_itself: true,
+                word: "walk",
             },
             Self::Squash => Profile {
                 sport: Sport::RACKET,
                 sub_sport: SubSport::SQUASH,
                 channels: Channels::HEART_RATE,
+                route: Route::None,
+                laps_itself: false,
                 word: "squash",
             },
             Self::Volleyball => Profile {
                 sport: Sport::VOLLEYBALL,
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
+                route: Route::None,
+                laps_itself: false,
                 word: "volleyball",
             },
             Self::Rowing => Profile {
                 sport: Sport::ROWING,
                 sub_sport: SubSport::INDOOR_ROWING,
                 channels: Channels::HEART_RATE.and(Channels::ROWER),
-                word: "rowing",
+                route: Route::None,
+                laps_itself: false,
+                word: "row",
             },
         }
     }
@@ -111,13 +144,19 @@ impl Kind {
     /// Whether a workout of this kind is of little use without its route.
     #[must_use]
     pub const fn wants_gps(self) -> bool {
-        matches!(self, Self::Running)
+        matches!(self.profile().route, Route::Expected)
+    }
+
+    /// Whether this kind marks a lap by itself each [`crate::track::AUTO_LAP_M`].
+    #[must_use]
+    pub const fn laps_itself(self) -> bool {
+        self.profile().laps_itself
     }
 
     /// Whether this kind can record a route from the GPS receiver: those that move about.
     #[must_use]
     pub const fn takes_gps(self) -> bool {
-        matches!(self, Self::Cardio | Self::Running)
+        !matches!(self.profile().route, Route::None)
     }
 }
 
@@ -402,10 +441,11 @@ mod tests {
     fn each_kind_round_trips_through_its_word_and_sport() {
         for (kind, word, sport, sub_sport, channels) in [
             (Kind::Cardio, "cardio", 10, 26, Channels::HEART_RATE),
-            (Kind::Running, "running", 1, 0, Channels::HEART_RATE),
+            (Kind::Running, "run", 1, 0, Channels::HEART_RATE),
+            (Kind::Walking, "walk", 11, 0, Channels::HEART_RATE),
             (Kind::Squash, "squash", 64, 94, Channels::HEART_RATE),
             (Kind::Volleyball, "volleyball", 75, 0, Channels::HEART_RATE),
-            (Kind::Rowing, "rowing", 15, 14, Channels::HEART_RATE.and(Channels::ROWER)),
+            (Kind::Rowing, "row", 15, 14, Channels::HEART_RATE.and(Channels::ROWER)),
         ] {
             assert_eq!(Kind::name_of(sport, sub_sport), word);
             assert_eq!(Kind::from_word(word.as_bytes()), Some(kind));
@@ -440,13 +480,15 @@ mod tests {
         assert_eq!(kind.entries(u32::MAX), u32::MAX.div_ceil(11) + 7);
     }
 
-    /// Only cardio and running record a route, whose seconds take more room.
+    /// A route's seconds take more room.
     #[test]
-    fn a_route_is_cardio_or_running() {
+    fn a_route_is_cardio_a_run_or_a_walk() {
         for kind in Kind::ALL {
             let plan = Plan::new(kind, true);
-            assert_eq!(plan.gps(), matches!(kind, Kind::Cardio | Kind::Running), "{kind:?}");
-            assert_eq!(kind.wants_gps(), kind == Kind::Running, "{kind:?}");
+            let on_foot = matches!(kind, Kind::Running | Kind::Walking);
+            assert_eq!(plan.gps(), on_foot || kind == Kind::Cardio, "{kind:?}");
+            assert_eq!(kind.wants_gps(), on_foot, "{kind:?}");
+            assert_eq!(kind.laps_itself(), on_foot, "{kind:?}");
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
         }

@@ -139,8 +139,8 @@ build's release zip, `manifest.json` or image. The UNA Dev Tool hears the image'
 
 `workout list` on the console names the newest workouts in the log and the archive, and
 `workout list all` every one, by eight hex digits, as the drive and the FIT files do, and labels
-them cardio, running, squash, volleyball, or rowing.
-`workout start running`, `squash` or `volleyball` starts one, as Select on the
+them cardio, run, walk, squash, volleyball, or row.
+`workout start run`, `walk`, `squash` or `volleyball` starts one, as Select on the
 sport's workout page does, opened from the sport list on the face's Select.
 `tools/wrist-fit.py ID` saves one the log still has as a FIT file, ID being its first four digits or more,
 rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
@@ -184,7 +184,7 @@ answering, the page says so, and before a start Select retries it. The settings'
 the picker to choose another PM5, retry it or forget it; while a row is recorded it can only be
 retried. The choice lasts until reset. On the console, `ble scan` lists the PM5,
 `ble pm5 <address> (random)` (or `(public)`, as printed) chooses it, `ble pm5 off` lets it go, and
-`workout start rowing` starts a row.
+`workout start row` starts a row.
 
 A row records, each second, the distance since its start, speed, strokes a minute, the last
 stroke's power and heart rate, from the strap or else the PM5. A measurement that did not
@@ -192,7 +192,7 @@ arrive stays missing, and a PM5 at rest reads zero speed, rate and power. The ti
 watch's, from the start to the finish, rests included and pauses left out; this does not download
 the PM5's own workouts. A row takes more room a second in the same log as the other workouts, so
 less fits.
-`tools/wrist-fit.py` names its file `...-rowing-ID.fit`; `--dump-out FILE` also saves the raw
+`tools/wrist-fit.py` names its file `...-row-ID.fit`; `--dump-out FILE` also saves the raw
 log.
 
 Two commands test the watch without touching it. `press <up|down|back|select> [long]` hands
@@ -225,8 +225,8 @@ workout's receiver line names each band it tracked.
 `set face rail|horizon|swiss`, `set ground dark|white`, `set colours coral|distinct` and
 `set text normal|large` are the rows under `display`: `distinct` tells the places apart with
 red-green or blue-yellow colour blindness, and `large` makes words a size larger where they
-fit. `set running screens` lists a sport's screens in their order, then those hidden, `set
-running screens pace lap heart` shows those three in that order, and `set running screens
+fit. `set run screens` lists a sport's screens in their order, then those hidden, `set
+run screens pace lap heart` shows those three in that order, and `set run screens
 default` gives the sport its own again.
 
 `page dump`

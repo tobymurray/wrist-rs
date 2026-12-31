@@ -69,10 +69,11 @@ list-none-chosen = none chosen
 
 # The sports, as rows and as the headings of their settings.
 sport-cardio = cardio
-sport-running = running
+sport-running = run
+sport-walking = walk
 sport-squash = squash
 sport-volleyball = volleyball
-sport-rowing = rowing
+sport-rowing = row
 # The heading of the settings they all share.
 sport-every = every sport
 

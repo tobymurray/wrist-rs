@@ -80,7 +80,7 @@ fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
 #[test]
 fn a_file_is_named_by_its_sport_whatever_channels_it_has() {
     for (sport, sub_sport, file) in [
-        (15, 14, "2025-12-10-1720-rowing-00000001.fit"),
+        (15, 14, "2025-12-10-1720-row-00000001.fit"),
         (2, 0, "2025-12-10-1720-workout-00000001.fit"),
     ] {
         let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();

@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use wrist_display::glass::pages::{render, repaint};
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::Scheme;
-use wrist_display::glass::sheet::{Look, Side, EDGE, MARGIN, SMALL, STRIP};
+use wrist_display::glass::icons::Icon;
+use wrist_display::glass::sheet::{Look, Side, EDGE, LED, MARGIN, SMALL, STRIP};
 use wrist_display::glass::text::{strips, Across, Fill, Glass, Placed};
 use wrist_display::glass::{HEIGHT, WIDTH};
 use wrist_display::l10n::Locale;
@@ -35,6 +36,7 @@ pub fn check(what: &str, g: &Glass, look: Look) {
     let axis = if look.side == Side::Right { 208 } else { 32 };
     let edge = if look.side == Side::Right { strip.start - EDGE } else { strip.end + EDGE };
     let under = g.ground();
+    let arrow = g.lines().find(|l| l.text().starts_with(Icon::Under.char())).map(Placed::ink_rows);
     let mut boxes: Vec<(String, Boxed)> = Vec::new();
     for l in g.lines() {
         let what = format!("{what}: {:?}", l.text());
@@ -54,8 +56,8 @@ pub fn check(what: &str, g: &Glass, look: Look) {
         } else {
             assert!(apart(&columns, &strip), "{what}: {columns:?} is on the strip");
             let at = if look.side == Side::Right { columns.end } else { columns.start };
-            // A mark leads its text away from the edge on the left.
-            assert!(at == edge || look.side == Side::Left && at == edge + 30, "{what}: ends at {at}, not {edge}");
+            // A mark leads its text away from the edge on the left, and an arrow its heading.
+            assert!(at == edge || look.side == Side::Left && (at == edge + 30 || at == edge + LED && arrow.as_ref().is_some_and(|a| !apart(a, &rows))), "{what}: ends at {at}, not {edge}");
         }
         // It is all on one colour, the one its ink was picked for.
         let (mut on, mut whole) = (under, true);

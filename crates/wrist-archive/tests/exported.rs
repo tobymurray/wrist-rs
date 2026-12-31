@@ -82,6 +82,7 @@ fn profile(kind: Kind) -> (&'static str, &'static str) {
         Kind::Volleyball => ("volleyball", "generic"),
         Kind::Rowing => ("rowing", "indoor_rowing"),
         Kind::Running => ("running", "generic"),
+        Kind::Walking => ("walking", "generic"),
     }
 }
 

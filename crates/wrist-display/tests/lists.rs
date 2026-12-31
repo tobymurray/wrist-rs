@@ -135,7 +135,7 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
         let shown = all.map(|(page, rows, at)| compose_list(page, &rows, at, &values(tuning, WearOrientation::LeftWrist, true), LOOK).0);
         shown.map(|g| words(&g)).collect()
     };
-    assert_eq!(of(Page::SportPicker)[..3], [vec!["start", "cardio", "GPS on foot", "rowing", "running"], vec!["start", "running", "GPS on foot", "cardio", "squash"], vec!["start", "squash", "running", "volleyball"]]);
+    assert_eq!(of(Page::SportPicker)[..3], [vec!["start", "cardio", "GPS on foot", "row", "run"], vec!["start", "run", "GPS on foot", "cardio", "walk"], vec!["start", "walk", "GPS on foot", "run", "squash"]]);
     assert_eq!(of(Page::Utilities)[0], ["utilities", "alarms", "20:08", "settings", "Bluetooth"]);
     assert_eq!(of(Page::Settings)[0], ["settings", "GPS", "off", "about", "heart strap"]);
     assert_eq!(of(Page::SetUp(CARDIO))[0], ["cardio", "GPS", "on foot", "advanced", "heart strap"]);
@@ -144,7 +144,7 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
     assert_eq!(of(Page::Screens(Kind::Running))[1], ["screens", "lap", "2 of 7", "pace", "laps"]);
     // Two rows are not three.
     assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
-    assert_eq!(of(Page::SetUp(Scope::Sport(Kind::Rowing)))[0], ["rowing", "rower", "chosen", "screens", "heart strap"]);
+    assert_eq!(of(Page::SetUp(Scope::Sport(Kind::Rowing)))[0], ["row", "rower", "chosen", "screens", "heart strap"]);
     assert_eq!(of(Page::Advanced(CARDIO))[1], ["advanced", "band", "L1 and L5", "movement", "sky angle"]);
     assert_eq!(of(Page::Advanced(CARDIO))[2], ["advanced", "sky angle", "5 deg", "band", "min signal"]);
 }

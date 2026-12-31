@@ -38,7 +38,7 @@ fn runs() -> Vec<UnderWay> {
     let mut all = Vec::new();
     for (s, m) in [(0, 0), (59, 99), (60, 100), (605, 888), (1_431, 4_278), (3_599, 9_999), (3_600, 10_000), (12_345, 42_195), (36_000, 88_888), (86_399, 188_888)] {
         for (heart, route, paused) in [(true, true, false), (true, true, true), (false, true, false), (true, false, false), (false, false, false), (false, false, true)] {
-            for (pace, bpm, took_s) in [(Some(335), Some(152), [1; 3]), (Some(1_200), Some(88), [s; 3]), (None, None, [331; 3])] {
+            for (pace, bpm, took_s) in [(Some(335), Some(152), [1; 3]), (Some(1_800), Some(88), [s; 3]), (None, None, [331; 3])] {
                 let laps = Laps { marked: s / 300, began_s: 0, took_s, began_m: 0 };
                 let activity = Activity { heart, far: route, route, paused, laps: laps.marked > 0, ..RUNNING };
                 let far = Far { s, m: route.then_some(m) };
@@ -217,11 +217,11 @@ fn an_ended_workout_says_it_is_done() {
 fn a_start_page_is_a_list_of_two() {
     let ready = Ready { kind: Kind::Running, offer: Offer::Start, gps: Some(Gnss::Starting), strap: true, bpm: Some(72), unarchived: false, on_set_up: false };
     let of = |r| words(&compose_ready(&r, Look::new(Side::Right, &EN_GB)).0);
-    assert_eq!(of(ready), ["running", "start", "finding GPS", "72 bpm", "set up"]);
-    assert_eq!(of(Ready { unarchived: true, ..ready }), ["running", "start", "finding GPS", "archive failed", "set up"]);
+    assert_eq!(of(ready), ["run", "start", "finding GPS", "72 bpm", "set up"]);
+    assert_eq!(of(Ready { unarchived: true, ..ready }), ["run", "start", "finding GPS", "archive failed", "set up"]);
     let marked = Ready { on_set_up: true, ..ready };
-    assert_eq!(of(marked), ["running", "set up", "start"]);
-    assert_eq!(of(Ready { offer: Offer::Not(Refusal::Clock), ..marked }), ["running", "set up", "not yet"]);
+    assert_eq!(of(marked), ["run", "set up", "start"]);
+    assert_eq!(of(Ready { offer: Offer::Not(Refusal::Clock), ..marked }), ["run", "set up", "not yet"]);
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn a_route_keeps_clear_of_what_is_around_it() {
 #[test]
 fn the_menu_opens_over_the_screen_and_closes_by_itself() {
     let open = UnderWay { visit: on(RUNNING, HEART, Some(1)), ..run() };
-    assert_eq!(read(&open), ["running", "pause", "23:51  4.27 km", "keep going", "finish"]);
+    assert_eq!(read(&open), ["run", "pause", "23:51  4.27 km", "keep going", "finish"]);
     assert_eq!(read(&UnderWay { now_ms: NOW + MENU_WAITS_MS, ..open }), ["zone 4", "152", "bpm"]);
     let paused = Activity { paused: true, ..RUNNING };
     assert_eq!(read(&UnderWay { activity: paused, visit: on(paused, RUN, Some(0)), ..run() }), ["paused", "resume", "23:51  4.27 km", "finish"]);

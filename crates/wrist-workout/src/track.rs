@@ -15,7 +15,7 @@ pub fn metres_between(from: (i32, i32), to: (i32, i32)) -> f64 {
     2.0 * EARTH_RADIUS_M * libm::asin(libm::sqrt(h.min(1.0)))
 }
 
-/// The metres of a lap a run marks by itself.
+/// The metres of a lap a sport marks by itself.
 pub const AUTO_LAP_M: u32 = 1_000;
 
 /// Seconds the pace is over.
@@ -25,7 +25,7 @@ const PACE_FROM_S: u32 = 5;
 /// Seconds without a position after which there is no pace.
 const PACE_HOLDS_S: u32 = 3;
 /// A slower pace than this is standing about.
-const SLOWEST_S_KM: u32 = 1_200;
+const SLOWEST_S_KM: u32 = 1_800;
 /// The shortest distance an average pace is given over.
 const AVERAGE_FROM_M: u32 = 100;
 /// What the pace is rounded to: GPS knows it no better.
@@ -124,6 +124,19 @@ mod tests {
     fn north(m: f64) -> Option<(i32, i32)> {
         #[allow(clippy::cast_possible_truncation, reason = "a few kilometres")]
         Some((450_000_000 + (m / (EARTH_RADIUS_M * 1e-7_f64.to_radians())) as i32, -750_000_000))
+    }
+
+    #[test]
+    fn a_slow_walk_has_a_pace() {
+        let mut t = Track::default();
+        for s in 0..=60 {
+            t.record(s, north(f64::from(s) * 0.75));
+        }
+        assert!(
+            t.pace_s_km(60).is_some_and(|p| (1_325..=1_345).contains(&p)),
+            "{:?}",
+            t.pace_s_km(60)
+        );
     }
 
     #[test]

@@ -199,8 +199,8 @@ fn a_list_of_screens_the_sport_has_not_costs_nothing_else() {
         let mut p = preference(1);
         p.tuning.apply(Change::Screens(Kind::Cardio, Chosen::named(Kind::Cardio, ["clock", "lap"].into_iter()).unwrap()));
         save(&mut s, &mut f, p).unwrap();
-        assert_eq!(f.raw(0, 3).unwrap()[2], 0x26, "Cardio's");
-        rewrite(&mut f, 0, 0, |b| b[50..54].copy_from_slice(&list));
+        assert_eq!(f.raw(0, 3).unwrap()[4], 0x26, "Cardio's");
+        rewrite(&mut f, 0, 0, |b| b[52..56].copy_from_slice(&list));
         let s = recover(&mut f);
         assert_eq!((s.damaged(), s.value().strap), (0, p.strap));
         assert_eq!(s.value().tuning.value(Scope::Sport(Kind::Cardio), Setting::Horizon), p.tuning.value(Scope::Sport(Kind::Cardio), Setting::Horizon));
@@ -291,18 +291,19 @@ fn golden_record_has_a_stable_byte_envelope() {
     tuning.apply(Change::Set(Scope::Sport(Kind::Cardio), Setting::Horizon, 0));
     tuning.apply(Change::Screens(Kind::Cardio, Chosen::named(Kind::Cardio, ["clock", "lap"].into_iter()).unwrap()));
     save(&mut s, &mut f, Preferences { radio: true, tuning, ..Preferences::default() }).unwrap();
-    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(f.raw(0, 1).unwrap(), b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     // GPS on for every sport, and the horizon's first choice for Cardio; then Cardio's
     // screens, its clock (6) and its lap (2).
     assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    assert_eq!(f.raw(0, 3).unwrap(), b"\x00\x00\x26\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 3).unwrap(), b"\x00\x00\x00\x00\x26\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(f.raw(0, 4).unwrap(), &[0; 16]);
-    let crc = crc32(&[0, 1, 2, 3, 4].map(|q| *f.raw(0, q).unwrap()).concat());
+    assert_eq!(f.raw(0, 5).unwrap(), &[0; 16]);
+    let crc = crc32(&[0, 1, 2, 3, 4, 5].map(|q| *f.raw(0, q).unwrap()).concat());
     let mut tail = *b"SETDONE!\0\0\0\0\0\0\0\0";
     tail[8..12].copy_from_slice(&crc.to_le_bytes());
     tail[12..].copy_from_slice(&(!crc).to_le_bytes());
-    assert_eq!(f.raw(0, 5).unwrap(), &tail);
+    assert_eq!(f.raw(0, 6).unwrap(), &tail);
 }
 
 #[test]
@@ -472,10 +473,10 @@ fn a_saved_choice_is_still_the_one_it_was() {
     let mut places = Setting::ALL;
     places.sort_by_key(|s| *s as usize);
     let words: Vec<_> = places.iter().map(|s| s.definition().choices.iter().map(|c| c.word).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!((VERSION, words.join("; ").as_str()), (6, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220; rail horizon swiss; dark white; coral distinct; normal large"));
+    assert_eq!((VERSION, words.join("; ").as_str()), (7, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220; rail horizon swiss; dark white; coral distinct; normal large"));
     let mut sports = Kind::ALL.map(|k| (k as usize, k.word()));
     sports.sort_unstable();
-    assert_eq!(sports, [(0, "cardio"), (1, "running"), (2, "squash"), (3, "volleyball"), (4, "rowing")]);
+    assert_eq!(sports, [(0, "cardio"), (1, "run"), (2, "squash"), (3, "volleyball"), (4, "row"), (5, "walk")]);
     let mut screens: Vec<_> = Kind::ALL.iter().flat_map(|&k| Activity::screens(k)).map(|&id| (id.0, screen_word(id))).collect();
     screens.sort_unstable();
     screens.dedup();
