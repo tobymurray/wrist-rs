@@ -1557,7 +1557,7 @@ async fn show(
         pages::repaint(fb, scene, before, columns);
         cost.render.add(c);
         glass::note_max(&glass::MAX_RENDER_US, elapsed_us(t));
-        embassy_futures::yield_now().await;
+        give_way().await;
     }
     let start = glass::now_ms();
     let sending = Instant::now();
@@ -1573,6 +1573,13 @@ async fn show(
     glass::LAST_FRAME_MS.store(ms, Ordering::Relaxed);
     glass::note_max(&glass::MAX_FRAME_MS, ms);
     Some(sending)
+}
+
+/// Lets in every task woken so far. Twice: `embassy_executor`'s run queue polls the last woken first, so after one yield the
+/// caller's next step runs ahead of them.
+async fn give_way() {
+    embassy_futures::yield_now().await;
+    embassy_futures::yield_now().await;
 }
 
 fn elapsed_us(t: Instant) -> u32 {
