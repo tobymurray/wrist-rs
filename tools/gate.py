@@ -288,6 +288,36 @@ def checked(text):
     return (int(m[1]), int(m[2])) if m else None
 
 
+def face_worn(text):
+    """Step 7: the face `set` says is worn, or None."""
+    m = re.search(r'^\[set\] face (\w+),', text, re.M)
+    return m[1] if m else None
+
+
+def noon_free(text):
+    """Step 7: whether `alarm` answered, with none on at 12:00, ringing or missed, which would be over the dial."""
+    return '(BKP4R ' in text and not re.search(r'^\[alarm\] 12:00 on|ringing|one missed', text, re.M)
+
+
+def clock(text):
+    """The hour and minute `time` reads, as HH:MM, or None."""
+    m = re.search(r'^\s*calendar set.*\b(\d\d:\d\d):\d\d\b', text, re.M)
+    return m[1] if m else None
+
+
+def turned_noon(swiss, armed, text):
+    """Step 7: whether `page` showed the Swiss face, no alarm ringing, before 12:00 and after it, the probe armed across it."""
+    return (face_worn(swiss) == 'swiss' and '[alarm] ringing' not in swiss and '[glass] page face' in swiss
+            and 'executor-latency probe armed' in armed and clock(armed) == '11:59'
+            and '[glass] page face' in text and 'armed until' in text and clock(text) == '12:00')
+
+
+def lateness(text):
+    """Step 7: the longest `page` says the executor was late, in ms, and its times over 5 ms, or None."""
+    m = re.search(r'executor late by at most ([\d.]+) ms at \d+ ms, over 5 ms (\d+) times', text)
+    return (float(m[1]), int(m[2])) if m else None
+
+
 def fit_problem(data):
     """Why `data` is not a whole FIT file, or None."""
     if len(data) < 14 or data[8:12] != b'.FIT':
@@ -814,12 +844,10 @@ class Gate:
             for line in re.findall(r'^\[mod\].*$', text, re.M):
                 self.log('    ' + line.strip())
             self.ask(7, 'the module records above are this watch\'s (saved in step7-modules.txt)?')
-        self.cmd('page lag 10', 1)
-        time.sleep(11)
-        text = self.cmd('page', 3)
-        self.save('step7-page.txt', text)
-        late = re.search(r'executor late by at most ([\d.]+) ms', text)
-        self.check(7, bool(late) and float(late[1]) <= 5, f'executor late by at most {late[1] if late else "?"} ms')
+        # The dearest frame is the dial at 12:00 (`a_dial_is_repainted_in_narrower_strips`); `page` clears the maxima.
+        worn = face_worn(self.cmd('set', 3))
+        if self.check(7, worn is not None and noon_free(self.cmd('alarm', 3)), 'the face worn is read, and no alarm is on at 12:00, ringing or missed'):
+            self.noon_on_swiss(worn)
         text = self.cmd('page bus', 2)
         self.save('step7-bus.txt', text)
         self.check(7, 'keeps the data window' in text and bool(re.search(r'\[bus\] frames \d+, failed 0\b', text)),
@@ -836,6 +864,26 @@ class Gate:
         self.check(7, rang is not None, f'`haptic stop` ended the alarm after {rang} ms, PF2 low'
                    if rang is not None else '`haptic stop` ended the alarm, PF2 low')
         self.ask(7, 'buzzes on the wrist, about two a second, then they stopped?')
+
+    def noon_on_swiss(self, worn):
+        try:
+            swiss = self.cmd(f'set face swiss;time set {time.strftime("%Y-%m-%d")} 11:59:45;page', 3)
+            armed = self.cmd('page lag 30;time', 3)
+            time.sleep(15)
+            text = self.cmd('page;time', 3)
+        finally:
+            try:
+                rc, out = self.tool('wrist-time.py')
+            finally:
+                back = self.cmd(f'set face {worn}', 3)
+        self.save('step7-page.txt', '\n--- then ---\n'.join([swiss, armed, text]))
+        late = lateness(text)
+        self.check(7, turned_noon(swiss, armed, text), 'the Swiss face was worn and the probe running as 12:00 came')
+        self.check(7, late is not None and late[0] <= 5 and late[1] == 0,
+                   f'executor late by at most {late[0]} ms, over 5 ms {late[1]} times' if late else 'executor late by at most ? ms')
+        self.check(7, face_worn(back) == worn, f'the face put back to {worn}')
+        self.check(7, rc == 0 and '[rtc] set' in out and bool(re.search(r'\[rtc\] zone .*change\(s\) kept', out)),
+                   'the clock and the zone put back with wrist-time.py')
 
     def step8(self):
         import serial
