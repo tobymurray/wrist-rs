@@ -65,9 +65,9 @@ fn every_file_reads_back_under_its_name() {
     let (files, _) = r.files();
     let want: BTreeMap<String, Vec<u8>> = [
         ("2026-12-23-1531-volleyball-00000001.fit", 1),
-        ("2026-12-23-1532-rowing-00000002.fit", 2),
+        ("2026-12-23-1532-row-00000002.fit", 2),
         ("2026-12-23-1533-volleyball-00000003.fit", 3),
-        ("2026-12-23-1534-rowing-00000004.fit", 4),
+        ("2026-12-23-1534-row-00000004.fit", 4),
         ("2026-12-23-1535-volleyball-00000005.fit", 5),
     ]
     .into_iter()
@@ -102,7 +102,7 @@ fn a_workout_in_two_records_is_one_file_the_newer() {
     let (files, _) = r.files();
     let want: BTreeMap<String, Vec<u8>> = [
         ("2026-12-23-1531-volleyball-00000001.fit".into(), file(1, 6000)),
-        ("2026-12-23-1532-rowing-00000002.fit".into(), file(2, 9000)),
+        ("2026-12-23-1532-row-00000002.fit".into(), file(2, 9000)),
     ]
     .into();
     assert!(files == want, "{:?}", files.keys());

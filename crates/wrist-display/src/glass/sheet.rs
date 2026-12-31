@@ -32,6 +32,8 @@ const H: i32 = HEIGHT as i32;
 pub const STRIP: i32 = 52;
 /// From the strip to the text's edge.
 pub const EDGE: i32 = 14;
+/// From the text's edge to a heading led by an arrow, with the strip on the left.
+pub const LED: i32 = 6;
 /// From the strip's inner side to the middle of all it holds: the glass narrows at its head and
 /// foot, so its own middle would be off to one side there.
 pub const AXIS: i32 = 20;
@@ -324,21 +326,28 @@ impl<'a> Sheet<'a> {
     }
 
     /// The heading `f` pushes, on the text's edge, after an arrow where a page is under this one
-    /// ([`Look::under`]): with the strip on the left, the arrow goes between the two.
+    /// ([`Look::under`]): with the strip on the left, the arrow goes between the two and
+    /// the heading [`LED`] past the edge, as the round edge leaves the arrow no room to be further.
     pub fn headed(&mut self, font: Font, baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
         self.put_headed(font, baseline, paint, &pushed(f));
     }
 
     fn put_headed(&mut self, font: Font, baseline: i32, paint: Paint, line: &Pushed) {
-        /// From the text's ink to the arrow's middle, and that over the baseline, whatever the letters.
-        const BESIDE: i32 = 10;
+        /// From the text's ink to the arrow's middle, far enough that the two are not read as one
+        /// word, and that over the baseline, whatever the letters.
+        const BESIDE: i32 = 14;
         const OVER: i32 = 7;
-        let across = self.edge();
+        /// The furthest left the round edge leaves the arrow's middle: a long heading is nearer it.
+        const LEAST: i32 = 58;
+        let mut across = self.edge();
         if self.look.under {
             let wide = ink_width(&font, &line.0);
             let x = match across {
-                Across::From(x) => x - BESIDE + 2,
-                Across::To(x) => x - wide - BESIDE,
+                Across::From(x) => {
+                    across = Across::From(x + LED);
+                    x + LED - BESIDE
+                }
+                Across::To(x) => (x - wide - BESIDE).max(LEAST),
                 Across::Middle(_) => 0,
             };
             self.icon(Icon::Under, (x, baseline - OVER), paint);

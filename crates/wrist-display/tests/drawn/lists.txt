@@ -8,237 +8,290 @@ Horizon 1: c7f410a7add33ba0
 Horizon 2: a6f15c7545beb9c6
 Horizon 3: 20d433f2c9985d2d
 Horizon 4: 31f24640a030904b
-Left Advanced(Every) ResetGps(Every), GPS on foot: 2a8fdc8569ba3bdf
-Left Advanced(Every) ResetGps(Every), as supplied: 762a0821b93e40fc
-Left Advanced(Every) Setting(Every, Band), GPS on foot: bee98fa9c349ad43
-Left Advanced(Every) Setting(Every, Band), as supplied: bee98fa9c349ad43
-Left Advanced(Every) Setting(Every, Horizon), GPS on foot: 687b37e1320500aa
-Left Advanced(Every) Setting(Every, Horizon), as supplied: 687b37e1320500aa
-Left Advanced(Every) Setting(Every, Movement), GPS on foot: e3bf002d22b39ab3
-Left Advanced(Every) Setting(Every, Movement), as supplied: e3bf002d22b39ab3
-Left Advanced(Every) Setting(Every, Signal), GPS on foot: 5f8118c61e27436d
-Left Advanced(Every) Setting(Every, Signal), as supplied: 5f8118c61e27436d
-Left Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), GPS on foot: fb71dcd7dc02a82d
-Left Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), as supplied: fb71dcd7dc02a82d
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), GPS on foot: e9e6c35edbae675f
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), as supplied: e9e6c35edbae675f
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), GPS on foot: eb3c6d19dc75ddf4
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), as supplied: eb3c6d19dc75ddf4
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), GPS on foot: 5feea0a3624ff67a
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), as supplied: 5feea0a3624ff67a
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), GPS on foot: 631cbd41af2fe80c
-Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), as supplied: 631cbd41af2fe80c
-Left Advanced(Sport(Running)) ResetGps(Sport(Running)), GPS on foot: fb71dcd7dc02a82d
-Left Advanced(Sport(Running)) ResetGps(Sport(Running)), as supplied: fb71dcd7dc02a82d
-Left Advanced(Sport(Running)) Setting(Sport(Running), Band), GPS on foot: e9e6c35edbae675f
-Left Advanced(Sport(Running)) Setting(Sport(Running), Band), as supplied: e9e6c35edbae675f
-Left Advanced(Sport(Running)) Setting(Sport(Running), Horizon), GPS on foot: eb3c6d19dc75ddf4
-Left Advanced(Sport(Running)) Setting(Sport(Running), Horizon), as supplied: eb3c6d19dc75ddf4
-Left Advanced(Sport(Running)) Setting(Sport(Running), Movement), GPS on foot: 5feea0a3624ff67a
-Left Advanced(Sport(Running)) Setting(Sport(Running), Movement), as supplied: 5feea0a3624ff67a
-Left Advanced(Sport(Running)) Setting(Sport(Running), Signal), GPS on foot: 631cbd41af2fe80c
-Left Advanced(Sport(Running)) Setting(Sport(Running), Signal), as supplied: 631cbd41af2fe80c
-Left Display Setting(Every, Colours), as supplied: 6f39b9cbc2874768
-Left Display Setting(Every, Face), as supplied: 7aa72601060cbd38
-Left Display Setting(Every, Ground), as supplied: 8028b9b044b6d79a
-Left Display Setting(Every, Text), as supplied: 2b645fed0f5bc24d
-Left Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Earlier), as supplied: b44b13740cb7d2fe
-Left Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Hide), as supplied: 01c66737e270de5d
-Left Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Later), as supplied: 5df991a8835ad2a5
-Left Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Earlier), as supplied: dff1c3ecfb52ff6f
-Left Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Hide), as supplied: 997c17c763c1a00c
-Left Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Later), as supplied: b8c599810231d024
-Left Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Earlier), as supplied: e242b2b607745c67
-Left Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Hide), as supplied: bbc208a569b1a8ec
-Left Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Later), as supplied: fb63338481b569b4
-Left Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Earlier), as supplied: b680a6a6bcb5ec68
-Left Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Hide), as supplied: fbf106472c62226f
-Left Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Later), as supplied: c8367b751de2eb5b
-Left Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Earlier), as supplied: f6f3977ed4479fdf
-Left Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Hide), as supplied: e5b0ed69aa33b624
-Left Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Later), as supplied: 5a080402f64cfa24
-Left Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Earlier), as supplied: 9863513c9ce65c22
-Left Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Hide), as supplied: ec27546b8fc40731
-Left Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Later), as supplied: 1f5d646abc87e979
-Left Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Earlier), as supplied: dff1c3ecfb52ff6f
-Left Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Hide), as supplied: 997c17c763c1a00c
-Left Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Later), as supplied: b8c599810231d024
-Left Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Earlier), as supplied: 5a0dfe2fa1efd876
-Left Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Hide), as supplied: d87e050c9dd09765
-Left Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Later), as supplied: bb6f5cf904ddab6d
-Left Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Earlier), as supplied: d4b6d49a7a2baf4f
-Left Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Hide), as supplied: d6c0270151ed3b94
-Left Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Later), as supplied: f5cb943f64e2e3fc
-Left Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Earlier), as supplied: a7668fa1df85fc7e
-Left Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Hide), as supplied: 184fe3984526d7ed
-Left Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Later), as supplied: 7bdc611dcece5f55
-Left Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Earlier), as supplied: b680a6a6bcb5ec68
-Left Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Hide), as supplied: fbf106472c62226f
-Left Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Later), as supplied: c8367b751de2eb5b
-Left Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Earlier), as supplied: f6f3977ed4479fdf
-Left Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Hide), as supplied: e5b0ed69aa33b624
-Left Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Later), as supplied: 5a080402f64cfa24
-Left Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Earlier), as supplied: 7013436155dae010
-Left Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Hide), as supplied: 37e2c773f773a02b
-Left Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Later), as supplied: 141ea52085437e5b
-Left Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Earlier), as supplied: 09cf20de0433e463
-Left Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Hide), as supplied: a635f2238564f8a0
-Left Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Later), as supplied: fea0d857bff47a78
-Left Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Earlier), as supplied: fccdb1563233aa3c
-Left Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Hide), as supplied: b2881968430e4e47
-Left Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Later), as supplied: 2bc532909198e097
-Left Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Earlier), as supplied: 495e821d0cfa2bbb
-Left Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Hide), as supplied: afe7de5a7f340470
-Left Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Later), as supplied: bea482c7a4062510
-Left Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Earlier), as supplied: 919ef766504de0d0
-Left Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Hide), as supplied: f85aee9ea74e3a1f
-Left Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Later), as supplied: bf0fd7b824928d63
-Left Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Earlier), as supplied: 5b0e41153c927e32
-Left Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Hide), as supplied: 5f67e320b1d48d89
-Left Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Later), as supplied: c0fcf54c28afcee9
-Left Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Earlier), as supplied: abecf86ea7251549
-Left Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Hide), as supplied: cf523ffc8832959e
-Left Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Later), as supplied: f1f98a4692282f7a
-Left Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Earlier), as supplied: 164db0421001bec5
-Left Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Hide), as supplied: f0dc59b69ac6637a
-Left Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Later), as supplied: f8f33a5d2b2c44a6
-Left Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Earlier), as supplied: b4487e56e103703e
-Left Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Hide), as supplied: 472536ce7dbaf5dd
-Left Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Later), as supplied: f479d050b77ac80d
-Left Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Earlier), as supplied: 1e6f2b792f7afc26
-Left Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Hide), as supplied: cee6363f3b62c09d
-Left Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Later), as supplied: 1037388df3429c5d
-Left Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Earlier), as supplied: c5c3188cbbf482a8
-Left Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Hide), as supplied: ab4ea30807089447
-Left Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Later), as supplied: 336ad0edb8186523
-Left Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Earlier), as supplied: 164db0421001bec5
-Left Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Hide), as supplied: f0dc59b69ac6637a
-Left Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Later), as supplied: f8f33a5d2b2c44a6
-Left Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Earlier), as supplied: b4487e56e103703e
-Left Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Hide), as supplied: 472536ce7dbaf5dd
-Left Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Later), as supplied: f479d050b77ac80d
-Left Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Earlier), as supplied: 1e6f2b792f7afc26
-Left Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Hide), as supplied: cee6363f3b62c09d
-Left Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Later), as supplied: 1037388df3429c5d
-Left Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Earlier), as supplied: c5c3188cbbf482a8
-Left Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Hide), as supplied: ab4ea30807089447
-Left Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Later), as supplied: 336ad0edb8186523
-Left Screens(Cardio) ResetScreens(Cardio), as supplied: 8ce8f737696ddd33
-Left Screens(Cardio) Screen(Cardio, ScreenId(1)), as supplied: 82b55837dc5f3e7d
-Left Screens(Cardio) Screen(Cardio, ScreenId(2)), as supplied: edaadf4774218b07
-Left Screens(Cardio) Screen(Cardio, ScreenId(5)), as supplied: e020459af10bace9
-Left Screens(Cardio) Screen(Cardio, ScreenId(6)), as supplied: 5a2f142f93d6f45b
-Left Screens(Cardio) Screen(Cardio, ScreenId(7)), as supplied: abd0d037816395d0
-Left Screens(Cardio) Screen(Cardio, ScreenId(8)), as supplied: e5537644522c2239
-Left Screens(Rowing) ResetScreens(Rowing), as supplied: 4e33a702adc29611
-Left Screens(Rowing) Screen(Rowing, ScreenId(2)), as supplied: 4d69a0f4ec1dd3c9
-Left Screens(Rowing) Screen(Rowing, ScreenId(3)), as supplied: 3b85be2c721afffe
-Left Screens(Rowing) Screen(Rowing, ScreenId(4)), as supplied: d3973a8f480f4ab8
-Left Screens(Rowing) Screen(Rowing, ScreenId(5)), as supplied: 78fd94f13f0f26cb
-Left Screens(Rowing) Screen(Rowing, ScreenId(6)), as supplied: 8449e3b999e28270
-Left Screens(Rowing) Screen(Rowing, ScreenId(7)), as supplied: 8738bc008fd8251f
-Left Screens(Running) ResetScreens(Running), as supplied: d8fbde3eb2127961
-Left Screens(Running) Screen(Running, ScreenId(2)), as supplied: 083c3bb89ebd664a
-Left Screens(Running) Screen(Running, ScreenId(3)), as supplied: 3fe928682101ecc3
-Left Screens(Running) Screen(Running, ScreenId(4)), as supplied: 1495ac811365babf
-Left Screens(Running) Screen(Running, ScreenId(5)), as supplied: ab4de07d8d63696a
-Left Screens(Running) Screen(Running, ScreenId(6)), as supplied: 3749c61b648c9cf3
-Left Screens(Running) Screen(Running, ScreenId(7)), as supplied: 420110467fe86b22
-Left Screens(Running) Screen(Running, ScreenId(8)), as supplied: ae8a76d9a25f09f2
-Left Screens(Squash) ResetScreens(Squash), as supplied: eb3a8d52310b2f47
-Left Screens(Squash) Screen(Squash, ScreenId(1)), as supplied: 5fac9d0f33062e52
-Left Screens(Squash) Screen(Squash, ScreenId(2)), as supplied: 7e28937f4ce5b7fa
-Left Screens(Squash) Screen(Squash, ScreenId(6)), as supplied: 041772cef6f10daa
-Left Screens(Squash) Screen(Squash, ScreenId(7)), as supplied: e96199945c7e34e8
-Left Screens(Volleyball) ResetScreens(Volleyball), as supplied: eb3a8d52310b2f47
-Left Screens(Volleyball) Screen(Volleyball, ScreenId(1)), as supplied: 5fac9d0f33062e52
-Left Screens(Volleyball) Screen(Volleyball, ScreenId(2)), as supplied: 7e28937f4ce5b7fa
-Left Screens(Volleyball) Screen(Volleyball, ScreenId(6)), as supplied: 041772cef6f10daa
-Left Screens(Volleyball) Screen(Volleyball, ScreenId(7)), as supplied: e96199945c7e34e8
-Left SetUp(Every) Mode(Every), GPS on foot: 71aaa286becfad97
-Left SetUp(Every) Mode(Every), as supplied: 1a0d5a48ea86b5ff
-Left SetUp(Every) Open(Advanced(Every)), GPS on foot: 56817a1f04ef8b68
-Left SetUp(Every) Open(Advanced(Every)), as supplied: 56817a1f04ef8b68
-Left SetUp(Sport(Cardio)) Mode(Sport(Cardio)), GPS on foot: c8f87e40bef88956
-Left SetUp(Sport(Cardio)) Mode(Sport(Cardio)), as supplied: f9605936d4bdcf7e
-Left SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), GPS on foot: 1522d20d672f1445
-Left SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), as supplied: 1522d20d672f1445
-Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 6255fe3713250747
-Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: b0173d9c0c1a3c1b
-Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 6255fe3713250747
-Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: b0173d9c0c1a3c1b
-Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: 589dc4528cb23163
-Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: 602773a85962f76c
-Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: 589dc4528cb23163
-Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: 602773a85962f76c
-Left SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: d77e8ee6ea658f25
-Left SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: d77e8ee6ea658f25
-Left SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 06fa451793dcfd86
-Left SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 06fa451793dcfd86
-Left SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: 2c5ad9dfb6c1cc19
-Left SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: 2c5ad9dfb6c1cc19
-Left SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: fa685eb174f6854e
-Left SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: fa685eb174f6854e
-Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 36a657486149934d
-Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 36a657486149934d
-Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 0ab1d40891050b53
-Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 13ac53fa65f8e7ff
-Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 0ab1d40891050b53
-Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 13ac53fa65f8e7ff
-Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 466a8e04868c59ab
-Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: c3b0ffbd944b34b4
-Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 466a8e04868c59ab
-Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: c3b0ffbd944b34b4
-Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 048e8cafba5b8dc7
-Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 048e8cafba5b8dc7
-Left SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: 6ec93ba4059ede07
-Left SetUp(Sport(Squash)) Open(Screens(Squash)), as supplied: 6ec93ba4059ede07
-Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 29e55dbbcd1b8757
-Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 29e55dbbcd1b8757
-Left SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: 836287d8e6a49757
-Left SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: 836287d8e6a49757
-Left Settings Open(About), GPS on foot: 0b8380e8ed2628f6
-Left Settings Open(About), GPS on foot: 4e8db5b778bb96ef
-Left Settings Open(About), as supplied: 0b8380e8ed2628f6
-Left Settings Open(About), as supplied: 4e8db5b778bb96ef
-Left Settings Open(Display), GPS on foot: 95c9928f11803119
-Left Settings Open(Display), GPS on foot: c1b1eb0f6bd7929a
-Left Settings Open(Display), as supplied: 95c9928f11803119
-Left Settings Open(Display), as supplied: c1b1eb0f6bd7929a
-Left Settings Open(Edit(Every, MaxHeart)), GPS on foot: 57b97a2118556a6c
-Left Settings Open(Edit(Every, MaxHeart)), GPS on foot: dfa69a20d17df790
-Left Settings Open(Edit(Every, MaxHeart)), as supplied: 57b97a2118556a6c
-Left Settings Open(Edit(Every, MaxHeart)), as supplied: dfa69a20d17df790
-Left Settings Open(Picker(HeartRate)), GPS on foot: 376a94d6ee012eb8
-Left Settings Open(Picker(HeartRate)), GPS on foot: e4f044d1aa184805
-Left Settings Open(Picker(HeartRate)), as supplied: 376a94d6ee012eb8
-Left Settings Open(Picker(HeartRate)), as supplied: e4f044d1aa184805
-Left Settings Open(Picker(Rower)), GPS on foot: 0252fd99dca8e174
-Left Settings Open(Picker(Rower)), GPS on foot: 81ec6455575ee119
-Left Settings Open(Picker(Rower)), as supplied: 0252fd99dca8e174
-Left Settings Open(Picker(Rower)), as supplied: 81ec6455575ee119
-Left Settings Open(SetUp(Every)), GPS on foot: 8d66f7d1343e9949
-Left Settings Open(SetUp(Every)), as supplied: 77375c9ad5b9ef69
-Left Settings Open(System), GPS on foot: b26efce5c81c4442
-Left Settings Open(System), GPS on foot: f45e0c57f7cfe6d8
-Left Settings Open(System), as supplied: b26efce5c81c4442
-Left Settings Open(System), as supplied: f45e0c57f7cfe6d8
-Left SportPicker Sport(Cardio), GPS on foot: a2cc3e9d2c386120
-Left SportPicker Sport(Cardio), as supplied: feb07f551d2df5b0
-Left SportPicker Sport(Rowing), GPS on foot: 810833861a295428
-Left SportPicker Sport(Rowing), as supplied: 810833861a295428
-Left SportPicker Sport(Running), GPS on foot: 48a797e0813bea48
-Left SportPicker Sport(Running), as supplied: 48a797e0813bea48
-Left SportPicker Sport(Squash), GPS on foot: db466c695ecd4db7
-Left SportPicker Sport(Squash), as supplied: db466c695ecd4db7
-Left SportPicker Sport(Volleyball), GPS on foot: 4dd2118b55498594
-Left SportPicker Sport(Volleyball), as supplied: 4dd2118b55498594
-Left Utilities Open(AlarmEditor), GPS on foot: b07e7bd36f9374ea
-Left Utilities Open(AlarmEditor), as supplied: b07e7bd36f9374ea
-Left Utilities Open(Bluetooth), GPS on foot: 9e45347b5ddf48ad
-Left Utilities Open(Bluetooth), as supplied: 9e45347b5ddf48ad
-Left Utilities Open(Settings), GPS on foot: df0261d0b0a6c81a
-Left Utilities Open(Settings), as supplied: df0261d0b0a6c81a
+Left Advanced(Every) ResetGps(Every), GPS on foot: a72bba4b76f2d367
+Left Advanced(Every) ResetGps(Every), as supplied: e8272c296f8a70e4
+Left Advanced(Every) Setting(Every, Band), GPS on foot: d673865bb6b485bb
+Left Advanced(Every) Setting(Every, Band), as supplied: d673865bb6b485bb
+Left Advanced(Every) Setting(Every, Horizon), GPS on foot: 12dfa928c02e6292
+Left Advanced(Every) Setting(Every, Horizon), as supplied: 12dfa928c02e6292
+Left Advanced(Every) Setting(Every, Movement), GPS on foot: d62abcebcd817f2b
+Left Advanced(Every) Setting(Every, Movement), as supplied: d62abcebcd817f2b
+Left Advanced(Every) Setting(Every, Signal), GPS on foot: 483f33c9e69123f5
+Left Advanced(Every) Setting(Every, Signal), as supplied: 483f33c9e69123f5
+Left Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), GPS on foot: 729fc6da82da746d
+Left Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), as supplied: 729fc6da82da746d
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), GPS on foot: f65ae46bb650e99f
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), as supplied: f65ae46bb650e99f
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), GPS on foot: d4cb10e63e110434
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), as supplied: d4cb10e63e110434
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), GPS on foot: 7447958057a33aba
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), as supplied: 7447958057a33aba
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), GPS on foot: b9061f46ad514e4c
+Left Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), as supplied: b9061f46ad514e4c
+Left Advanced(Sport(Running)) ResetGps(Sport(Running)), GPS on foot: 729fc6da82da746d
+Left Advanced(Sport(Running)) ResetGps(Sport(Running)), as supplied: 729fc6da82da746d
+Left Advanced(Sport(Running)) Setting(Sport(Running), Band), GPS on foot: f65ae46bb650e99f
+Left Advanced(Sport(Running)) Setting(Sport(Running), Band), as supplied: f65ae46bb650e99f
+Left Advanced(Sport(Running)) Setting(Sport(Running), Horizon), GPS on foot: d4cb10e63e110434
+Left Advanced(Sport(Running)) Setting(Sport(Running), Horizon), as supplied: d4cb10e63e110434
+Left Advanced(Sport(Running)) Setting(Sport(Running), Movement), GPS on foot: 7447958057a33aba
+Left Advanced(Sport(Running)) Setting(Sport(Running), Movement), as supplied: 7447958057a33aba
+Left Advanced(Sport(Running)) Setting(Sport(Running), Signal), GPS on foot: b9061f46ad514e4c
+Left Advanced(Sport(Running)) Setting(Sport(Running), Signal), as supplied: b9061f46ad514e4c
+Left Advanced(Sport(Walking)) ResetGps(Sport(Walking)), GPS on foot: 729fc6da82da746d
+Left Advanced(Sport(Walking)) ResetGps(Sport(Walking)), as supplied: 729fc6da82da746d
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Band), GPS on foot: f65ae46bb650e99f
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Band), as supplied: f65ae46bb650e99f
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Horizon), GPS on foot: d4cb10e63e110434
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Horizon), as supplied: d4cb10e63e110434
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Movement), GPS on foot: 7447958057a33aba
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Movement), as supplied: 7447958057a33aba
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Signal), GPS on foot: b9061f46ad514e4c
+Left Advanced(Sport(Walking)) Setting(Sport(Walking), Signal), as supplied: b9061f46ad514e4c
+Left Display Setting(Every, Colours), as supplied: 7ad447e9cd2caa5c
+Left Display Setting(Every, Face), as supplied: e83f8c961de90ea4
+Left Display Setting(Every, Ground), as supplied: 7b38cc2d98738d0e
+Left Display Setting(Every, Text), as supplied: d5f2fa68517d7911
+Left Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Earlier), as supplied: f3ecfb88a4b7fafe
+Left Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Hide), as supplied: 41684f4c7a71065d
+Left Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Later), as supplied: 9d9b79bd1b5afaa5
+Left Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Earlier), as supplied: 4448ecbdade1a38f
+Left Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Hide), as supplied: 6d8332fd8813feec
+Left Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Later), as supplied: 6f6aeda5b0f00044
+Left Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Earlier), as supplied: 8c974d15aaad3327
+Left Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Hide), as supplied: d576602de4fcc7ac
+Left Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Later), as supplied: a59b384c48364c74
+Left Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Earlier), as supplied: f5bea7df9f264d28
+Left Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Hide), as supplied: 1772ff0884e14b2f
+Left Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Later), as supplied: a03a418bf2f8741b
+Left Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Earlier), as supplied: 3c291bd17b4a031f
+Left Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Hide), as supplied: 7e9a07330b515b64
+Left Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Later), as supplied: cb479b96140ca364
+Left Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Earlier), as supplied: 1998d3c9f952c9e2
+Left Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Hide), as supplied: 9fcf407ae34456f1
+Left Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Later), as supplied: e5384f0c43719f39
+Left Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Earlier), as supplied: 4448ecbdade1a38f
+Left Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Hide), as supplied: 6d8332fd8813feec
+Left Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Later), as supplied: 6f6aeda5b0f00044
+Left Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Earlier), as supplied: 37c33597c6502796
+Left Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Hide), as supplied: 55d69f637f1e3245
+Left Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Later), as supplied: 02ae376258803b8d
+Left Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Earlier), as supplied: ddd55d69518ecd2f
+Left Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Hide), as supplied: b0d87dd54c9b5634
+Left Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Later), as supplied: c628ac1ecb53d75c
+Left Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Earlier), as supplied: 6168c21f0d49393e
+Left Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Hide), as supplied: 85bb1abf2b10a8ad
+Left Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Later), as supplied: cf72904fe701d015
+Left Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Earlier), as supplied: f5bea7df9f264d28
+Left Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Hide), as supplied: 1772ff0884e14b2f
+Left Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Later), as supplied: a03a418bf2f8741b
+Left Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Earlier), as supplied: 3c291bd17b4a031f
+Left Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Hide), as supplied: 7e9a07330b515b64
+Left Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Later), as supplied: cb479b96140ca364
+Left Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Earlier), as supplied: 187e944240a187b0
+Left Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Hide), as supplied: 9d394f009eaa5a8b
+Left Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Later), as supplied: 81955d00d72068fb
+Left Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Earlier), as supplied: 89663e93477cee03
+Left Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Hide), as supplied: 77113d27935c9400
+Left Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Later), as supplied: 05fd5136ea4ffe98
+Left Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Earlier), as supplied: 8fa9fa5188a2d61c
+Left Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Hide), as supplied: 4b5afdaaa885b9e7
+Left Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Later), as supplied: 73159cba234f8b77
+Left Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Earlier), as supplied: d23a20a4f561287b
+Left Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Hide), as supplied: 5c9ad0608746ff30
+Left Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Later), as supplied: 6043869d0c3c2dd0
+Left Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Earlier), as supplied: 0669fbe559194b90
+Left Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Hide), as supplied: 7818f692f8359cdf
+Left Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Later), as supplied: e0455719c628fa23
+Left Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Earlier), as supplied: 5d566d753dd0dd72
+Left Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Hide), as supplied: 0316e4b86f78a2c9
+Left Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Later), as supplied: 52fb0e4f22ac9c29
+Left Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Earlier), as supplied: 4c27eaa89ecb3309
+Left Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Hide), as supplied: c63110751f12f75e
+Left Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Later), as supplied: 7e1b9416e5fb793a
+Left Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Earlier), as supplied: 55ef9856a801e6c5
+Left Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Hide), as supplied: 307e41cb32c68b7a
+Left Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Later), as supplied: 38952271c32c6ca6
+Left Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Earlier), as supplied: e460d5b43e49d29e
+Left Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Hide), as supplied: 17442366781cbf7d
+Left Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Later), as supplied: 0933bf07ab84a2ed
+Left Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Earlier), as supplied: bcfd8b1325fe9ce6
+Left Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Hide), as supplied: b69233f375f58b5d
+Left Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Later), as supplied: 00019867e8af0f1d
+Left Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Earlier), as supplied: 8d53efd20cbdbbe8
+Left Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Hide), as supplied: c376feb0a3cfe187
+Left Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Later), as supplied: f0e8c4b133930a63
+Left Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Earlier), as supplied: 55ef9856a801e6c5
+Left Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Hide), as supplied: 307e41cb32c68b7a
+Left Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Later), as supplied: 38952271c32c6ca6
+Left Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Earlier), as supplied: e460d5b43e49d29e
+Left Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Hide), as supplied: 17442366781cbf7d
+Left Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Later), as supplied: 0933bf07ab84a2ed
+Left Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Earlier), as supplied: bcfd8b1325fe9ce6
+Left Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Hide), as supplied: b69233f375f58b5d
+Left Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Later), as supplied: 00019867e8af0f1d
+Left Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Earlier), as supplied: 8d53efd20cbdbbe8
+Left Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Hide), as supplied: c376feb0a3cfe187
+Left Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Later), as supplied: f0e8c4b133930a63
+Left Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Earlier), as supplied: 187e944240a187b0
+Left Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Hide), as supplied: 9d394f009eaa5a8b
+Left Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Later), as supplied: 81955d00d72068fb
+Left Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Earlier), as supplied: 89663e93477cee03
+Left Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Hide), as supplied: 77113d27935c9400
+Left Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Later), as supplied: 05fd5136ea4ffe98
+Left Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Earlier), as supplied: 8fa9fa5188a2d61c
+Left Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Hide), as supplied: 4b5afdaaa885b9e7
+Left Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Later), as supplied: 73159cba234f8b77
+Left Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Earlier), as supplied: d23a20a4f561287b
+Left Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Hide), as supplied: 5c9ad0608746ff30
+Left Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Later), as supplied: 6043869d0c3c2dd0
+Left Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Earlier), as supplied: 0669fbe559194b90
+Left Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Hide), as supplied: 7818f692f8359cdf
+Left Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Later), as supplied: e0455719c628fa23
+Left Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Earlier), as supplied: 5d566d753dd0dd72
+Left Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Hide), as supplied: 0316e4b86f78a2c9
+Left Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Later), as supplied: 52fb0e4f22ac9c29
+Left Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Earlier), as supplied: 4c27eaa89ecb3309
+Left Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Hide), as supplied: c63110751f12f75e
+Left Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Later), as supplied: 7e1b9416e5fb793a
+Left Screens(Cardio) ResetScreens(Cardio), as supplied: 97d3b13b9c6e1c73
+Left Screens(Cardio) Screen(Cardio, ScreenId(1)), as supplied: 981b505c1d4485bd
+Left Screens(Cardio) Screen(Cardio, ScreenId(2)), as supplied: 6ac16d422cb45647
+Left Screens(Cardio) Screen(Cardio, ScreenId(5)), as supplied: 8ad3f2d14bd41a29
+Left Screens(Cardio) Screen(Cardio, ScreenId(6)), as supplied: df060286b983d59b
+Left Screens(Cardio) Screen(Cardio, ScreenId(7)), as supplied: a49bbe7f3db8cd10
+Left Screens(Cardio) Screen(Cardio, ScreenId(8)), as supplied: 0eba3be557c53379
+Left Screens(Rowing) ResetScreens(Rowing), as supplied: 39dcb574c4c66351
+Left Screens(Rowing) Screen(Rowing, ScreenId(2)), as supplied: a70234dd0ccf5b09
+Left Screens(Rowing) Screen(Rowing, ScreenId(3)), as supplied: e5aa94358933f93e
+Left Screens(Rowing) Screen(Rowing, ScreenId(4)), as supplied: 96e0ada030bd91f8
+Left Screens(Rowing) Screen(Rowing, ScreenId(5)), as supplied: 4f36b302da959a0b
+Left Screens(Rowing) Screen(Rowing, ScreenId(6)), as supplied: 574d07581778f9b0
+Left Screens(Rowing) Screen(Rowing, ScreenId(7)), as supplied: 39e02df4f010ee5f
+Left Screens(Running) ResetScreens(Running), as supplied: 39bc9d0b584134a1
+Left Screens(Running) Screen(Running, ScreenId(2)), as supplied: 712356c86b1ca78a
+Left Screens(Running) Screen(Running, ScreenId(3)), as supplied: f773b56124cc0003
+Left Screens(Running) Screen(Running, ScreenId(4)), as supplied: 2b1a7173beea47ff
+Left Screens(Running) Screen(Running, ScreenId(5)), as supplied: 898ce57d941ac6aa
+Left Screens(Running) Screen(Running, ScreenId(6)), as supplied: 50de0729f9c18c33
+Left Screens(Running) Screen(Running, ScreenId(7)), as supplied: 6865d6e8db795e62
+Left Screens(Running) Screen(Running, ScreenId(8)), as supplied: 187fc7da2a8c9732
+Left Screens(Squash) ResetScreens(Squash), as supplied: aff23557ad34b887
+Left Screens(Squash) Screen(Squash, ScreenId(1)), as supplied: c4279d1a5c20a392
+Left Screens(Squash) Screen(Squash, ScreenId(2)), as supplied: 582b0eeaddf0f33a
+Left Screens(Squash) Screen(Squash, ScreenId(6)), as supplied: 2da527b385c992ea
+Left Screens(Squash) Screen(Squash, ScreenId(7)), as supplied: cdf67686b3c20628
+Left Screens(Volleyball) ResetScreens(Volleyball), as supplied: aff23557ad34b887
+Left Screens(Volleyball) Screen(Volleyball, ScreenId(1)), as supplied: c4279d1a5c20a392
+Left Screens(Volleyball) Screen(Volleyball, ScreenId(2)), as supplied: 582b0eeaddf0f33a
+Left Screens(Volleyball) Screen(Volleyball, ScreenId(6)), as supplied: 2da527b385c992ea
+Left Screens(Volleyball) Screen(Volleyball, ScreenId(7)), as supplied: cdf67686b3c20628
+Left Screens(Walking) ResetScreens(Walking), as supplied: 39bc9d0b584134a1
+Left Screens(Walking) Screen(Walking, ScreenId(2)), as supplied: 712356c86b1ca78a
+Left Screens(Walking) Screen(Walking, ScreenId(3)), as supplied: f773b56124cc0003
+Left Screens(Walking) Screen(Walking, ScreenId(4)), as supplied: 2b1a7173beea47ff
+Left Screens(Walking) Screen(Walking, ScreenId(5)), as supplied: 898ce57d941ac6aa
+Left Screens(Walking) Screen(Walking, ScreenId(6)), as supplied: 50de0729f9c18c33
+Left Screens(Walking) Screen(Walking, ScreenId(7)), as supplied: 6865d6e8db795e62
+Left Screens(Walking) Screen(Walking, ScreenId(8)), as supplied: 187fc7da2a8c9732
+Left SetUp(Every) Mode(Every), GPS on foot: d71cda68f37b2e47
+Left SetUp(Every) Mode(Every), as supplied: 8b4335575f8e8faf
+Left SetUp(Every) Open(Advanced(Every)), GPS on foot: 863607b055fdf278
+Left SetUp(Every) Open(Advanced(Every)), as supplied: 863607b055fdf278
+Left SetUp(Sport(Cardio)) Mode(Sport(Cardio)), GPS on foot: 5e337c8484298fd6
+Left SetUp(Sport(Cardio)) Mode(Sport(Cardio)), as supplied: 14095b36be12c3fe
+Left SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), GPS on foot: 2d13d7cc5c7338c5
+Left SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), as supplied: 2d13d7cc5c7338c5
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 1b878d5c10792dc7
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 7202c23a6694b49b
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 1b878d5c10792dc7
+Left SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 7202c23a6694b49b
+Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: 3db8f9d43e8931ec
+Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: 4b7823561d7b07e3
+Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: 3db8f9d43e8931ec
+Left SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: 4b7823561d7b07e3
+Left SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 3f4d2fb05dd89da9
+Left SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 3f4d2fb05dd89da9
+Left SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 75228352c03f092a
+Left SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 75228352c03f092a
+Left SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: 0caafac9416846ed
+Left SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: 0caafac9416846ed
+Left SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 98bede91f62a2656
+Left SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 98bede91f62a2656
+Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: e4e9325e9e60b145
+Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: e4e9325e9e60b145
+Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 321c5e884a56a447
+Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 7fdd9ded434bd91b
+Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 321c5e884a56a447
+Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 7fdd9ded434bd91b
+Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 286424a3c3e3ce63
+Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 2fedd3f99094946c
+Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 286424a3c3e3ce63
+Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 2fedd3f99094946c
+Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 1adfbe2e84242867
+Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 1adfbe2e84242867
+Left SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: 7b2ec1f2d25e5ce7
+Left SetUp(Sport(Squash)) Open(Screens(Squash)), as supplied: 7b2ec1f2d25e5ce7
+Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 3b32b4f6c7e04e37
+Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 3b32b4f6c7e04e37
+Left SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: e1dece5fbfd662f7
+Left SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: e1dece5fbfd662f7
+Left SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: 9ea0160c3d1c2912
+Left SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: 9ea0160c3d1c2912
+Left SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: cd48faec9009a0a9
+Left SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: cd48faec9009a0a9
+Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 33b80f5736c20e2f
+Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: ae19bada95ca9763
+Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 33b80f5736c20e2f
+Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: ae19bada95ca9763
+Left SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 1a471d9e2138d33f
+Left SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 1e53d8d495ba1350
+Left SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 1a471d9e2138d33f
+Left SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 1e53d8d495ba1350
+Left Settings Open(About), GPS on foot: 529300fec1d17bc3
+Left Settings Open(About), GPS on foot: a59509d8d6ec2ed2
+Left Settings Open(About), as supplied: 529300fec1d17bc3
+Left Settings Open(About), as supplied: a59509d8d6ec2ed2
+Left Settings Open(Display), GPS on foot: 2f3a549bfe3f9f8d
+Left Settings Open(Display), GPS on foot: 373eee6361eb598e
+Left Settings Open(Display), as supplied: 2f3a549bfe3f9f8d
+Left Settings Open(Display), as supplied: 373eee6361eb598e
+Left Settings Open(Edit(Every, MaxHeart)), GPS on foot: 59982a9369ece2fc
+Left Settings Open(Edit(Every, MaxHeart)), GPS on foot: 6d607a72dbf3c018
+Left Settings Open(Edit(Every, MaxHeart)), as supplied: 59982a9369ece2fc
+Left Settings Open(Edit(Every, MaxHeart)), as supplied: 6d607a72dbf3c018
+Left Settings Open(Picker(HeartRate)), GPS on foot: 2ee137d7fb546eec
+Left Settings Open(Picker(HeartRate)), GPS on foot: c76b0e1e28750381
+Left Settings Open(Picker(HeartRate)), as supplied: 2ee137d7fb546eec
+Left Settings Open(Picker(HeartRate)), as supplied: c76b0e1e28750381
+Left Settings Open(Picker(Rower)), GPS on foot: 9894ceea118f1518
+Left Settings Open(Picker(Rower)), GPS on foot: f19a92171d9a5dad
+Left Settings Open(Picker(Rower)), as supplied: 9894ceea118f1518
+Left Settings Open(Picker(Rower)), as supplied: f19a92171d9a5dad
+Left Settings Open(SetUp(Every)), GPS on foot: 1975d132b9408d4d
+Left Settings Open(SetUp(Every)), as supplied: 99ce78a49c74807d
+Left Settings Open(System), GPS on foot: a22fc8a607080ea6
+Left Settings Open(System), GPS on foot: e531bcaed4af40bc
+Left Settings Open(System), as supplied: a22fc8a607080ea6
+Left Settings Open(System), as supplied: e531bcaed4af40bc
+Left SportPicker Sport(Cardio), GPS on foot: beace97cbe7fcae0
+Left SportPicker Sport(Cardio), as supplied: c1216b0e7b2e2858
+Left SportPicker Sport(Rowing), GPS on foot: 1ee0f8d0d1810d5c
+Left SportPicker Sport(Rowing), as supplied: 1ee0f8d0d1810d5c
+Left SportPicker Sport(Running), GPS on foot: 6e6bf0736a5818c1
+Left SportPicker Sport(Running), as supplied: 6e6bf0736a5818c1
+Left SportPicker Sport(Squash), GPS on foot: 08a2fca37ee07c56
+Left SportPicker Sport(Squash), as supplied: 08a2fca37ee07c56
+Left SportPicker Sport(Volleyball), GPS on foot: aed599e2d6265b0f
+Left SportPicker Sport(Volleyball), as supplied: aed599e2d6265b0f
+Left SportPicker Sport(Walking), GPS on foot: 6109d968177576bc
+Left SportPicker Sport(Walking), as supplied: 6109d968177576bc
+Left Utilities Open(AlarmEditor), GPS on foot: 7957eaf3bc504d3e
+Left Utilities Open(AlarmEditor), as supplied: 7957eaf3bc504d3e
+Left Utilities Open(Bluetooth), GPS on foot: 33a8b50d81cc26a1
+Left Utilities Open(Bluetooth), as supplied: 33a8b50d81cc26a1
+Left Utilities Open(Settings), GPS on foot: 5a3c7e45aeb317d6
+Left Utilities Open(Settings), as supplied: 5a3c7e45aeb317d6
 MaxHeart 0: fa93f7e7faeeddfb
 MaxHeart 10: 9f3f6e912f5ac401
 MaxHeart 11: ce345c03d2e302f0
@@ -286,6 +339,16 @@ Right Advanced(Sport(Running)) Setting(Sport(Running), Movement), GPS on foot: 1
 Right Advanced(Sport(Running)) Setting(Sport(Running), Movement), as supplied: 1bb5c5ed244062e8
 Right Advanced(Sport(Running)) Setting(Sport(Running), Signal), GPS on foot: 9dea65d13952680e
 Right Advanced(Sport(Running)) Setting(Sport(Running), Signal), as supplied: 9dea65d13952680e
+Right Advanced(Sport(Walking)) ResetGps(Sport(Walking)), GPS on foot: b53592e0a70910ef
+Right Advanced(Sport(Walking)) ResetGps(Sport(Walking)), as supplied: b53592e0a70910ef
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Band), GPS on foot: c43c2e191d68d643
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Band), as supplied: c43c2e191d68d643
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Horizon), GPS on foot: 54b5d88322fff1ca
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Horizon), as supplied: 54b5d88322fff1ca
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Movement), GPS on foot: 1bb5c5ed244062e8
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Movement), as supplied: 1bb5c5ed244062e8
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Signal), GPS on foot: 9dea65d13952680e
+Right Advanced(Sport(Walking)) Setting(Sport(Walking), Signal), as supplied: 9dea65d13952680e
 Right Display Setting(Every, Colours), as supplied: 7e092dfc92865e4c
 Right Display Setting(Every, Face), as supplied: 7edf62a48f51929c
 Right Display Setting(Every, Ground), as supplied: 7764ca6a1f319458
@@ -371,6 +434,27 @@ Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Later), a
 Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Earlier), as supplied: 0f58b4d4f4997304
 Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Hide), as supplied: b2119e626db3709b
 Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Later), as supplied: 8dce315cd389a1f5
+Right Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Earlier), as supplied: 259c13c4410f7b8c
+Right Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Hide), as supplied: 20c8645227e43ab7
+Right Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Later), as supplied: f7c7a2869aa0ec19
+Right Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Earlier), as supplied: 2af9a89655e76ddd
+Right Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Hide), as supplied: d8ac933f5ec61b46
+Right Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Later), as supplied: f6e93f5cfd3010f0
+Right Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Earlier), as supplied: 67182e74d250ca88
+Right Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Hide), as supplied: ad65fb12353b0763
+Right Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Later), as supplied: c24747f3f62e77f9
+Right Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Earlier), as supplied: e3ec39166ed486b5
+Right Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Hide), as supplied: 1bca331bd96a303a
+Right Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Later), as supplied: 494a81f9f3d54ff4
+Right Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Earlier), as supplied: 78c2fc49372b10ca
+Right Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Hide), as supplied: 3b8bf655c0fd7a81
+Right Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Later), as supplied: 54cb29fbede8a75b
+Right Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Earlier), as supplied: 725d033335fb6570
+Right Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Hide), as supplied: 1ec35a13d1f99aef
+Right Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Later), as supplied: eaaf1ff2b423de85
+Right Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Earlier), as supplied: bcf2775bc216b1bf
+Right Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Hide), as supplied: bf9ecff0573977a8
+Right Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Later), as supplied: a61b10b440170866
 Right Screens(Cardio) ResetScreens(Cardio), as supplied: e20333172b832cdf
 Right Screens(Cardio) Screen(Cardio, ScreenId(1)), as supplied: 18392e4823b25543
 Right Screens(Cardio) Screen(Cardio, ScreenId(2)), as supplied: db20ec1dcd03e0fb
@@ -403,6 +487,14 @@ Right Screens(Volleyball) Screen(Volleyball, ScreenId(1)), as supplied: e9e5ab7a
 Right Screens(Volleyball) Screen(Volleyball, ScreenId(2)), as supplied: 9a54e4635805c88a
 Right Screens(Volleyball) Screen(Volleyball, ScreenId(6)), as supplied: c0975c3aa49705e4
 Right Screens(Volleyball) Screen(Volleyball, ScreenId(7)), as supplied: 922f82dc2aa3f6a8
+Right Screens(Walking) ResetScreens(Walking), as supplied: 75f0b4552487942b
+Right Screens(Walking) Screen(Walking, ScreenId(2)), as supplied: a901dacbd23da79e
+Right Screens(Walking) Screen(Walking, ScreenId(3)), as supplied: be26c1de48b1e205
+Right Screens(Walking) Screen(Walking, ScreenId(4)), as supplied: 1f74796fd7fb5dfd
+Right Screens(Walking) Screen(Walking, ScreenId(5)), as supplied: b358df68a9a8cf0e
+Right Screens(Walking) Screen(Walking, ScreenId(6)), as supplied: ed1e97a08b3f3f27
+Right Screens(Walking) Screen(Walking, ScreenId(7)), as supplied: c74175103f002b6c
+Right Screens(Walking) Screen(Walking, ScreenId(8)), as supplied: f96a3a8609dd91a2
 Right SetUp(Every) Mode(Every), GPS on foot: c04006d4a24bbebf
 Right SetUp(Every) Mode(Every), as supplied: b1e4c6e238460083
 Right SetUp(Every) Open(Advanced(Every)), GPS on foot: 731dc83ca6f5e63e
@@ -419,24 +511,24 @@ Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: d25d658905f31009
 Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: ecc8343ffa5c36fc
 Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: d25d658905f31009
 Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: ecc8343ffa5c36fc
-Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 301e60ac143f9443
-Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 301e60ac143f9443
-Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 52699569e351a746
-Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 52699569e351a746
-Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: 4b7fd61f765cd3cb
-Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: 4b7fd61f765cd3cb
-Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: a68982f78050868c
-Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: a68982f78050868c
-Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 2fe926bea23b03cb
-Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 2fe926bea23b03cb
-Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 36b092a7d203a2d1
-Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: b6da277be0097bc5
-Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 36b092a7d203a2d1
-Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: b6da277be0097bc5
-Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 9b38b21e90367cf4
-Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: f678f2f02dd8e421
-Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 9b38b21e90367cf4
-Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: f678f2f02dd8e421
+Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 40a6423a4b06c297
+Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 40a6423a4b06c297
+Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: cc7af447b40183fa
+Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: cc7af447b40183fa
+Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: a29d424d2b42026f
+Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: a29d424d2b42026f
+Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 60f43030848574c4
+Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 60f43030848574c4
+Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 9ac276a519c2a5f3
+Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 9ac276a519c2a5f3
+Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: e14628004cb88e89
+Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: fb3333dd1d069ffd
+Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: e14628004cb88e89
+Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: fb3333dd1d069ffd
+Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 2cceefc759eb1089
+Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: a3b4c456621d1f7c
+Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 2cceefc759eb1089
+Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: a3b4c456621d1f7c
 Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 1bc841d38b00c581
 Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 1bc841d38b00c581
 Right SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: f060335aba759525
@@ -445,6 +537,18 @@ Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: e7ec07ed813
 Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: e7ec07ed81363ad1
 Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: 1949676d6bf64275
 Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: 1949676d6bf64275
+Right SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: c9d69a28e69942e8
+Right SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: c9d69a28e69942e8
+Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: c94c954e859b451f
+Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: c94c954e859b451f
+Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 2b29eea73d8a2c3d
+Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: e357cf3ce494f1c9
+Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 2b29eea73d8a2c3d
+Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: e357cf3ce494f1c9
+Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 09c2a9eeba079a3d
+Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 0df7785982ae4728
+Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 09c2a9eeba079a3d
+Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 0df7785982ae4728
 Right Settings Open(About), GPS on foot: 4069f3f7ed101ca0
 Right Settings Open(About), GPS on foot: 7cb9718d61d5c1ab
 Right Settings Open(About), as supplied: 4069f3f7ed101ca0
@@ -471,16 +575,18 @@ Right Settings Open(System), GPS on foot: 030eb3e298c5436a
 Right Settings Open(System), GPS on foot: b18479836b11c92c
 Right Settings Open(System), as supplied: 030eb3e298c5436a
 Right Settings Open(System), as supplied: b18479836b11c92c
-Right SportPicker Sport(Cardio), GPS on foot: afb02be816f31d5e
-Right SportPicker Sport(Cardio), as supplied: dd0fd22e3ca9edf6
-Right SportPicker Sport(Rowing), GPS on foot: 47ebbc7ff4ff6d46
-Right SportPicker Sport(Rowing), as supplied: 47ebbc7ff4ff6d46
-Right SportPicker Sport(Running), GPS on foot: afea9e716220ff7a
-Right SportPicker Sport(Running), as supplied: afea9e716220ff7a
-Right SportPicker Sport(Squash), GPS on foot: ac5e88eab3cce4ab
-Right SportPicker Sport(Squash), as supplied: ac5e88eab3cce4ab
-Right SportPicker Sport(Volleyball), GPS on foot: 6487f7e4b2a82886
-Right SportPicker Sport(Volleyball), as supplied: 6487f7e4b2a82886
+Right SportPicker Sport(Cardio), GPS on foot: 3d4d2e08c4479266
+Right SportPicker Sport(Cardio), as supplied: 004aedfc363ad9d6
+Right SportPicker Sport(Rowing), GPS on foot: a83bbc44355eac38
+Right SportPicker Sport(Rowing), as supplied: a83bbc44355eac38
+Right SportPicker Sport(Running), GPS on foot: 7c7eacdfb36f7243
+Right SportPicker Sport(Running), as supplied: 7c7eacdfb36f7243
+Right SportPicker Sport(Squash), GPS on foot: 3d4fc250a3de7486
+Right SportPicker Sport(Squash), as supplied: 3d4fc250a3de7486
+Right SportPicker Sport(Volleyball), GPS on foot: 3dcc15cf90cda4b9
+Right SportPicker Sport(Volleyball), as supplied: 3dcc15cf90cda4b9
+Right SportPicker Sport(Walking), GPS on foot: a5f2112d8760ecbe
+Right SportPicker Sport(Walking), as supplied: a5f2112d8760ecbe
 Right Utilities Open(AlarmEditor), GPS on foot: 53bac7aa2304e498
 Right Utilities Open(AlarmEditor), as supplied: 53bac7aa2304e498
 Right Utilities Open(Bluetooth), GPS on foot: 276c38f54300625b
@@ -494,234 +600,287 @@ Signal 1: 9c3bc32c99da8aeb
 Signal 2: bddd17b1fd4c0b05
 Signal 3: 9ab9ad5ed3acfc64
 Signal 4: 73859aaf4535e7a7
-large Right Advanced(Every) ResetGps(Every), GPS on foot: 593e4281c1b0f53b
-large Right Advanced(Every) ResetGps(Every), as supplied: 3fbb17ecfbcbf0b0
-large Right Advanced(Every) Setting(Every, Band), GPS on foot: 61e2b9b638a5be1e
-large Right Advanced(Every) Setting(Every, Band), as supplied: 61e2b9b638a5be1e
-large Right Advanced(Every) Setting(Every, Horizon), GPS on foot: cb7d13d4da181b7c
-large Right Advanced(Every) Setting(Every, Horizon), as supplied: cb7d13d4da181b7c
-large Right Advanced(Every) Setting(Every, Movement), GPS on foot: 7a4dbbddaa4f38b8
-large Right Advanced(Every) Setting(Every, Movement), as supplied: 7a4dbbddaa4f38b8
-large Right Advanced(Every) Setting(Every, Signal), GPS on foot: d55faf2757560fe6
-large Right Advanced(Every) Setting(Every, Signal), as supplied: d55faf2757560fe6
-large Right Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), GPS on foot: edc9c2ace4b2b5cb
-large Right Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), as supplied: edc9c2ace4b2b5cb
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), GPS on foot: ae102c88ca7b9feb
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), as supplied: ae102c88ca7b9feb
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), GPS on foot: 92887fd7eac288e9
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), as supplied: 92887fd7eac288e9
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), GPS on foot: f63f029e1b7a25ac
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), as supplied: f63f029e1b7a25ac
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), GPS on foot: 3c2340a434ea187e
-large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), as supplied: 3c2340a434ea187e
-large Right Advanced(Sport(Running)) ResetGps(Sport(Running)), GPS on foot: edc9c2ace4b2b5cb
-large Right Advanced(Sport(Running)) ResetGps(Sport(Running)), as supplied: edc9c2ace4b2b5cb
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Band), GPS on foot: ae102c88ca7b9feb
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Band), as supplied: ae102c88ca7b9feb
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Horizon), GPS on foot: 92887fd7eac288e9
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Horizon), as supplied: 92887fd7eac288e9
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Movement), GPS on foot: f63f029e1b7a25ac
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Movement), as supplied: f63f029e1b7a25ac
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Signal), GPS on foot: 3c2340a434ea187e
-large Right Advanced(Sport(Running)) Setting(Sport(Running), Signal), as supplied: 3c2340a434ea187e
-large Right Display Setting(Every, Colours), as supplied: 99789c38112d484e
-large Right Display Setting(Every, Face), as supplied: 3638db4435f7d27c
-large Right Display Setting(Every, Ground), as supplied: 5100b616f50f5006
-large Right Display Setting(Every, Text), as supplied: 239fffcd29229c43
-large Right Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Earlier), as supplied: 7fc98e60a3d2329e
-large Right Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Hide), as supplied: 0f9222ed7561722d
-large Right Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Later), as supplied: 28e7101a52522cc8
-large Right Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Earlier), as supplied: 6da33357a41e3df9
-large Right Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Hide), as supplied: c910f8afe1c35fda
-large Right Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Later), as supplied: ce538f1a260207bb
-large Right Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Earlier), as supplied: 00d558c1f2b3fe09
-large Right Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Hide), as supplied: d6f3d472cc1e119a
-large Right Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Later), as supplied: 291019aae7ad713f
-large Right Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Earlier), as supplied: af6b8b346e584235
-large Right Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Hide), as supplied: f24e37651da3bbca
-large Right Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Later), as supplied: f27dc1448cb97383
-large Right Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Earlier), as supplied: 857c967f8e2c4d2a
-large Right Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Hide), as supplied: 0358cbbbd9de88a1
-large Right Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Later), as supplied: 5468baefdb2fc7e0
-large Right Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Earlier), as supplied: 201cc80910e0fecb
-large Right Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Hide), as supplied: acf12023469816ac
-large Right Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Later), as supplied: 465ec63c33401669
-large Right Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Earlier), as supplied: 6da33357a41e3df9
-large Right Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Hide), as supplied: c910f8afe1c35fda
-large Right Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Later), as supplied: ce538f1a260207bb
-large Right Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Earlier), as supplied: 2602cfd2302812a6
-large Right Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Hide), as supplied: 3d29f2f57a10c525
-large Right Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Later), as supplied: 58751067b63cb680
-large Right Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Earlier), as supplied: 91f56f7b85075299
-large Right Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Hide), as supplied: e4cff765eb718cca
-large Right Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Later), as supplied: 47e1aa855867504f
-large Right Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Earlier), as supplied: a5ea4edba283deff
-large Right Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Hide), as supplied: 48312fd8cdc20320
-large Right Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Later), as supplied: d17bc5aece9a7195
-large Right Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Earlier), as supplied: af6b8b346e584235
-large Right Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Hide), as supplied: f24e37651da3bbca
-large Right Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Later), as supplied: f27dc1448cb97383
-large Right Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Earlier), as supplied: 857c967f8e2c4d2a
-large Right Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Hide), as supplied: 0358cbbbd9de88a1
-large Right Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Later), as supplied: 5468baefdb2fc7e0
-large Right Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Earlier), as supplied: 41754b9e17e58570
-large Right Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Hide), as supplied: b805e67790233f53
-large Right Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Later), as supplied: 507d9a85fa10f0ba
-large Right Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Earlier), as supplied: e05dad60b78fceed
-large Right Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Hide), as supplied: 88155a019d23f85a
-large Right Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Later), as supplied: 35b33aca8de11eab
-large Right Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Earlier), as supplied: b02aa2c3241e7200
-large Right Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Hide), as supplied: ebd8d3dad56ab013
-large Right Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Later), as supplied: df9c810bbd3324de
-large Right Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Earlier), as supplied: bf69ff4e84d7f50e
-large Right Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Hide), as supplied: 1b8e4817ff29c741
-large Right Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Later), as supplied: a82258b8a58a3824
-large Right Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Earlier), as supplied: 380190ef65c7fdd1
-large Right Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Hide), as supplied: 2ebd40b1b134e4ee
-large Right Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Later), as supplied: 39e16d8a772d5797
-large Right Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Earlier), as supplied: 0ba812184924867d
-large Right Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Hide), as supplied: 895bce8c93c906e2
-large Right Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Later), as supplied: fb242dddbd39a797
-large Right Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Earlier), as supplied: b06b861ae57ec0e8
-large Right Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Hide), as supplied: 5d24b71e912b15b7
-large Right Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Later), as supplied: 009496eabd7c10da
-large Right Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Earlier), as supplied: b2c1009178153ede
-large Right Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Hide), as supplied: 16f8939b860ba159
-large Right Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Later), as supplied: 115968fc567eac80
-large Right Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Earlier), as supplied: 13ad867cc738685d
-large Right Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Hide), as supplied: 509e0ee36e7c2c32
-large Right Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Later), as supplied: d520d6ca91f65787
-large Right Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Earlier), as supplied: 62b937e795042375
-large Right Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Hide), as supplied: 0687e3c54d0d4172
-large Right Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Later), as supplied: 66afd5d90dc95623
-large Right Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Earlier), as supplied: 29614223badd47de
-large Right Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Hide), as supplied: 3f7c0ab68c7b8e81
-large Right Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Later), as supplied: 15e50c82a6dc782c
-large Right Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Earlier), as supplied: b2c1009178153ede
-large Right Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Hide), as supplied: 16f8939b860ba159
-large Right Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Later), as supplied: 115968fc567eac80
-large Right Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Earlier), as supplied: 13ad867cc738685d
-large Right Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Hide), as supplied: 509e0ee36e7c2c32
-large Right Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Later), as supplied: d520d6ca91f65787
-large Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Earlier), as supplied: 62b937e795042375
-large Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Hide), as supplied: 0687e3c54d0d4172
-large Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Later), as supplied: 66afd5d90dc95623
-large Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Earlier), as supplied: 29614223badd47de
-large Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Hide), as supplied: 3f7c0ab68c7b8e81
-large Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Later), as supplied: 15e50c82a6dc782c
-large Right Screens(Cardio) ResetScreens(Cardio), as supplied: 474ba166e7e0550a
-large Right Screens(Cardio) Screen(Cardio, ScreenId(1)), as supplied: 5b4828af33b46c6b
-large Right Screens(Cardio) Screen(Cardio, ScreenId(2)), as supplied: befea62783fa7517
-large Right Screens(Cardio) Screen(Cardio, ScreenId(5)), as supplied: a722258bf1a6adcb
-large Right Screens(Cardio) Screen(Cardio, ScreenId(6)), as supplied: ddcacd63e0e72ea7
-large Right Screens(Cardio) Screen(Cardio, ScreenId(7)), as supplied: f74d6d7c5c12edf5
-large Right Screens(Cardio) Screen(Cardio, ScreenId(8)), as supplied: d630c5f9c7dfbfee
-large Right Screens(Rowing) ResetScreens(Rowing), as supplied: dc6ccf4f1e3da6ab
-large Right Screens(Rowing) Screen(Rowing, ScreenId(2)), as supplied: 4170dfb401ad4d12
-large Right Screens(Rowing) Screen(Rowing, ScreenId(3)), as supplied: cbf2fbb1e94b459d
-large Right Screens(Rowing) Screen(Rowing, ScreenId(4)), as supplied: 1de37aded9e6407f
-large Right Screens(Rowing) Screen(Rowing, ScreenId(5)), as supplied: c2af9e4429bab0d5
-large Right Screens(Rowing) Screen(Rowing, ScreenId(6)), as supplied: 227773e4a4775134
-large Right Screens(Rowing) Screen(Rowing, ScreenId(7)), as supplied: 4b75df621bb8cbff
-large Right Screens(Running) ResetScreens(Running), as supplied: d7b13a9c640828a3
-large Right Screens(Running) Screen(Running, ScreenId(2)), as supplied: de6661c3ce6f2e0b
-large Right Screens(Running) Screen(Running, ScreenId(3)), as supplied: c297a8de41b4ae76
-large Right Screens(Running) Screen(Running, ScreenId(4)), as supplied: 67c1979ea848e186
-large Right Screens(Running) Screen(Running, ScreenId(5)), as supplied: 984ce43975138d73
-large Right Screens(Running) Screen(Running, ScreenId(6)), as supplied: 336ee0f94e4e8187
-large Right Screens(Running) Screen(Running, ScreenId(7)), as supplied: 425163a86319250c
-large Right Screens(Running) Screen(Running, ScreenId(8)), as supplied: d439d12025235495
-large Right Screens(Squash) ResetScreens(Squash), as supplied: 46d55e456b42c9da
-large Right Screens(Squash) Screen(Squash, ScreenId(1)), as supplied: 77697c5ab641dc1b
-large Right Screens(Squash) Screen(Squash, ScreenId(2)), as supplied: 5e670d63cebdf5c3
-large Right Screens(Squash) Screen(Squash, ScreenId(6)), as supplied: 423e8d689a6278f1
-large Right Screens(Squash) Screen(Squash, ScreenId(7)), as supplied: 3ce191f212aff659
-large Right Screens(Volleyball) ResetScreens(Volleyball), as supplied: 46d55e456b42c9da
-large Right Screens(Volleyball) Screen(Volleyball, ScreenId(1)), as supplied: 77697c5ab641dc1b
-large Right Screens(Volleyball) Screen(Volleyball, ScreenId(2)), as supplied: 5e670d63cebdf5c3
-large Right Screens(Volleyball) Screen(Volleyball, ScreenId(6)), as supplied: 423e8d689a6278f1
-large Right Screens(Volleyball) Screen(Volleyball, ScreenId(7)), as supplied: 3ce191f212aff659
+large Right Advanced(Every) ResetGps(Every), GPS on foot: 3234a1c3b7fa92cb
+large Right Advanced(Every) ResetGps(Every), as supplied: 6795f38b21005520
+large Right Advanced(Every) Setting(Every, Band), GPS on foot: 2b9810a51c83f94e
+large Right Advanced(Every) Setting(Every, Band), as supplied: 2b9810a51c83f94e
+large Right Advanced(Every) Setting(Every, Horizon), GPS on foot: dc4542879116bdac
+large Right Advanced(Every) Setting(Every, Horizon), as supplied: dc4542879116bdac
+large Right Advanced(Every) Setting(Every, Movement), GPS on foot: aa138652ec51ac68
+large Right Advanced(Every) Setting(Every, Movement), as supplied: aa138652ec51ac68
+large Right Advanced(Every) Setting(Every, Signal), GPS on foot: f1c90036c540b956
+large Right Advanced(Every) Setting(Every, Signal), as supplied: f1c90036c540b956
+large Right Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), GPS on foot: f8b4911dee2885cb
+large Right Advanced(Sport(Cardio)) ResetGps(Sport(Cardio)), as supplied: f8b4911dee2885cb
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), GPS on foot: b8fafaf9d3f16feb
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Band), as supplied: b8fafaf9d3f16feb
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), GPS on foot: 9d734e48f43858e9
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Horizon), as supplied: 9d734e48f43858e9
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), GPS on foot: 0129d10f24eff5ac
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Movement), as supplied: 0129d10f24eff5ac
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), GPS on foot: 470e0f153e5fe87e
+large Right Advanced(Sport(Cardio)) Setting(Sport(Cardio), Signal), as supplied: 470e0f153e5fe87e
+large Right Advanced(Sport(Running)) ResetGps(Sport(Running)), GPS on foot: f8b4911dee2885cb
+large Right Advanced(Sport(Running)) ResetGps(Sport(Running)), as supplied: f8b4911dee2885cb
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Band), GPS on foot: b8fafaf9d3f16feb
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Band), as supplied: b8fafaf9d3f16feb
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Horizon), GPS on foot: 9d734e48f43858e9
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Horizon), as supplied: 9d734e48f43858e9
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Movement), GPS on foot: 0129d10f24eff5ac
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Movement), as supplied: 0129d10f24eff5ac
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Signal), GPS on foot: 470e0f153e5fe87e
+large Right Advanced(Sport(Running)) Setting(Sport(Running), Signal), as supplied: 470e0f153e5fe87e
+large Right Advanced(Sport(Walking)) ResetGps(Sport(Walking)), GPS on foot: f8b4911dee2885cb
+large Right Advanced(Sport(Walking)) ResetGps(Sport(Walking)), as supplied: f8b4911dee2885cb
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Band), GPS on foot: b8fafaf9d3f16feb
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Band), as supplied: b8fafaf9d3f16feb
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Horizon), GPS on foot: 9d734e48f43858e9
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Horizon), as supplied: 9d734e48f43858e9
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Movement), GPS on foot: 0129d10f24eff5ac
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Movement), as supplied: 0129d10f24eff5ac
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Signal), GPS on foot: 470e0f153e5fe87e
+large Right Advanced(Sport(Walking)) Setting(Sport(Walking), Signal), as supplied: 470e0f153e5fe87e
+large Right Display Setting(Every, Colours), as supplied: 479bc74fb4031b3e
+large Right Display Setting(Every, Face), as supplied: bf6fef2bd369052c
+large Right Display Setting(Every, Ground), as supplied: 98733def331a5df6
+large Right Display Setting(Every, Text), as supplied: 622866c54225b053
+large Right Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Earlier), as supplied: 909815fddea19dde
+large Right Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Hide), as supplied: 0071ccd1f8170b6d
+large Right Screen(Cardio, ScreenId(1)) Arrange(Cardio, ScreenId(1), Later), as supplied: d2db199d80bfde08
+large Right Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Earlier), as supplied: 2d71b2ac8faf37f9
+large Right Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Hide), as supplied: 88df7804cd5459da
+large Right Screen(Cardio, ScreenId(2)) Arrange(Cardio, ScreenId(2), Later), as supplied: 8e220e6f119301bb
+large Right Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Earlier), as supplied: 0c6e026b4444c2c9
+large Right Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Hide), as supplied: 55752ea1945d265a
+large Right Screen(Cardio, ScreenId(5)) Arrange(Cardio, ScreenId(5), Later), as supplied: 239e713d70cab3ff
+large Right Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Earlier), as supplied: c1dc0556f11fa935
+large Right Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Hide), as supplied: 04beb187a06b22ca
+large Right Screen(Cardio, ScreenId(6)) Arrange(Cardio, ScreenId(6), Later), as supplied: 04ee3b670f80da83
+large Right Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Earlier), as supplied: c2d995cc40edfeaa
+large Right Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Hide), as supplied: ca342c4bb6cf5a21
+large Right Screen(Cardio, ScreenId(7)) Arrange(Cardio, ScreenId(7), Later), as supplied: 9adadad19d629360
+large Right Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Earlier), as supplied: 694add2050cf2f8b
+large Right Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Hide), as supplied: a6842759656f1d6c
+large Right Screen(Cardio, ScreenId(8)) Arrange(Cardio, ScreenId(8), Later), as supplied: a7f003f53db4d329
+large Right Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Earlier), as supplied: 2d71b2ac8faf37f9
+large Right Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Hide), as supplied: 88df7804cd5459da
+large Right Screen(Rowing, ScreenId(2)) Arrange(Rowing, ScreenId(2), Later), as supplied: 8e220e6f119301bb
+large Right Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Earlier), as supplied: 87dcea13e7a91b66
+large Right Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Hide), as supplied: bd5b04cd4e4b43e5
+large Right Screen(Rowing, ScreenId(3)) Arrange(Rowing, ScreenId(3), Later), as supplied: 6c5d59f98c0cb340
+large Right Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Earlier), as supplied: 6ac7c5d63a613ed9
+large Right Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Hide), as supplied: ce546f72549c630a
+large Right Screen(Rowing, ScreenId(4)) Arrange(Rowing, ScreenId(4), Later), as supplied: 0926f5397a3aae8f
+large Right Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Earlier), as supplied: c1ac61150c1743bf
+large Right Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Hide), as supplied: 5f6bf61ca21721e0
+large Right Screen(Rowing, ScreenId(5)) Arrange(Rowing, ScreenId(5), Later), as supplied: e41d935890da1e55
+large Right Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Earlier), as supplied: c1dc0556f11fa935
+large Right Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Hide), as supplied: 04beb187a06b22ca
+large Right Screen(Rowing, ScreenId(6)) Arrange(Rowing, ScreenId(6), Later), as supplied: 04ee3b670f80da83
+large Right Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Earlier), as supplied: c2d995cc40edfeaa
+large Right Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Hide), as supplied: ca342c4bb6cf5a21
+large Right Screen(Rowing, ScreenId(7)) Arrange(Rowing, ScreenId(7), Later), as supplied: 9adadad19d629360
+large Right Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Earlier), as supplied: 0143caf303767f70
+large Right Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Hide), as supplied: 77d465cc7bb43953
+large Right Screen(Running, ScreenId(2)) Arrange(Running, ScreenId(2), Later), as supplied: 104c19dae5a1eaba
+large Right Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Earlier), as supplied: 8c4844d50b1633ad
+large Right Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Hide), as supplied: dd08463cf4a6171a
+large Right Screen(Running, ScreenId(3)) Arrange(Running, ScreenId(3), Later), as supplied: 5d09d451ff2e516b
+large Right Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Earlier), as supplied: 082a041e8e752c40
+large Right Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Hide), as supplied: e56fba82ca9e8a53
+large Right Screen(Running, ScreenId(4)) Arrange(Running, ScreenId(4), Later), as supplied: 11e22596e3127d1e
+large Right Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Earlier), as supplied: f8fbae8ac7f25bce
+large Right Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Hide), as supplied: 2b794be34eee4201
+large Right Screen(Running, ScreenId(5)) Arrange(Running, ScreenId(5), Later), as supplied: ac30ae3e687a5ee4
+large Right Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Earlier), as supplied: 4a720b11e88f64d1
+large Right Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Hide), as supplied: 412dbad433fc4bee
+large Right Screen(Running, ScreenId(6)) Arrange(Running, ScreenId(6), Later), as supplied: 4c51e7acf9f4be97
+large Right Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Earlier), as supplied: 5573c13df33b75fd
+large Right Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Hide), as supplied: 998baed8f6e0d662
+large Right Screen(Running, ScreenId(7)) Arrange(Running, ScreenId(7), Later), as supplied: 1a13006910244717
+large Right Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Earlier), as supplied: ae1bcfd74e3457a8
+large Right Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Hide), as supplied: 87bba8f6d3ca9e77
+large Right Screen(Running, ScreenId(8)) Arrange(Running, ScreenId(8), Later), as supplied: 0886a25a7534bd9a
+large Right Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Earlier), as supplied: 6c779e9fd917581e
+large Right Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Hide), as supplied: 58e9d7ac95e4a099
+large Right Screen(Squash, ScreenId(1)) Arrange(Squash, ScreenId(1), Later), as supplied: 0a7097a15c44bfc0
+large Right Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Earlier), as supplied: d37c05d1b2c9625d
+large Right Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Hide), as supplied: 106c8e385a0d2632
+large Right Screen(Squash, ScreenId(2)) Arrange(Squash, ScreenId(2), Later), as supplied: 94ef561f7d875187
+large Right Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Earlier), as supplied: 7529b20a17cb8a75
+large Right Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Hide), as supplied: 18f85de7cfd4a872
+large Right Screen(Squash, ScreenId(6)) Arrange(Squash, ScreenId(6), Later), as supplied: 79204ffb9090bd23
+large Right Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Earlier), as supplied: 8a2e703e6b54c75e
+large Right Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Hide), as supplied: a3e075ecd3437e01
+large Right Screen(Squash, ScreenId(7)) Arrange(Squash, ScreenId(7), Later), as supplied: 7c5b508f683e17ac
+large Right Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Earlier), as supplied: 6c779e9fd917581e
+large Right Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Hide), as supplied: 58e9d7ac95e4a099
+large Right Screen(Volleyball, ScreenId(1)) Arrange(Volleyball, ScreenId(1), Later), as supplied: 0a7097a15c44bfc0
+large Right Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Earlier), as supplied: d37c05d1b2c9625d
+large Right Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Hide), as supplied: 106c8e385a0d2632
+large Right Screen(Volleyball, ScreenId(2)) Arrange(Volleyball, ScreenId(2), Later), as supplied: 94ef561f7d875187
+large Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Earlier), as supplied: 7529b20a17cb8a75
+large Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Hide), as supplied: 18f85de7cfd4a872
+large Right Screen(Volleyball, ScreenId(6)) Arrange(Volleyball, ScreenId(6), Later), as supplied: 79204ffb9090bd23
+large Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Earlier), as supplied: 8a2e703e6b54c75e
+large Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Hide), as supplied: a3e075ecd3437e01
+large Right Screen(Volleyball, ScreenId(7)) Arrange(Volleyball, ScreenId(7), Later), as supplied: 7c5b508f683e17ac
+large Right Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Earlier), as supplied: 0143caf303767f70
+large Right Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Hide), as supplied: 77d465cc7bb43953
+large Right Screen(Walking, ScreenId(2)) Arrange(Walking, ScreenId(2), Later), as supplied: 104c19dae5a1eaba
+large Right Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Earlier), as supplied: 8c4844d50b1633ad
+large Right Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Hide), as supplied: dd08463cf4a6171a
+large Right Screen(Walking, ScreenId(3)) Arrange(Walking, ScreenId(3), Later), as supplied: 5d09d451ff2e516b
+large Right Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Earlier), as supplied: 082a041e8e752c40
+large Right Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Hide), as supplied: e56fba82ca9e8a53
+large Right Screen(Walking, ScreenId(4)) Arrange(Walking, ScreenId(4), Later), as supplied: 11e22596e3127d1e
+large Right Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Earlier), as supplied: f8fbae8ac7f25bce
+large Right Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Hide), as supplied: 2b794be34eee4201
+large Right Screen(Walking, ScreenId(5)) Arrange(Walking, ScreenId(5), Later), as supplied: ac30ae3e687a5ee4
+large Right Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Earlier), as supplied: 4a720b11e88f64d1
+large Right Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Hide), as supplied: 412dbad433fc4bee
+large Right Screen(Walking, ScreenId(6)) Arrange(Walking, ScreenId(6), Later), as supplied: 4c51e7acf9f4be97
+large Right Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Earlier), as supplied: 5573c13df33b75fd
+large Right Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Hide), as supplied: 998baed8f6e0d662
+large Right Screen(Walking, ScreenId(7)) Arrange(Walking, ScreenId(7), Later), as supplied: 1a13006910244717
+large Right Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Earlier), as supplied: ae1bcfd74e3457a8
+large Right Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Hide), as supplied: 87bba8f6d3ca9e77
+large Right Screen(Walking, ScreenId(8)) Arrange(Walking, ScreenId(8), Later), as supplied: 0886a25a7534bd9a
+large Right Screens(Cardio) ResetScreens(Cardio), as supplied: 2f78201af269e2ca
+large Right Screens(Cardio) Screen(Cardio, ScreenId(1)), as supplied: 8efb2f563d18122b
+large Right Screens(Cardio) Screen(Cardio, ScreenId(2)), as supplied: 85f2446e230e38d7
+large Right Screens(Cardio) Screen(Cardio, ScreenId(5)), as supplied: b2e11436cfd39d8b
+large Right Screens(Cardio) Screen(Cardio, ScreenId(6)), as supplied: 2743adb676876867
+large Right Screens(Cardio) Screen(Cardio, ScreenId(7)), as supplied: 65c5827ee6f45bb5
+large Right Screens(Cardio) Screen(Cardio, ScreenId(8)), as supplied: 0c83a194c1e1e7ae
+large Right Screens(Rowing) ResetScreens(Rowing), as supplied: 82bf3d32e00af06b
+large Right Screens(Rowing) Screen(Rowing, ScreenId(2)), as supplied: 90acc7c41b4a4ed2
+large Right Screens(Rowing) Screen(Rowing, ScreenId(3)), as supplied: 88c127c94400315d
+large Right Screens(Rowing) Screen(Rowing, ScreenId(4)), as supplied: 7890eae7e7bbfe3f
+large Right Screens(Rowing) Screen(Rowing, ScreenId(5)), as supplied: 5ec8e878932a4095
+large Right Screens(Rowing) Screen(Rowing, ScreenId(6)), as supplied: 667917b57259c8f4
+large Right Screens(Rowing) Screen(Rowing, ScreenId(7)), as supplied: 04d2c5e20febbdbf
+large Right Screens(Running) ResetScreens(Running), as supplied: f9e3320707800463
+large Right Screens(Running) Screen(Running, ScreenId(2)), as supplied: 5661e4456eb47bcb
+large Right Screens(Running) Screen(Running, ScreenId(3)), as supplied: b5163b35284b2436
+large Right Screens(Running) Screen(Running, ScreenId(4)), as supplied: ba5a965feda17f46
+large Right Screens(Running) Screen(Running, ScreenId(5)), as supplied: 6262ba47e0716533
+large Right Screens(Running) Screen(Running, ScreenId(6)), as supplied: 1dc0418c007a2347
+large Right Screens(Running) Screen(Running, ScreenId(7)), as supplied: e3ffb556764ad4cc
+large Right Screens(Running) Screen(Running, ScreenId(8)), as supplied: db4da1aee5ae7055
+large Right Screens(Squash) ResetScreens(Squash), as supplied: e02f72b882f3959a
+large Right Screens(Squash) Screen(Squash, ScreenId(1)), as supplied: ddeb37bdb5f7efdb
+large Right Screens(Squash) Screen(Squash, ScreenId(2)), as supplied: 512d9a1e776c8383
+large Right Screens(Squash) Screen(Squash, ScreenId(6)), as supplied: 8e47e751f82ec0b1
+large Right Screens(Squash) Screen(Squash, ScreenId(7)), as supplied: 9ca3843aae64e819
+large Right Screens(Volleyball) ResetScreens(Volleyball), as supplied: e02f72b882f3959a
+large Right Screens(Volleyball) Screen(Volleyball, ScreenId(1)), as supplied: ddeb37bdb5f7efdb
+large Right Screens(Volleyball) Screen(Volleyball, ScreenId(2)), as supplied: 512d9a1e776c8383
+large Right Screens(Volleyball) Screen(Volleyball, ScreenId(6)), as supplied: 8e47e751f82ec0b1
+large Right Screens(Volleyball) Screen(Volleyball, ScreenId(7)), as supplied: 9ca3843aae64e819
+large Right Screens(Walking) ResetScreens(Walking), as supplied: f9e3320707800463
+large Right Screens(Walking) Screen(Walking, ScreenId(2)), as supplied: 5661e4456eb47bcb
+large Right Screens(Walking) Screen(Walking, ScreenId(3)), as supplied: b5163b35284b2436
+large Right Screens(Walking) Screen(Walking, ScreenId(4)), as supplied: ba5a965feda17f46
+large Right Screens(Walking) Screen(Walking, ScreenId(5)), as supplied: 6262ba47e0716533
+large Right Screens(Walking) Screen(Walking, ScreenId(6)), as supplied: 1dc0418c007a2347
+large Right Screens(Walking) Screen(Walking, ScreenId(7)), as supplied: e3ffb556764ad4cc
+large Right Screens(Walking) Screen(Walking, ScreenId(8)), as supplied: db4da1aee5ae7055
 large Right SetUp(Every) Mode(Every), GPS on foot: 461a51084c79bda5
 large Right SetUp(Every) Mode(Every), as supplied: 5212923af1ad0da0
 large Right SetUp(Every) Open(Advanced(Every)), GPS on foot: 94c4703daee9b394
 large Right SetUp(Every) Open(Advanced(Every)), as supplied: 94c4703daee9b394
-large Right SetUp(Sport(Cardio)) Mode(Sport(Cardio)), GPS on foot: a1dbb4734d002097
-large Right SetUp(Sport(Cardio)) Mode(Sport(Cardio)), as supplied: 947ac70b1cc09f8e
-large Right SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), GPS on foot: b725977171769b86
-large Right SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), as supplied: b725977171769b86
-large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 4e5b854b9b0d071d
-large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: e25e0cdcdead2b2a
-large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 4e5b854b9b0d071d
-large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: e25e0cdcdead2b2a
-large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: c59c7ff6c0c1176f
-large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: dda37736740f63cf
-large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: c59c7ff6c0c1176f
-large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: dda37736740f63cf
-large Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 5f1aae05036146a0
-large Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 5f1aae05036146a0
-large Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: d84eb03c1443db23
-large Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: d84eb03c1443db23
-large Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: 05a89a989a40d255
-large Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: 05a89a989a40d255
-large Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 0d11b162e20f8caf
-large Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 0d11b162e20f8caf
-large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: fc275855cd443dee
-large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: fc275855cd443dee
-large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 63049e0ef637df35
-large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: dfd2da89f62c4402
-large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 63049e0ef637df35
-large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: dfd2da89f62c4402
-large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 8ed1d3496ccf7bc7
-large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: d993e8ba9d8329b7
-large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 8ed1d3496ccf7bc7
-large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: d993e8ba9d8329b7
-large Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 61948eb26e89a0d6
-large Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 61948eb26e89a0d6
-large Right SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: 40df095e2ad2fcab
-large Right SetUp(Sport(Squash)) Open(Screens(Squash)), as supplied: 40df095e2ad2fcab
-large Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 25e3a8a2bb68c606
-large Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 25e3a8a2bb68c606
-large Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: 79164ea07ed463bb
-large Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: 79164ea07ed463bb
-large Right Settings Open(About), GPS on foot: 202730c4233f2ded
-large Right Settings Open(About), GPS on foot: 9718851ad2759165
-large Right Settings Open(About), as supplied: 202730c4233f2ded
-large Right Settings Open(About), as supplied: 9718851ad2759165
-large Right Settings Open(Display), GPS on foot: 6ccb9e54f1b0ca56
-large Right Settings Open(Display), GPS on foot: 868bb3da4f4b5434
-large Right Settings Open(Display), as supplied: 6ccb9e54f1b0ca56
-large Right Settings Open(Display), as supplied: 868bb3da4f4b5434
-large Right Settings Open(Edit(Every, MaxHeart)), GPS on foot: 05bee0811debbe5a
-large Right Settings Open(Edit(Every, MaxHeart)), GPS on foot: 599ad96df3828d2a
-large Right Settings Open(Edit(Every, MaxHeart)), as supplied: 05bee0811debbe5a
-large Right Settings Open(Edit(Every, MaxHeart)), as supplied: 599ad96df3828d2a
-large Right Settings Open(Picker(HeartRate)), GPS on foot: becc8cc3604b96fb
-large Right Settings Open(Picker(HeartRate)), GPS on foot: e82b0fa986a5b287
-large Right Settings Open(Picker(HeartRate)), as supplied: becc8cc3604b96fb
-large Right Settings Open(Picker(HeartRate)), as supplied: e82b0fa986a5b287
-large Right Settings Open(Picker(Rower)), GPS on foot: 8a33326ab522c5f5
-large Right Settings Open(Picker(Rower)), GPS on foot: c20b751ee4e8b82c
-large Right Settings Open(Picker(Rower)), as supplied: 8a33326ab522c5f5
-large Right Settings Open(Picker(Rower)), as supplied: c20b751ee4e8b82c
-large Right Settings Open(SetUp(Every)), GPS on foot: a481c2e3db53cb48
-large Right Settings Open(SetUp(Every)), as supplied: 516c5e8d5feed7cd
-large Right Settings Open(System), GPS on foot: 224130a5c06921ec
-large Right Settings Open(System), GPS on foot: 5595f1a106200336
-large Right Settings Open(System), as supplied: 224130a5c06921ec
-large Right Settings Open(System), as supplied: 5595f1a106200336
-large Right SportPicker Sport(Cardio), GPS on foot: 22eaa034b36da76d
-large Right SportPicker Sport(Cardio), as supplied: ee509c857e126cac
-large Right SportPicker Sport(Rowing), GPS on foot: b7ffaa08e059146f
-large Right SportPicker Sport(Rowing), as supplied: b7ffaa08e059146f
-large Right SportPicker Sport(Running), GPS on foot: 09aaf89d17cb904d
-large Right SportPicker Sport(Running), as supplied: 09aaf89d17cb904d
-large Right SportPicker Sport(Squash), GPS on foot: 920fe299352d0a04
-large Right SportPicker Sport(Squash), as supplied: 920fe299352d0a04
-large Right SportPicker Sport(Volleyball), GPS on foot: e6e829733fb83e5f
-large Right SportPicker Sport(Volleyball), as supplied: e6e829733fb83e5f
-large Right Utilities Open(AlarmEditor), GPS on foot: 93c8f4c39249251e
-large Right Utilities Open(AlarmEditor), as supplied: 93c8f4c39249251e
-large Right Utilities Open(Bluetooth), GPS on foot: 2999f5addfbf9ea2
-large Right Utilities Open(Bluetooth), as supplied: 2999f5addfbf9ea2
-large Right Utilities Open(Settings), GPS on foot: f014f2dc7722b76b
-large Right Utilities Open(Settings), as supplied: f014f2dc7722b76b
+large Right SetUp(Sport(Cardio)) Mode(Sport(Cardio)), GPS on foot: 9a6433b0b9d8f117
+large Right SetUp(Sport(Cardio)) Mode(Sport(Cardio)), as supplied: fc1fcc05c094fa0e
+large Right SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), GPS on foot: 7860c6b1556e4406
+large Right SetUp(Sport(Cardio)) Open(Advanced(Sport(Cardio))), as supplied: 7860c6b1556e4406
+large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: 8d67ce813ec28d9d
+large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), GPS on foot: eec8f624726da9aa
+large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: 8d67ce813ec28d9d
+large Right SetUp(Sport(Cardio)) Open(Picker(HeartRate)), as supplied: eec8f624726da9aa
+large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: 370139843ddcabef
+large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), GPS on foot: 8141a58f270e084f
+large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: 370139843ddcabef
+large Right SetUp(Sport(Cardio)) Open(Screens(Cardio)), as supplied: 8141a58f270e084f
+large Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), GPS on foot: 4c359863d0e642f4
+large Right SetUp(Sport(Rowing)) Open(Picker(HeartRate)), as supplied: 4c359863d0e642f4
+large Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 29c32c5951f04537
+large Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 29c32c5951f04537
+large Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: ea3799e3d5210a11
+large Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: ea3799e3d5210a11
+large Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 8fff6a495455a647
+large Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 8fff6a495455a647
+large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: db93bf521687e016
+large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: db93bf521687e016
+large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 5f420c00454bec3a
+large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 653720177f9e480d
+large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 5f420c00454bec3a
+large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 653720177f9e480d
+large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: de2e3465f09d803f
+large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: fa730a8dddeda25f
+large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: de2e3465f09d803f
+large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: fa730a8dddeda25f
+large Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: b3192af14d106856
+large Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: b3192af14d106856
+large Right SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: 0448a46c4efd862b
+large Right SetUp(Sport(Squash)) Open(Screens(Squash)), as supplied: 0448a46c4efd862b
+large Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 7414d7ee1f29f446
+large Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 7414d7ee1f29f446
+large Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: 897512af3fc6abfb
+large Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: 897512af3fc6abfb
+large Right SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: b82d82f037d02233
+large Right SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: b82d82f037d02233
+large Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: f8b958f717b60b0a
+large Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: f8b958f717b60b0a
+large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: a69db196f9e460ce
+large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: c203d6ece0b78a31
+large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: a69db196f9e460ce
+large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: c203d6ece0b78a31
+large Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 1b90cfdb065a0bf3
+large Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 42d458c9b4b94a33
+large Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 1b90cfdb065a0bf3
+large Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 42d458c9b4b94a33
+large Right Settings Open(About), GPS on foot: 21604fab8b04e955
+large Right Settings Open(About), GPS on foot: 7b3b6060a5b4451d
+large Right Settings Open(About), as supplied: 21604fab8b04e955
+large Right Settings Open(About), as supplied: 7b3b6060a5b4451d
+large Right Settings Open(Display), GPS on foot: 17f6ddb84592f126
+large Right Settings Open(Display), GPS on foot: f9510670643ca2c4
+large Right Settings Open(Display), as supplied: 17f6ddb84592f126
+large Right Settings Open(Display), as supplied: f9510670643ca2c4
+large Right Settings Open(Edit(Every, MaxHeart)), GPS on foot: e731db7c7936253a
+large Right Settings Open(Edit(Every, MaxHeart)), GPS on foot: edd40f45874a4b6a
+large Right Settings Open(Edit(Every, MaxHeart)), as supplied: e731db7c7936253a
+large Right Settings Open(Edit(Every, MaxHeart)), as supplied: edd40f45874a4b6a
+large Right Settings Open(Picker(HeartRate)), GPS on foot: 18e6df380383502b
+large Right Settings Open(Picker(HeartRate)), GPS on foot: a1b77bb3b8ea08f7
+large Right Settings Open(Picker(HeartRate)), as supplied: 18e6df380383502b
+large Right Settings Open(Picker(HeartRate)), as supplied: a1b77bb3b8ea08f7
+large Right Settings Open(Picker(Rower)), GPS on foot: 5d184782fbf9a9e5
+large Right Settings Open(Picker(Rower)), GPS on foot: a3f8d611f60d6d7c
+large Right Settings Open(Picker(Rower)), as supplied: 5d184782fbf9a9e5
+large Right Settings Open(Picker(Rower)), as supplied: a3f8d611f60d6d7c
+large Right Settings Open(SetUp(Every)), GPS on foot: 03be7ef3e7434118
+large Right Settings Open(SetUp(Every)), as supplied: 8e6868ee538aad7d
+large Right Settings Open(System), GPS on foot: 4dc0c02812441c46
+large Right Settings Open(System), GPS on foot: 5a280d8a8529e1bc
+large Right Settings Open(System), as supplied: 4dc0c02812441c46
+large Right Settings Open(System), as supplied: 5a280d8a8529e1bc
+large Right SportPicker Sport(Cardio), GPS on foot: ff44b9cac5be2ce1
+large Right SportPicker Sport(Cardio), as supplied: 01147045f08489f0
+large Right SportPicker Sport(Rowing), GPS on foot: 4dc3611c9f5fbe61
+large Right SportPicker Sport(Rowing), as supplied: 4dc3611c9f5fbe61
+large Right SportPicker Sport(Running), GPS on foot: ba3c100416bb38f0
+large Right SportPicker Sport(Running), as supplied: ba3c100416bb38f0
+large Right SportPicker Sport(Squash), GPS on foot: 933e6a78e1a9de68
+large Right SportPicker Sport(Squash), as supplied: 933e6a78e1a9de68
+large Right SportPicker Sport(Volleyball), GPS on foot: 8c25c0c950c2f2fd
+large Right SportPicker Sport(Volleyball), as supplied: 8c25c0c950c2f2fd
+large Right SportPicker Sport(Walking), GPS on foot: decd8cb8b90ccef6
+large Right SportPicker Sport(Walking), as supplied: decd8cb8b90ccef6
+large Right Utilities Open(AlarmEditor), GPS on foot: 29b1b18184a5d33e
+large Right Utilities Open(AlarmEditor), as supplied: 29b1b18184a5d33e
+large Right Utilities Open(Bluetooth), GPS on foot: bc804176da947a02
+large Right Utilities Open(Bluetooth), as supplied: bc804176da947a02
+large Right Utilities Open(Settings), GPS on foot: 201644e4831ce24b
+large Right Utilities Open(Settings), as supplied: 201644e4831ce24b

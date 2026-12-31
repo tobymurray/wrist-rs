@@ -339,7 +339,7 @@ class Session:
 FILE_REQUESTS = {pb.ToWatch.LIST_FILES_FIELD_NUMBER, pb.ToWatch.READ_FILE_FIELD_NUMBER,
                  pb.ToWatch.ACK_FILE_FIELD_NUMBER}
 # The watch's word for a FIT sport and sub-sport.
-SPORTS = {(10, 26): 'cardio', (1, 0): 'running', (64, 94): 'squash', (75, 0): 'volleyball', (15, 14): 'rowing'}
+SPORTS = {(10, 26): 'cardio', (1, 0): 'run', (11, 0): 'walk', (64, 94): 'squash', (75, 0): 'volleyball', (15, 14): 'row'}
 
 
 def digits(id):

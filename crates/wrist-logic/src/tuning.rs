@@ -745,13 +745,13 @@ mod tests {
     fn a_sports_screens_are_named_on_the_console() {
         use crate::workout::{LAP, RUN};
         let run = Kind::Running;
-        assert_eq!(parse("running screens"), Some(Asked::Screens(run)));
-        assert_eq!(parse("running screens default"), Some(Asked::Change(Change::OwnScreens(run))));
-        let Some(Asked::Change(change)) = parse("running screens lap heart pace") else { panic!("a list") };
+        assert_eq!(parse("run screens"), Some(Asked::Screens(run)));
+        assert_eq!(parse("run screens default"), Some(Asked::Change(Change::OwnScreens(run))));
+        let Some(Asked::Change(change)) = parse("run screens lap heart pace") else { panic!("a list") };
         let mut t = Tuning::default();
         t.apply(change);
         assert_eq!(t.screens().shown(run), [LAP, HEART, RUN]);
-        for bad in ["screens", "running screens lap lap", "running screens hop", "squash screens route", "running screens default lap", "running screens lap default"] {
+        for bad in ["screens", "run screens lap lap", "run screens hop", "squash screens route", "run screens default lap", "run screens lap default"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }
@@ -845,7 +845,7 @@ mod tests {
                 assert_eq!(parse(&std::format!("cardio {} {}", d.word, c.word)), Some(Asked::Change(Change::Set(CARDIO, s, at))));
             }
         }
-        for no in ["golf", "gps maybe", "cardio gps on now", "signal 10", "gps cardio", "rowing gps on", "rowing gps"] {
+        for no in ["golf", "gps maybe", "cardio gps on now", "signal 10", "gps cardio", "row gps on", "row gps"] {
             assert_eq!(parse(no), None, "{no}");
         }
     }

@@ -271,7 +271,7 @@ impl sim::Watch for Simulator {
         Control::new("key", "Bluetooth", "Key trouble", Kind::Choice(&["none", "phone kept an old key", "phone lost its key"])),
         Control::new("strap", "Heart-rate strap", "Strap", Kind::Choice(STRAP_NAMES)),
         Control::new("bpm", "Heart-rate strap", "Heart rate", Kind::Range { min: 30, max: 220, unit: "bpm" }),
-        Control::new("sport", "Workout", "Sport", Kind::Choice(&["cardio", "running", "squash", "volleyball", "rowing"])),
+        Control::new("sport", "Workout", "Sport", Kind::Choice(&["cardio", "run", "walk", "squash", "volleyball", "row"])),
         Control::new("gps", "Workout", "GPS receiver", Kind::Choice(&["finds a fix", "keeps looking", "loses its fix", "does not answer", "not fitted"])),
         Control::new("rower", "Workout", "Rowing machine", Kind::Choice(STRAP_NAMES)),
         Control::new("log", "Workout", "Workout log", Kind::Choice(&["empty", "nearly full", "not working"])),

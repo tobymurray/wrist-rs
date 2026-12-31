@@ -871,7 +871,7 @@ fn refused(uart: Uart, mounted: bool, clock_set: bool, rower: Option<RowerState>
     let why = refusal(mounted, clock_set, rower);
     match why {
         Some(Refusal::Clock) => uart.write_line("[workout] not started: the clock is not set (`time set`)"),
-        Some(Refusal::Rower(RowerState::Unselected)) => uart.write_line("[workout] not started: no PM5 chosen (`ble pm5 <address> (random)`, or Select on rowing's workout page)"),
+        Some(Refusal::Rower(RowerState::Unselected)) => uart.write_line("[workout] not started: no PM5 chosen (`ble pm5 <address> (random)`, or Select on row's workout page)"),
         Some(Refusal::Rower(RowerState::RadioOff)) => uart.write_line("[workout] not started: Bluetooth is off (`ble on`)"),
         Some(Refusal::Rower(RowerState::Connecting | RowerState::Connected)) => uart.write_line("[workout] not started: the PM5 has sent no fresh status yet"),
         Some(Refusal::Rower(RowerState::Failed)) => uart.write_line("[workout] not started: the PM5 stopped answering (`ble pm5 retry`)"),

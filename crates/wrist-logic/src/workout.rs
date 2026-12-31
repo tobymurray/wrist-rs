@@ -86,7 +86,7 @@ impl Activity {
     #[must_use]
     pub const fn screens(kind: Kind) -> &'static [ScreenId] {
         match kind {
-            Kind::Running => &[RUN, LAP, LAPS, HEART, WHOLE, ROUTE, CLOCK],
+            Kind::Running | Kind::Walking => &[RUN, LAP, LAPS, HEART, WHOLE, ROUTE, CLOCK],
             Kind::Rowing => &[RUN, LAP, LAPS, HEART, WHOLE, CLOCK],
             Kind::Cardio => &[OVERVIEW, LAP, LAPS, WHOLE, ROUTE, CLOCK],
             Kind::Squash | Kind::Volleyball => &[OVERVIEW, LAP, LAPS, CLOCK],
@@ -234,7 +234,7 @@ impl Laps {
     /// The lap under way ends by itself, `kind` marking its own.
     #[must_use]
     pub const fn ends_itself(self, kind: Kind, metres: u32) -> bool {
-        matches!(kind, Kind::Running) && self.under_way_m(metres) >= AUTO_LAP_M
+        matches!(kind, Kind::Running | Kind::Walking) && self.under_way_m(metres) >= AUTO_LAP_M
     }
 
     /// How long the lap under way has taken.
@@ -1537,6 +1537,7 @@ mod tests {
     fn a_run_laps_itself_each_kilometre_from_the_last_lap() {
         let mut laps = Laps::default();
         assert!(!laps.ends_itself(Kind::Running, 999) && laps.ends_itself(Kind::Running, 1_002));
+        assert!(!laps.ends_itself(Kind::Walking, 999) && laps.ends_itself(Kind::Walking, 1_002));
         assert!(!laps.ends_itself(Kind::Cardio, 5_000));
         laps.mark(330, 1_002, LapBy::Distance);
         assert_eq!((laps.last_s(), laps.under_way_m(1_100)), (Some(330), 100));
