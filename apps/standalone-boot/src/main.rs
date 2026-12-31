@@ -529,9 +529,6 @@ static FRAMEBUFFER: ConstStaticCell<[u8; (lcd::WIDTH * lcd::HEIGHT) as usize]> =
     ConstStaticCell::new([0u8; (lcd::WIDTH * lcd::HEIGHT) as usize]);
 /// The scene on the glass and the one being drawn, by turns.
 static SCENES: ConstStaticCell<[Scene; 2]> = ConstStaticCell::new([Scene::new(), Scene::new()]);
-/// Columns repainted between yields.
-const STRIP: usize = 16;
-
 /// The clocks every Stop exit restores (`HARDWARE.md`, "Stop modes"), with
 /// the USB block's when `usb`.
 pub(crate) fn rcc_config(usb: bool) -> rcc::Config {
@@ -1551,7 +1548,7 @@ async fn show(
     let changed = scene.changed_columns(before);
     cost.changed.add(c);
     embassy_futures::yield_now().await;
-    for columns in wrist_display::glass::text::strips(&changed, STRIP) {
+    for columns in composed.strips(&changed) {
         let t = Instant::now();
         let c = busy::cycles();
         pages::repaint(fb, scene, before, columns);

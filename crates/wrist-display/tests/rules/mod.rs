@@ -7,7 +7,7 @@ use wrist_display::glass::scene::Scene;
 use wrist_display::glass::scheme::Scheme;
 use wrist_display::glass::icons::Icon;
 use wrist_display::glass::sheet::{Look, Side, EDGE, LED, MARGIN, SMALL, STRIP};
-use wrist_display::glass::text::{strips, Across, Fill, Glass, Placed};
+use wrist_display::glass::text::{Across, Fill, Glass, Placed};
 use wrist_display::glass::{HEIGHT, WIDTH};
 use wrist_display::l10n::Locale;
 
@@ -130,7 +130,7 @@ pub fn repaints(frames: &[Glass]) {
         for i in 1..frames.len() {
             let after = &frames[i * stride % frames.len()];
             let next = Scene::of(after);
-            for columns in strips(&next.changed_columns(Some(&scene)), 16) {
+            for columns in after.strips(&next.changed_columns(Some(&scene))) {
                 assert!(repaint(&mut fb, &next, Some(&scene), columns));
             }
             let wrong: Vec<_> = fb.iter().zip(pixels(after)).enumerate().filter(|(_, (a, b))| **a != *b).map(|(at, (a, b))| (at % 240, at / 240, *a, b)).collect();

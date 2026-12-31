@@ -418,6 +418,18 @@ impl Glass {
         self.art.as_ref()
     }
 
+    /// [`strips`] of `marked`, each to repaint in one step: narrower over a dial, whose hands and ticks [`Art`] works out a pixel at a time.
+    pub fn strips<'a>(&self, marked: &'a [bool; WIDTH as usize]) -> impl Iterator<Item = Range<i32>> + 'a {
+        strips(marked, self.widest())
+    }
+
+    const fn widest(&self) -> usize {
+        match self.art {
+            Some(Art::Dial(_)) => 8,
+            Some(Art::Trace(_) | Art::Sky(_)) | None => 16,
+        }
+    }
+
     /// `art` in place of any before it.
     pub const fn put_art(&mut self, art: Art) {
         self.art = Some(art);
