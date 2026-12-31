@@ -32,7 +32,7 @@ pub(crate) fn shown() -> RowerState {
 fn show(next: RowerState) {
     let was = SHOWN.lock(|s| s.replace(next));
     if (was == RowerState::Unselected) != (next == RowerState::Unselected) {
-        // Lists say whether one is chosen.
+        // Not the workout page's alone: [`crate::workout::rower_chosen`].
         crate::wake_display();
     } else if was != next {
         crate::redraw(wrist_logic::pages::Page::Workout);

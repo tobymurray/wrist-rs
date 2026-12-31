@@ -90,7 +90,8 @@ pub const fn phone_word(phone: PhoneStatus) -> Msg {
     }
 }
 
-/// The radio down, a key's trouble, or until when one can pair, or how many have paired, if that is known.
+/// The radio down, a key's trouble, until when one can pair, or how many have paired, if that is
+/// known.
 fn pairing(l: &mut Line, bt: &Bluetooth, look: Look) -> Result<bool, Overflow> {
     let locale = look.locale;
     let down = match bt.phone {

@@ -196,7 +196,8 @@ sensor-none = no strap
 sensor-select-chooses = choose one
 # A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
 sensor-select-changes = change it
-# A sensor chosen, or pairing marked, the radio off; or held after a fault, its retry on the Bluetooth page.
+# A sensor chosen, or pairing marked, the radio off; or held after a fault, its retry on the
+# Bluetooth page.
 sensor-radio-off = Bluetooth off
 sensor-radio-held = Bluetooth failed
 # Looked for, not linked since it was chosen.
