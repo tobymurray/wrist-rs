@@ -11,7 +11,7 @@ use wrist_logic::wear::WearOrientation;
 
 use crate::journal::{Frame, Journal, Writing};
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const RECORD_QUADS: u16 = 7;
 pub const SLOTS: u16 = QUADS_PER_PAGE / RECORD_QUADS;
 const PAYLOAD: usize = 80;

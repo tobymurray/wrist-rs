@@ -231,10 +231,10 @@ impl Laps {
         metres.saturating_sub(self.began_m)
     }
 
-    /// The lap under way ends by itself, `kind` marking its own.
+    /// The lap under way ends by itself, `plan` marking its own.
     #[must_use]
-    pub const fn ends_itself(self, kind: Kind, metres: u32) -> bool {
-        kind.laps_itself() && self.under_way_m(metres) >= AUTO_LAP_M
+    pub const fn ends_itself(self, plan: Plan, metres: u32) -> bool {
+        plan.auto_lap() && self.under_way_m(metres) >= AUTO_LAP_M
     }
 
     /// How long the lap under way has taken.
@@ -312,7 +312,7 @@ impl Progress {
     /// The lap under way ends by itself at `metres`.
     #[must_use]
     pub const fn laps_itself(&self, metres: u32) -> bool {
-        self.measures() && self.laps.ends_itself(self.plan.kind(), metres)
+        self.measures() && self.laps.ends_itself(self.plan, metres)
     }
 
     /// The lap under way has taken no time yet, so there is none to mark.
@@ -1244,10 +1244,10 @@ mod tests {
 
     #[test]
     fn a_recording_comes_to_its_time_distance_and_laps() {
-        let mut run = Progress::new(Plan::new(Kind::Running, true));
+        let mut run = Progress::new(Plan::new(Kind::Running, true).with_auto_lap(true));
         assert_eq!(run.activity(false, &Screens::SUPPLIED), Activity { far: true, route: true, ..Activity::new(Kind::Running) });
         assert!(!run.laps_itself(999) && run.laps_itself(1_000));
-        assert!(!Progress::new(Plan::new(Kind::Running, false)).laps_itself(1_000), "without GPS");
+        assert!(!Progress::new(Plan::new(Kind::Running, false).with_auto_lap(true)).laps_itself(1_000), "without GPS");
         run.lap(300, 1_000, LapBy::Distance);
         run.pause(400);
         assert_eq!(run.activity(true, &Screens::SUPPLIED), Activity { paused: true, ..of(Kind::Running) });
@@ -1536,28 +1536,43 @@ mod tests {
     #[test]
     fn a_run_laps_itself_each_kilometre_from_the_last_lap() {
         let mut laps = Laps::default();
-        assert!(!laps.ends_itself(Kind::Running, 999) && laps.ends_itself(Kind::Running, 1_002));
-        assert!(!laps.ends_itself(Kind::Walking, 999) && laps.ends_itself(Kind::Walking, 1_002));
-        assert!(!laps.ends_itself(Kind::Cardio, 5_000));
+        let [run, walk, cardio] = [Kind::Running, Kind::Walking, Kind::Cardio].map(|kind| Plan::new(kind, true).with_auto_lap(true));
+        assert!(!laps.ends_itself(run, 999) && laps.ends_itself(run, 1_002));
+        assert!(!laps.ends_itself(walk, 999) && laps.ends_itself(walk, 1_002));
+        assert!(!laps.ends_itself(cardio, 5_000));
         laps.mark(330, 1_002, LapBy::Distance);
         assert_eq!((laps.last_s(), laps.under_way_m(1_100)), (Some(330), 100));
         laps.mark(400, 1_200, LapBy::Wearer);
-        assert!(!laps.ends_itself(Kind::Running, 2_199) && laps.ends_itself(Kind::Running, 2_200));
+        assert!(!laps.ends_itself(run, 2_199) && laps.ends_itself(run, 2_200));
         laps.mark(900, 4_250, LapBy::Distance);
         assert_eq!(laps.under_way_m(4_250), 50, "one lap for a gap of more than one kilometre");
     }
 
     #[test]
     fn a_run_of_ten_kilometres_has_ten_laps() {
+        let run = Plan::new(Kind::Running, true).with_auto_lap(true);
         for m_s in 2..=7 {
             let mut laps = Laps::default();
             for s in 0..=10_000_u32.div_ceil(m_s) {
-                if laps.ends_itself(Kind::Running, s * m_s) {
+                if laps.ends_itself(run, s * m_s) {
                     laps.mark(s, s * m_s, LapBy::Distance);
                 }
             }
             assert_eq!(laps.marked, 10, "{m_s} m/s");
         }
+    }
+
+    #[test]
+    fn a_run_that_does_not_lap_itself_has_only_the_wearers_laps() {
+        let mut run = Progress::new(Plan::new(Kind::Running, true));
+        for s in 1..=2_000 {
+            assert!(!run.laps_itself(s * 3), "{s}");
+            if s % 700 == 0 {
+                run.lap(s, s * 3, LapBy::Wearer);
+            }
+        }
+        let laps = run.laps();
+        assert_eq!((laps.marked, laps.last_s(), laps.under_way_m(6_000)), (2, Some(700), 1_800));
     }
 
     #[test]

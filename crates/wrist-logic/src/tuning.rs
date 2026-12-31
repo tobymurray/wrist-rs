@@ -21,6 +21,8 @@ pub enum Setting {
     Horizon,
     /// The weakest satellite signal used, in dB.
     Signal,
+    /// Whether a workout marks a lap by itself each [`crate::workout::AUTO_LAP_M`].
+    AutoLap,
     /// The wearer's highest heart rate, for [`crate::workout::zone`].
     MaxHeart,
     /// Which face the watch wears.
@@ -47,8 +49,7 @@ pub enum Level {
 pub struct Choice {
     pub word: &'static str,
     pub value: u8,
-    /// What it costs the battery, 0 for one that changes only what is shown; `None` while not
-    /// measured.
+    /// What it costs the battery, 0 for one that powers nothing more; `None` while not measured.
     pub cost_ua: Option<u32>,
 }
 
@@ -66,7 +67,7 @@ const fn choice(word: &'static str, value: u8) -> Choice {
     Choice { word, value, cost_ua: None }
 }
 
-/// One that changes only what is shown.
+/// One that powers nothing more, such as one that changes only what is shown.
 const fn shown(word: &'static str, value: u8) -> Choice {
     Choice { word, value, cost_ua: Some(0) }
 }
@@ -112,6 +113,9 @@ const SIGNAL: Definition = Definition {
     supplied: 0,
     level: Level::Advanced,
 };
+
+const AUTO_LAP: Definition =
+    Definition { word: "auto-lap", choices: &[shown("off", 0), shown("on", 1)], supplied: 0, level: Level::SetUp };
 
 const MAX_HEART: Definition = Definition {
     word: "max-heart",
@@ -220,10 +224,12 @@ const COLOURS: Definition = look("colours", &[shown("coral", Colours::Coral as u
 const TEXT: Definition = look("text", &[shown("normal", TextSize::Normal as u8), shown("large", TextSize::Large as u8)]);
 
 impl Setting {
-    pub const ALL: [Self; 10] =
-        [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal, Self::MaxHeart, Self::Face, Self::Ground, Self::Colours, Self::Text];
-    /// The receiver's, which a sport may have its own of.
+    pub const ALL: [Self; 11] =
+        [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal, Self::AutoLap, Self::MaxHeart, Self::Face, Self::Ground, Self::Colours, Self::Text];
+    /// The receiver's.
     pub const GPS: [Self; 5] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal];
+    /// Those a sport may have its own of.
+    pub const SPORT: [Self; 6] = [Self::Route, Self::Movement, Self::Band, Self::Horizon, Self::Signal, Self::AutoLap];
     /// How the watch looks.
     pub const LOOK: [Self; 4] = [Self::Face, Self::Ground, Self::Colours, Self::Text];
 
@@ -235,6 +241,7 @@ impl Setting {
             Self::Band => &BAND,
             Self::Horizon => &HORIZON,
             Self::Signal => &SIGNAL,
+            Self::AutoLap => &AUTO_LAP,
             Self::MaxHeart => &MAX_HEART,
             Self::Face => &FACE,
             Self::Ground => &GROUND,
@@ -291,6 +298,7 @@ impl Scope {
         match (self, setting) {
             (Self::Every, _) => true,
             (Self::Sport(kind), Setting::Route | Setting::Movement | Setting::Band | Setting::Horizon | Setting::Signal) => kind.takes_gps(),
+            (Self::Sport(kind), Setting::AutoLap) => kind.laps_itself(),
             (Self::Sport(_), _) => false,
         }
     }
@@ -319,13 +327,13 @@ impl Layer {
 const SPORTS: usize = Kind::ALL.len();
 /// The bytes [`Tuning::encode`] gives.
 pub const BYTES: usize = KEPT + screens::BYTES;
-/// Of those, the settings': a sport keeps only the ones it can have of its own, GPS's.
-const KEPT: usize = (Setting::ALL.len() + SPORTS * Setting::GPS.len()).div_ceil(2);
-// GPS's are numbered first, as `Tuning::place` has a sport's.
+/// Of those, the settings': a sport keeps only [`Setting::SPORT`].
+const KEPT: usize = (Setting::ALL.len() + SPORTS * Setting::SPORT.len()).div_ceil(2);
+// A sport's are numbered first, as `Tuning::place` has them.
 const _: () = {
     let mut at = 0;
-    while at < Setting::GPS.len() {
-        assert!((Setting::GPS[at] as usize) < Setting::GPS.len());
+    while at < Setting::SPORT.len() {
+        assert!((Setting::SPORT[at] as usize) < Setting::SPORT.len());
         at += 1;
     }
 };
@@ -430,7 +438,8 @@ impl Tuning {
     /// What a workout of `kind` records, on a watch with a GPS `receiver` or not.
     #[must_use]
     pub fn plan(&self, kind: Kind, receiver: bool) -> Plan {
-        Plan::new(kind, receiver && self.value(Scope::Sport(kind), Setting::Route) != 0)
+        let on = |setting| self.value(Scope::Sport(kind), setting) != 0;
+        Plan::new(kind, receiver && on(Setting::Route)).with_auto_lap(on(Setting::AutoLap))
     }
 
     /// Something was chosen for `scope`, for [`Change::UseDefault`] to give up.
@@ -520,7 +529,7 @@ impl Tuning {
     /// Each scope with each setting it can have of its own, in the order they are kept.
     fn kept() -> impl Iterator<Item = (Scope, Setting)> {
         let every = Setting::ALL.into_iter().map(|s| (Scope::Every, s));
-        every.chain(Kind::ALL.into_iter().flat_map(|kind| Setting::GPS.into_iter().map(move |s| (Scope::Sport(kind), s))))
+        every.chain(Kind::ALL.into_iter().flat_map(|kind| Setting::SPORT.into_iter().map(move |s| (Scope::Sport(kind), s))))
     }
 
     /// Where a record keeps `s` for `scope`, in half bytes: by their numbers, whatever order the
@@ -528,7 +537,7 @@ impl Tuning {
     const fn place(scope: Scope, s: Setting) -> usize {
         match scope {
             Scope::Every => s as usize,
-            Scope::Sport(kind) => Setting::ALL.len() + kind as usize * Setting::GPS.len() + s as usize,
+            Scope::Sport(kind) => Setting::ALL.len() + kind as usize * Setting::SPORT.len() + s as usize,
         }
     }
 
@@ -757,8 +766,51 @@ mod tests {
     }
 
     #[test]
-    fn a_sport_has_only_gps_of_its_own() {
-        assert!(Setting::ALL.into_iter().all(|s| Scope::Sport(Kind::Running).takes(s) == Setting::GPS.contains(&s)));
+    fn a_sport_has_of_its_own_only_what_it_does_something_with() {
+        for kind in Kind::ALL {
+            for s in Setting::ALL {
+                let does = if s == Setting::AutoLap { kind.laps_itself() } else { kind.takes_gps() && Setting::GPS.contains(&s) };
+                assert_eq!(Scope::Sport(kind).takes(s), does, "{kind:?} {s:?}");
+            }
+        }
+        assert!(Setting::ALL.into_iter().all(|s| Scope::Sport(Kind::Running).takes(s) == Setting::SPORT.contains(&s)));
+    }
+
+    /// Off until asked for, by a sport or for every one, and only a sport that can lap itself does.
+    #[test]
+    fn a_sport_laps_itself_only_when_told_to() {
+        let laps = |t: &Tuning| Kind::ALL.into_iter().filter(|&k| t.plan(k, true).auto_lap()).collect::<std::vec::Vec<_>>();
+        let mut t = Tuning::default();
+        let steps: [(&str, &[Kind]); 6] = [
+            ("auto-lap off", &[]),
+            ("run auto-lap on", &[Kind::Running]),
+            ("auto-lap on", &[Kind::Running, Kind::Walking]),
+            ("run auto-lap off", &[Kind::Walking]),
+            ("run auto-lap default", &[Kind::Running, Kind::Walking]),
+            ("auto-lap default", &[]),
+        ];
+        assert_eq!(laps(&t), []);
+        for (ask, lapping) in steps {
+            let Some(Asked::Change(change)) = parse(ask) else { panic!("{ask}") };
+            t.apply(change);
+            assert_eq!(laps(&t), lapping, "{ask}");
+            assert_eq!(Tuning::decode(&t.encode()), Some(t), "{ask}");
+        }
+        assert_eq!(t, Tuning::default());
+        for no in ["cardio auto-lap on", "row auto-lap", "run auto-lap maybe"] {
+            assert_eq!(parse(no), None, "{no}");
+        }
+    }
+
+    /// It is no part of GPS, whose reset leaves it.
+    #[test]
+    fn a_reset_of_gps_leaves_a_sports_own_laps() {
+        let run = Scope::Sport(Kind::Running);
+        let mut t = Tuning::default();
+        t.apply(Change::Set(run, Setting::AutoLap, 1));
+        assert_eq!((t.differs(run), t.mode(run)), (false, Mode::OnFoot));
+        t.apply(Change::UseDefault(run));
+        assert!(t.plan(Kind::Running, true).auto_lap());
     }
 
     #[test]

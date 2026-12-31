@@ -142,6 +142,7 @@ fn a_list_reads_its_name_the_row_chosen_what_it_is_set_to_and_its_neighbours() {
     assert_eq!(of(Page::SetUp(CARDIO))[2], ["cardio", "screens", "heart strap", "advanced"]);
     assert_eq!(of(Page::Display)[0], ["display", "face", "rail", "text", "ground"]);
     assert_eq!(of(Page::Screens(Kind::Running))[1], ["screens", "lap", "2 of 7", "pace", "laps"]);
+    assert_eq!(of(Page::SetUp(Scope::Sport(Kind::Running)))[2], ["run", "auto lap", "off", "heart strap", "screens"]);
     // Two rows are not three.
     assert_eq!(of(Page::SetUp(Scope::Every))[..2], [vec!["every sport", "GPS", "off", "advanced"], vec!["every sport", "advanced", "GPS"]]);
     assert_eq!(of(Page::SetUp(Scope::Sport(Kind::Rowing)))[0], ["row", "rower", "chosen", "screens", "heart strap"]);

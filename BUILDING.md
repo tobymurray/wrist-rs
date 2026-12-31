@@ -208,11 +208,11 @@ or sets the wear (left wrist, right wrist with the sides swapped, or turned half
 lists the button each role is on, as Select on the system page cycles it. A new wear is saved
 with the settings and kept across restarts. `wear inverted` also turns the picture half a
 turn. A hold resets into the bootloader whatever the wear.
-`set` lists the GPS settings every sport shares, your highest heart rate and how the watch looks,
-each with its default, its choices and what it costs the battery, if measured; `set cardio` lists a
-sport's own.
+`set` lists the GPS settings and `auto-lap` every sport shares, your highest heart rate and how the
+watch looks, each with its default, its choices and what it costs the battery, if measured;
+`set cardio` lists a sport's own.
 `set cardio gps on` changes one, `set cardio gps default` gives that back, and `set cardio default`
-all of them. They are the rows the watch has under GPS, `max heart` and `display`, from the same
+all of GPS's. They are the rows the watch has under GPS, `max heart` and `display`, from the same
 definitions ([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
 given them as a workout's page or its start powers it on, and one changed while it runs at once,
 recording or not. The console says how it answered, as
@@ -221,6 +221,10 @@ recording or not. The console says how it answered, as
 receiver is switched to another band without being turned off, its GNSS stopped and started
 again around the band, and the `[gps] L1 setup done; tracking L1` line says which it tracks; a
 workout's receiver line names each band it tracked.
+
+`set run auto-lap on` has a run mark a lap itself every kilometre, and `set auto-lap on` a walk
+too, unless either has a choice of its own. It is off as supplied, and a workout keeps to what it
+started with. It is the `auto lap` row of the sport's *set up*.
 
 `set face rail|horizon|swiss`, `set ground dark|white`, `set colours coral|distinct` and
 `set text normal|large` are the rows under `display`: `distinct` tells the places apart with

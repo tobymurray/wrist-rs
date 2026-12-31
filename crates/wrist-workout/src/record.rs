@@ -44,7 +44,7 @@ struct Profile {
     sub_sport: SubSport,
     channels: Channels,
     route: Route,
-    /// It marks a lap each [`crate::track::AUTO_LAP_M`].
+    /// It can mark a lap each [`crate::track::AUTO_LAP_M`].
     laps_itself: bool,
     word: &'static str,
 }
@@ -147,7 +147,8 @@ impl Kind {
         matches!(self.profile().route, Route::Expected)
     }
 
-    /// Whether this kind marks a lap by itself each [`crate::track::AUTO_LAP_M`].
+    /// Whether this kind can mark a lap by itself each [`crate::track::AUTO_LAP_M`]
+    /// ([`Plan::auto_lap`]).
     #[must_use]
     pub const fn laps_itself(self) -> bool {
         self.profile().laps_itself
@@ -160,19 +161,26 @@ impl Kind {
     }
 }
 
-/// A workout to start: its kind and whether it records a route, which only a kind that
-/// [`Kind::takes_gps`] can.
+/// A workout to start: its kind, whether it records a route, which only a kind that
+/// [`Kind::takes_gps`] can, and whether it laps itself, which only one that [`Kind::laps_itself`] can.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     kind: Kind,
     gps: bool,
+    auto_lap: bool,
 }
 
 impl Plan {
     /// `kind`, with a route if `gps` and the kind takes one.
     #[must_use]
     pub const fn new(kind: Kind, gps: bool) -> Self {
-        Self { kind, gps: gps && kind.takes_gps() }
+        Self { kind, gps: gps && kind.takes_gps(), auto_lap: false }
+    }
+
+    /// This plan marking its own laps if `on` and the kind does.
+    #[must_use]
+    pub const fn with_auto_lap(self, on: bool) -> Self {
+        Self { auto_lap: on && self.kind.laps_itself(), ..self }
     }
 
     #[must_use]
@@ -184,6 +192,12 @@ impl Plan {
     #[must_use]
     pub const fn gps(self) -> bool {
         self.gps
+    }
+
+    /// Whether it marks a lap by itself each [`crate::track::AUTO_LAP_M`].
+    #[must_use]
+    pub const fn auto_lap(self) -> bool {
+        self.auto_lap
     }
 
     /// What each second records.
@@ -489,6 +503,8 @@ mod tests {
             assert_eq!(plan.gps(), on_foot || kind == Kind::Cardio, "{kind:?}");
             assert_eq!(kind.wants_gps(), on_foot, "{kind:?}");
             assert_eq!(kind.laps_itself(), on_foot, "{kind:?}");
+            assert!(!plan.auto_lap() && !plan.with_auto_lap(false).auto_lap(), "{kind:?}");
+            assert_eq!(plan.with_auto_lap(true).auto_lap(), on_foot, "{kind:?}");
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
         }

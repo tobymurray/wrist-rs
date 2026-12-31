@@ -199,8 +199,8 @@ fn a_list_of_screens_the_sport_has_not_costs_nothing_else() {
         let mut p = preference(1);
         p.tuning.apply(Change::Screens(Kind::Cardio, Chosen::named(Kind::Cardio, ["clock", "lap"].into_iter()).unwrap()));
         save(&mut s, &mut f, p).unwrap();
-        assert_eq!(f.raw(0, 3).unwrap()[4], 0x26, "Cardio's");
-        rewrite(&mut f, 0, 0, |b| b[52..56].copy_from_slice(&list));
+        assert_eq!(f.raw(0, 3).unwrap()[8], 0x26, "Cardio's");
+        rewrite(&mut f, 0, 0, |b| b[56..60].copy_from_slice(&list));
         let s = recover(&mut f);
         assert_eq!((s.damaged(), s.value().strap), (0, p.strap));
         assert_eq!(s.value().tuning.value(Scope::Sport(Kind::Cardio), Setting::Horizon), p.tuning.value(Scope::Sport(Kind::Cardio), Setting::Horizon));
@@ -289,14 +289,15 @@ fn golden_record_has_a_stable_byte_envelope() {
     let mut tuning = Tuning::default();
     tuning.apply(Change::Set(Scope::Every, Setting::Route, 1));
     tuning.apply(Change::Set(Scope::Sport(Kind::Cardio), Setting::Horizon, 0));
+    tuning.apply(Change::Set(Scope::Sport(Kind::Running), Setting::AutoLap, 1));
     tuning.apply(Change::Screens(Kind::Cardio, Chosen::named(Kind::Cardio, ["clock", "lap"].into_iter()).unwrap()));
     save(&mut s, &mut f, Preferences { radio: true, tuning, ..Preferences::default() }).unwrap();
-    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(f.raw(0, 1).unwrap(), b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    // GPS on for every sport, and the horizon's first choice for Cardio; then Cardio's
-    // screens, its clock (6) and its lap (2).
-    assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    assert_eq!(f.raw(0, 3).unwrap(), b"\x00\x00\x00\x00\x26\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    // GPS on for every sport, the horizon's first choice for Cardio, and a run lapping itself; then
+    // Cardio's screens, its clock (6) and its lap (2).
+    assert_eq!(f.raw(0, 2).unwrap(), b"\x02\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 3).unwrap(), b"\x00\x00\x00\x00\x00\x00\x00\x00\x26\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(f.raw(0, 4).unwrap(), &[0; 16]);
     assert_eq!(f.raw(0, 5).unwrap(), &[0; 16]);
     let crc = crc32(&[0, 1, 2, 3, 4, 5].map(|q| *f.raw(0, q).unwrap()).concat());
@@ -466,6 +467,21 @@ fn a_record_this_version_reads_wins_over_the_note() {
     assert_eq!(Store::recover(&mut f, noted).value(), preference(1));
 }
 
+#[test]
+fn a_sport_lapping_itself_is_kept() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    let laps = |s: &Store| [Kind::Running, Kind::Walking].map(|k| s.value().tuning.plan(k, true).auto_lap());
+    assert_eq!(laps(&s), [false, false]);
+    for (kind, on, kept) in [(Kind::Running, 1, [true, false]), (Kind::Walking, 1, [true, true]), (Kind::Running, 0, [false, true])] {
+        let mut p = s.value();
+        p.tuning.apply(Change::Set(Scope::Sport(kind), Setting::AutoLap, on));
+        save(&mut s, &mut f, p).unwrap();
+        s = recover(&mut f);
+        assert_eq!(laps(&s), kept, "{kind:?} {on}");
+    }
+}
+
 /// A record keeps a setting, its choice, a sport and a screen by their numbers, so any change to
 /// these needs a new [`VERSION`], but for what is added after the others.
 #[test]
@@ -473,7 +489,7 @@ fn a_saved_choice_is_still_the_one_it_was() {
     let mut places = Setting::ALL;
     places.sort_by_key(|s| *s as usize);
     let words: Vec<_> = places.iter().map(|s| s.definition().choices.iter().map(|c| c.word).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!((VERSION, words.join("; ").as_str()), (7, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220; rail horizon swiss; dark white; coral distinct; normal large"));
+    assert_eq!((VERSION, words.join("; ").as_str()), (8, "off on; foot faster; L1+L5 L1; 0 5 10 15 20; 9 15 20 25 30; off on; 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220; rail horizon swiss; dark white; coral distinct; normal large"));
     let mut sports = Kind::ALL.map(|k| (k as usize, k.word()));
     sports.sort_unstable();
     assert_eq!(sports, [(0, "cardio"), (1, "run"), (2, "squash"), (3, "volleyball"), (4, "row"), (5, "walk")]);

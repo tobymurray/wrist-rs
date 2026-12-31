@@ -356,7 +356,7 @@ fn tune(tx: &mut UartTx<'_, Async>) {
             Setting::Horizon => Command::horizon(value),
             Setting::Signal => Command::signal(value),
             // The band is the start-up's to send.
-            Setting::Route | Setting::Band | Setting::MaxHeart | Setting::Face | Setting::Ground | Setting::Colours | Setting::Text => continue,
+            Setting::Route | Setting::Band | Setting::AutoLap | Setting::MaxHeart | Setting::Face | Setting::Ground | Setting::Colours | Setting::Text => continue,
         };
         let _ = tx.blocking_write(command.bytes());
     }
