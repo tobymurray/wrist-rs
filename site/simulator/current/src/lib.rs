@@ -27,7 +27,7 @@ use wrist_display::glass::workout::{compose_ended, compose_ready, compose_told, 
 use wrist_display::panel::Rotation;
 use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::Editor;
-use wrist_logic::buttons::{self, Buttons, Hold, Pushed, Sampled};
+use wrist_logic::buttons::{self, Hold, Pushed, Sampled};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::haptic::ALARM_FOR_MS;
 use wrist_logic::power::ChargeNow;
@@ -37,7 +37,7 @@ use wrist_logic::time::alarms::{Alarm, Alarms, Checked, Days, Found, Minute, DAY
 use wrist_logic::time::{civil_of_seconds, Civil};
 use wrist_logic::tuning::{Change, Scope, Setting, Tuning};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
-use wrist_logic::workout::{average_s_km, refusal, start_check, Act, Activity, Ended, EndedBy, Far, Notice, Page as WorkoutPage, Pressed, Progress, Recorded, Refusal, RowerState, ROUTE};
+use wrist_logic::workout::{average_s_km, refusal, start_check, Act, Activity, Ended, EndedBy, Far, Notice, Page as WorkoutPage, Pressed, Progress, Recorded, Refusal, RowerState, Told, ROUTE};
 use wrist_workout::read::Ending;
 use wrist_workout::record::{LapBy, Plan};
 use wrist_workout::route::{Route, Sketch};
@@ -200,7 +200,6 @@ pub struct Simulator {
     now: u64,
     clock: Option<Civil>,
     nav: Nav,
-    buttons: Buttons,
     wear: WearOrientation,
     hold: Hold,
     restart: Option<Restart>,
@@ -237,8 +236,7 @@ pub struct Simulator {
     /// What the last recording to end came to.
     ended: Option<(u32, Ended)>,
     notice: Notice,
-    /// Since when the page has shown why a recording ended, while it does.
-    end_shown: Option<u64>,
+    told: Told,
     tuning: Tuning,
     gps: usize,
     log: usize,
@@ -284,8 +282,8 @@ impl sim::Watch for Simulator {
     const SAMPLE_MS: u64 = buttons::SAMPLE_MS;
 
     fn boot() -> Self {
-        let mut buttons = Buttons::new();
-        buttons.sample(0, WearOrientation::LeftWrist, false, |_| false);
+        let mut hold = Hold::default();
+        hold.sample(0, WearOrientation::LeftWrist, 0, false, |_| false, |_| false);
         Self {
             now: 0,
             clock: None,
@@ -294,9 +292,8 @@ impl sim::Watch for Simulator {
                 nav.tuned(Tuning::SUPPLIED, true);
                 nav
             },
-            buttons,
             wear: WearOrientation::LeftWrist,
-            hold: Hold::default(),
+            hold,
             restart: None,
             restarted_at: None,
             lit_until: None,
@@ -327,7 +324,7 @@ impl sim::Watch for Simulator {
             receiver: None,
             ended: None,
             notice: Notice::default(),
-            end_shown: None,
+            told: Told::new(),
             tuning: Tuning::SUPPLIED,
             gps: 0,
             log: 0,
@@ -337,25 +334,24 @@ impl sim::Watch for Simulator {
     fn sample(&mut self, now: u64, down: u32) {
         self.now = now;
         if self.restarted_at.is_some() {
-            self.buttons = Buttons::new();
-            self.buttons.sample(self.physical(down), self.wear, false, |_| false);
+            self.hold = Hold::default();
+            self.hold.sample(self.physical(down), self.wear, now, false, |_| false, |_| false);
             return;
         }
-        self.hold.follow(&self.buttons, now, self.lit());
-        let scrolls = self.nav.scrolls(self.hold.from_ms, self.ringing_since.is_some(), self.restart.is_some());
-        let mut buttons = self.buttons;
-        let sampled = buttons.sample(self.physical(down), self.wear, scrolls, |button| scrolls && self.at_once(button));
-        self.buttons = buttons;
+        let mut hold = self.hold;
+        let scrolls = |from| self.nav.scrolls(from, self.ringing_since.is_some(), self.restart.is_some());
+        let (sampled, pushed) = hold.sample(self.physical(down), self.wear, now, self.lit(), scrolls, |button| self.at_once(button));
+        self.hold = hold;
         match sampled {
             Sampled::Nothing => {}
             Sampled::Down => self.lit_until = self.lit_until.max(Some(now + LIT_FOR_MS)),
             Sampled::Press(press) => {
                 self.note = "";
-                self.press(press, self.hold.pushed(&self.buttons, now));
+                self.press(press, pushed);
             }
             Sampled::Repeat(button) => {
                 self.lit_until = self.lit_until.map(|_| now + LIT_FOR_MS);
-                self.move_by(Press { button, long: false }, Pushed::step(now));
+                self.move_by(Press { button, long: false }, pushed);
             }
             Sampled::Countdown(left) => {
                 self.lit_until = None;
@@ -465,7 +461,7 @@ impl sim::Watch for Simulator {
         if self.nav.page() == Page::Workout {
             self.workout = self.workout.following(self.recorded());
             self.workout.meets(self.can_start());
-            self.end_shown = self.notice.unseen().and(self.end_shown.or(Some(now)));
+            self.told.up(self.notice, now);
         }
         if let Some(s) = &mut self.session {
             if s.progress.laps_itself(s.metres(now)) {
@@ -530,8 +526,7 @@ impl Simulator {
     fn at_once(&self, button: LogicalButton) -> bool {
         self.nav.at_once(button, self.now, self.pairings(), self.recording(), |taker| match taker {
             Taker::AlarmEditor => Some(self.editor.at_once(button, &self.alarms)),
-            Taker::Workout if self.notice.unseen().is_some() => Some(true),
-            Taker::Workout => self.workout.at_once(button, self.recorded(), &self.activity(), self.now, self.can_start(), self.offers_route(self.sport())),
+            Taker::Workout => self.workout.at_once(button, self.notice, self.recorded(), &self.activity(), self.now, self.can_start(), self.offers_route(self.sport())),
             _ => None,
         })
     }
@@ -553,14 +548,15 @@ impl Simulator {
     }
 
     /// The pages' move for a press, or for a held Up or Down's next step.
-    fn move_by(&mut self, press: Press, Pushed { down_ms: down, made_ms: made, lit }: Pushed) {
+    fn move_by(&mut self, press: Press, pushed: Pushed) {
+        let Pushed { down_ms: down, made_ms: made, .. } = pushed;
         let (pairings, recording) = (self.pairings(), self.recording());
         let Arrival { left, up, taker } = self.nav.arrive(press, down, self.now, pairings, recording);
         if let Some(left) = left {
             self.left(left);
         }
-        if taker != Taker::Nobody && up.records() && self.notice.unseen().is_some() {
-            self.notice = self.notice.pressed(lit, made, self.end_shown);
+        if let Some(left) = self.told.pressed(self.notice, taker, up, pushed) {
+            self.notice = left;
             self.nav.take(up, self.now);
             return;
         }
@@ -713,7 +709,7 @@ impl Simulator {
     fn left(&mut self, page: Page) {
         if page.records() {
             self.workout.left();
-            self.end_shown = None;
+            self.told.away();
         }
         self.close_picker(page);
     }
@@ -722,7 +718,7 @@ impl Simulator {
     fn covered(&mut self, page: Page) {
         if page.records() {
             self.workout.covered();
-            self.end_shown = None;
+            self.told.away();
         }
         self.close_picker(page);
     }
@@ -743,7 +739,7 @@ impl Simulator {
         self.picker = None;
         self.workout = WorkoutPage::new();
         self.notice = self.notice.at_boot(self.session.take().map(|_| Ending::Open));
-        self.end_shown = None;
+        self.told.away();
         self.window_until = None;
         self.receiver = None;
         self.lit_until = None;
@@ -913,7 +909,7 @@ impl Simulator {
 
     /// The app's `workout::look_ahead`.
     fn follow_receiver(&mut self) {
-        let ahead = self.nav.holds(Page::Workout) && self.notice.unseen().is_none() && self.workout.ready(self.recorded()) && self.headroom().is_some() && self.plan().gps();
+        let ahead = self.nav.holds(Page::Workout) && self.workout.ready(self.recorded(), self.notice) && self.headroom().is_some() && self.plan().gps();
         self.power_receiver(self.session.map_or(ahead, |s| s.progress.plan().gps()));
     }
 

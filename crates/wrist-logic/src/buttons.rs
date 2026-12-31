@@ -193,25 +193,38 @@ impl Buttons {
     }
 }
 
-/// When the hold under way began, and whether the face was lit then.
+/// The buttons, with when the hold under way began and whether the face was lit then.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hold {
-    pub from_ms: u64,
+    buttons: Buttons,
+    from_ms: u64,
     lit: bool,
 }
 
 impl Hold {
-    /// Before each sample of `buttons`, the face `lit` or not.
-    pub const fn follow(&mut self, buttons: &Buttons, now_ms: u64, lit: bool) {
-        if !buttons.held() {
-            *self = Self { from_ms: now_ms, lit };
-        }
+    /// [`Buttons::held`].
+    #[must_use]
+    pub const fn held(&self) -> bool {
+        self.buttons.held()
     }
 
-    /// The press `buttons` has just given.
-    #[must_use]
-    pub const fn pushed(self, buttons: &Buttons, now_ms: u64) -> Pushed {
-        Pushed { down_ms: now_ms.saturating_sub(buttons.down_ms_ago()), made_ms: now_ms.saturating_sub(buttons.pressed_ms_ago()), lit: self.lit }
+    /// [`Buttons::sample`] at `now_ms`, the face `lit` or not, and what a press or a step given was
+    /// ([`Pushed`]). `scrolls` is asked of when the hold began, and `at_once` only if it may.
+    pub fn sample(&mut self, down: u32, wear: WearOrientation, now_ms: u64, lit: bool, scrolls: impl FnOnce(u64) -> bool, at_once: impl FnOnce(LogicalButton) -> bool) -> (Sampled, Pushed) {
+        if !self.held() {
+            (self.from_ms, self.lit) = (now_ms, lit);
+        }
+        let free = scrolls(self.from_ms);
+        let sampled = self.buttons.sample(down, wear, free, |button| free && at_once(button));
+        let pushed = match sampled {
+            Sampled::Repeat(_) => Pushed::step(now_ms),
+            _ => Pushed {
+                down_ms: now_ms.saturating_sub(self.buttons.down_ms_ago()),
+                made_ms: now_ms.saturating_sub(self.buttons.pressed_ms_ago()),
+                lit: self.lit,
+            },
+        };
+        (sampled, pushed)
     }
 }
 
@@ -269,6 +282,23 @@ mod tests {
         let mut b = Buttons::new();
         assert_eq!(b.sample(0, LeftWrist, false, |_| false), Sampled::Nothing);
         b
+    }
+
+    #[test]
+    fn a_hold_keeps_when_it_began_and_the_light_it_found() {
+        let mut hold = Hold::default();
+        let mut at = |now, down, lit, free, at_once| {
+            let mut began = None;
+            let came = hold.sample(down, LeftWrist, now, lit, |from| { began = Some(from); free }, |_| at_once);
+            (came, began.unwrap())
+        };
+        at(1_000, 0, true, true, true);
+        assert_eq!(at(2_000, BOTTOM_LEFT, false, false, true).0.0, Sampled::Down, "not at once on a page not free to scroll");
+        assert_eq!(at(2_050, BOTTOM_LEFT, true, false, true).1, 2_000);
+        let ((came, pushed), began) = at(2_100, 0, true, false, true);
+        assert_eq!((came, began), (DOWN, 2_000));
+        assert_eq!(pushed, Pushed { down_ms: 2_000, made_ms: 2_000, lit: false });
+        assert_eq!(at(3_000, BOTTOM_LEFT, true, true, true), ((DOWN, Pushed::at(3_000, true)), 3_000), "the next hold's own");
     }
 
     #[test]
