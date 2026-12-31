@@ -1,6 +1,6 @@
 //! Repainting the columns that changed leaves the frame a full render draws, whatever was there.
 
-use wrist_display::glass::face::compose_face;
+use wrist_display::glass::face::{compose_choosing, compose_face};
 use wrist_logic::tuning::Worn;
 use wrist_display::glass::pages::{render, repaint, Clock, Date, Status, EN_GB};
 use wrist_display::glass::scene::Scene;
@@ -12,7 +12,7 @@ use wrist_display::glass::{HEIGHT, WIDTH};
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
-const WIDTHS: [usize; 4] = [1, 7, 16, W];
+const WIDTHS: [usize; 5] = [1, 7, 8, 16, W];
 
 fn pixels(g: &Glass) -> Vec<u8> {
     let mut fb = vec![0u8; W * H];
@@ -21,8 +21,12 @@ fn pixels(g: &Glass) -> Vec<u8> {
 }
 
 fn face(h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
+    worn(Worn::Rail, h, m, day, soc_pct)
+}
+
+fn worn(worn: Worn, h: u8, m: u8, day: u8, soc_pct: Option<u8>) -> Glass {
     let status = Status { clock: Some(Clock { h, m, s: 0 }), date: Some(Date { year: 2026, month: 10, day }), soc_pct, ..Status::default() };
-    compose_face(Worn::Rail, &status, Look::new(Side::Right, &EN_GB)).0
+    compose_face(worn, &status, Look::new(Side::Right, &EN_GB)).0
 }
 
 /// `fb` repainted from `before` to `after`, a strip of at most `widest` columns at a time, with
@@ -60,6 +64,25 @@ fn every_minute_of_a_day() {
     let mut frames: Vec<_> = (0..24).flat_map(|h| (0..60).map(move |m| (h, m))).map(|(h, m)| face(h, m, 27, Some(87))).collect();
     frames.push(face(0, 0, 28, Some(87)));
     walk("the face", &frames);
+}
+
+#[test]
+fn every_minute_of_a_dial() {
+    let frames: Vec<_> = (0..=12).flat_map(|h| (0..60).map(move |m| (h, m))).map(|(h, m)| worn(Worn::Swiss, h, m, 27, Some(87))).collect();
+    assert!(WIDTHS.contains(&widest(&frames[0])));
+    walk("the dial", &frames);
+}
+
+/// The widest strip `g` is cut into.
+fn widest(g: &Glass) -> usize {
+    g.strips(&[true; W]).map(|s| s.len()).max().unwrap()
+}
+
+#[test]
+fn a_dial_is_repainted_in_narrower_strips() {
+    let (dial, rail) = (worn(Worn::Swiss, 12, 0, 27, Some(87)), face(12, 0, 27, Some(87)));
+    let chosen = compose_choosing(Worn::Swiss, &Status::default(), Look::new(Side::Right, &EN_GB)).0;
+    assert_eq!((widest(&dial), widest(&chosen), widest(&rail)), (8, 8, 16));
 }
 
 #[test]

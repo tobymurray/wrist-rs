@@ -16,7 +16,7 @@ rim. `l10n` holds its words per locale, compiled from [`l10n/`](../../l10n); `pa
 | [`tests/workout.rs`](tests/workout.rs) | the same | the same of every screen of every sport, that what changes is large enough to read on the move, and that a route's picture touches nothing |
 | [`tests/drawable.rs`](tests/drawable.rs) | the same | every string a built-in locale can put on a line is in that line's face |
 | [`tests/columns.rs`](tests/columns.rs) | the same | rewriting only `Glass::changed_columns` gives the frame a full rewrite does |
-| [`tests/repaint.rs`](tests/repaint.rs) | the same | repainting the changed columns in strips, every minute of a day, every charge and through every stress screen, leaves the frame a full render draws |
+| [`tests/repaint.rs`](tests/repaint.rs) | the same | repainting the changed columns in strips, every minute of a day and of a dial, every charge and through every stress screen, leaves the frame a full render draws |
 | [`examples/`](examples) | `cargo run -p wrist-display --example pages -- target/pages` | raw frames of the `pages`, the `faces`, the `lists`, the `workouts` or the `widgets`, which `tools/wrist-frame.py --raw` makes PNGs |
 
 The text is [IncisedText](https://crates.io/crates/incised-text)'s, in Atkinson Hyperlegible Next;
