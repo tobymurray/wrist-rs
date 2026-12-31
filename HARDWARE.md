@@ -740,7 +740,8 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs),
   into suspend and the BMI270 is left counting steps.
 - **The unused lines.** The slots' buses and interrupts, `BUZZER_PWM`, the touch lines, and
   the gauge's and USB switch's open-drain alerts: with the eMMC's six, 35 pins set
-  to analog, no pull. I2C4's pair follows when the GNSS slot holds another module.
+  to analog, no pull. I2C4's pair follows when the GNSS slot holds another module; with that module,
+  `IMU_INT` (PA1) is an input with its pull-down, since the IMU drives it only while a raise is routed to it.
 - **The backup SRAM's clock** (`BKPSRAMEN`), on at handover; the image keeps nothing there.
 - **RTC alarm A**, disarmed in case an earlier image armed it; the alarm's task arms it again
   once the executor runs.

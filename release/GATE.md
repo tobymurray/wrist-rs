@@ -105,6 +105,10 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
    as at 0.3.0's and 0.3.1's gates). Select held on through a restart would stop in the
    bootloader instead.
 
+8a. Raise. `cmd "imu raise on"`, wearing the watch: raising the wrist to look at the face
+    lights it for 3 s and `cmd imu` counts the raise; on the other wrist too. Worn for an
+    hour, compare the raises counted with the times you looked. `cmd "imu raise off"`.
+
 ### C. The update safety net
 
 12. `.venv/bin/python tools/wrist-update.py gate-test.bin --no-reset`, then unplug. Hold

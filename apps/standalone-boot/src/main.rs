@@ -40,7 +40,7 @@ mod workout;
 
 use core::cell::Cell;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use cortex_m_rt::{entry, exception, ExceptionFrame};
 use embassy_stm32::executor::Executor;
@@ -482,7 +482,9 @@ fn main() -> ! {
         tasks.settings.spawn(settings::saves().unwrap());
         tasks.disk.spawn(disk::idle().unwrap());
         if let Some(bus) = sensor_bus {
-            tasks.imu.spawn(imu::run(bus).unwrap());
+            // The IMU drives it only while a raise is routed to it.
+            let irq = ExtiInput::new_async(p.PA1, p.EXTI1, Pull::Down, ExtiIrqs);
+            tasks.imu.spawn(imu::run(bus, irq).unwrap());
         }
         #[cfg(feature = "emmc-write")]
         {
@@ -693,6 +695,7 @@ pub(crate) unsafe fn start_hse(polls: u32) -> bool {
 }
 
 bind_interrupts!(struct ExtiIrqs {
+    EXTI1 => exti::InterruptHandler<peripherals::EXTI1>;
     EXTI4 => exti::InterruptHandler<peripherals::EXTI4>;
     EXTI5 => exti::InterruptHandler<peripherals::EXTI5>;
     EXTI7 => exti::InterruptHandler<peripherals::EXTI7>;
@@ -736,6 +739,13 @@ static INJECTED: AtomicU32 = AtomicU32::new(0);
 
 const PRESS_QUEUE: usize = 4;
 static PRESS_IN: Channel<CriticalSectionRawMutex, Sampled, PRESS_QUEUE> = Channel::new();
+static RAISED: AtomicBool = AtomicBool::new(false);
+
+/// A raise of the wrist lights the face as a short press does.
+pub(crate) fn light_for_raise() {
+    RAISED.store(true, Ordering::Relaxed);
+    LIGHT_WAKE.signal(());
+}
 
 /// Hand the button task a debounced press; false while the queue is full.
 pub fn inject_press(press: Press) -> bool {
@@ -991,7 +1001,9 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         let (sampled, pushed) = hold.sample(down, settings::worn(), now_ms(), lcd::light_on(), scrolls, at_once);
         match sampled {
             Sampled::Nothing => {}
-            Sampled::Down => light_early(&mut light_until),
+            Sampled::Down => {
+                light_early(&mut light_until);
+            }
             Sampled::Press(press) => {
                 if !press.long {
                     PRESSES.fetch_add(1, Ordering::Relaxed);
@@ -1040,6 +1052,9 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 _ => injected_from = None,
             }
         }
+        if RAISED.swap(false, Ordering::Relaxed) && light_early(&mut light_until) {
+            uart.write_line("[imu] raise: face lit for 3 s");
+        }
         menu_light(uart, &mut light_until, &mut menu_lit);
         compare_light(uart, &mut light_until, &mut compare_lit);
         if light_until.is_some_and(|off| Instant::now() >= off) {
@@ -1078,13 +1093,15 @@ fn on_countdown(uart: Uart, left: u32) {
     uart.write_line(" s; let go to cancel");
 }
 
-/// Lights the face, or keeps it lit, as a button goes down whose press is given later. One switched
-/// on from the console is left as it is.
-fn light_early(light_until: &mut Option<Instant>) {
-    if light_until.is_some() || !lcd::light_on() {
+/// Lights the face, or keeps it lit, for a raise of the wrist or as a button goes down whose press is
+/// given later. One switched on from the console is left as it is, and false returned.
+fn light_early(light_until: &mut Option<Instant>) -> bool {
+    let lights = light_until.is_some() || !lcd::light_on();
+    if lights {
         backlight(true);
         *light_until = (*light_until).max(Some(Instant::now() + LIT_FOR));
     }
+    lights
 }
 
 /// How long the buttons go unread after a release: the contacts bounce as they part, and a bounce
@@ -1101,8 +1118,8 @@ fn at_once(button: wrist_logic::pages::LogicalButton) -> bool {
     })
 }
 
-/// A comparison's digits came up or went with no press: the button task has the light to hold or
-/// let go ([`compare_light`]).
+/// A comparison's digits came up or went with no press, or the wrist was raised: the button task has
+/// a light to hold, let go ([`compare_light`]) or turn on.
 static LIGHT_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// How long a press lights the face.
