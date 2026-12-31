@@ -38,7 +38,7 @@ fn runs() -> Vec<UnderWay> {
     let mut all = Vec::new();
     for (s, m) in [(0, 0), (59, 99), (60, 100), (605, 888), (1_431, 4_278), (3_599, 9_999), (3_600, 10_000), (12_345, 42_195), (36_000, 88_888), (86_399, 188_888)] {
         for (heart, route, paused) in [(true, true, false), (true, true, true), (false, true, false), (true, false, false), (false, false, false), (false, false, true)] {
-            for (pace, bpm, took_s) in [(Some(335), Some(152), [1; 3]), (Some(1_200), Some(88), [s; 3]), (None, None, [331; 3])] {
+            for (pace, bpm, took_s) in [(Some(335), Some(152), [1; 3]), (Some(1_800), Some(88), [s; 3]), (None, None, [331; 3])] {
                 let laps = Laps { marked: s / 300, began_s: 0, took_s, began_m: 0 };
                 let activity = Activity { heart, far: route, route, paused, laps: laps.marked > 0, ..RUNNING };
                 let far = Far { s, m: route.then_some(m) };

@@ -325,19 +325,18 @@ impl<'a> Sheet<'a> {
         self.put(font, baseline(font), (edge, paint), line);
     }
 
-    /// The heading `f` pushes, on the text's edge, after an arrow where a page is under this one
-    /// ([`Look::under`]): with the strip on the left, the arrow goes between the two and
-    /// the heading [`LED`] past the edge, as the round edge leaves the arrow no room to be further.
+    /// The heading `f` pushes, on the text's edge or, after an arrow ([`Look::under`]) with the strip
+    /// on the left, [`LED`] past it.
     pub fn headed(&mut self, font: Font, baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
         self.put_headed(font, baseline, paint, &pushed(f));
     }
 
     fn put_headed(&mut self, font: Font, baseline: i32, paint: Paint, line: &Pushed) {
-        /// From the text's ink to the arrow's middle, far enough that the two are not read as one
-        /// word, and that over the baseline, whatever the letters.
+        /// From the text's ink to the arrow's middle: any nearer, the two read as one word.
         const BESIDE: i32 = 14;
+        /// The arrow's middle over the baseline, whatever the letters.
         const OVER: i32 = 7;
-        /// The furthest left the round edge leaves the arrow's middle: a long heading is nearer it.
+        /// The furthest left the round edge leaves the arrow's middle.
         const LEAST: i32 = 58;
         let mut across = self.edge();
         if self.look.under {

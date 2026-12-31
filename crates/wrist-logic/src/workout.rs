@@ -234,7 +234,7 @@ impl Laps {
     /// The lap under way ends by itself, `kind` marking its own.
     #[must_use]
     pub const fn ends_itself(self, kind: Kind, metres: u32) -> bool {
-        matches!(kind, Kind::Running | Kind::Walking) && self.under_way_m(metres) >= AUTO_LAP_M
+        kind.laps_itself() && self.under_way_m(metres) >= AUTO_LAP_M
     }
 
     /// How long the lap under way has taken.
