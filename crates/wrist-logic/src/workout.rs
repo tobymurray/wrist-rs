@@ -195,7 +195,7 @@ pub struct Laps {
 }
 
 impl Laps {
-    /// Those a run marks by itself are each a whole kilometre: what came past it before this was
+    /// Those a sport marks by itself are each a whole kilometre: what came past it before this was
     /// asked is the next one's.
     pub fn mark(&mut self, elapsed_s: u32, metres: u32, by: LapBy) {
         self.took_s.rotate_right(1);

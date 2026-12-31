@@ -488,6 +488,7 @@ mod tests {
             let on_foot = matches!(kind, Kind::Running | Kind::Walking);
             assert_eq!(plan.gps(), on_foot || kind == Kind::Cardio, "{kind:?}");
             assert_eq!(kind.wants_gps(), on_foot, "{kind:?}");
+            assert_eq!(kind.laps_itself(), on_foot, "{kind:?}");
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
         }

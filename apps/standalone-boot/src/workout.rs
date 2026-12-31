@@ -583,7 +583,7 @@ fn warn_loss(uart: Uart) {
     tell_wearer();
 }
 
-/// Marks the lap a run ends by itself, and buzzes.
+/// Marks the lap a sport ends by itself, and buzzes.
 fn lap_itself(log: &mut Log<Region>, s: &mut Session, now: u64) {
     let (metres, elapsed) = (s.metres(), s.cadence.elapsed(now));
     if s.progress.laps_itself(metres) && log.lap(elapsed, LapBy::Distance).is_ok() {

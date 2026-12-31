@@ -132,7 +132,11 @@ mod tests {
         for s in 0..=60 {
             t.record(s, north(f64::from(s) * 0.75));
         }
-        assert!(t.pace_s_km(60).is_some_and(|p| (1_325..=1_345).contains(&p)), "{:?}", t.pace_s_km(60));
+        assert!(
+            t.pace_s_km(60).is_some_and(|p| (1_325..=1_345).contains(&p)),
+            "{:?}",
+            t.pace_s_km(60)
+        );
     }
 
     #[test]

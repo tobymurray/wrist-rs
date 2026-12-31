@@ -179,7 +179,7 @@ impl Session {
         u32::try_from(now.saturating_sub(self.since) / 1000).unwrap_or(u32::MAX)
     }
 
-    /// Pretend: 5:30 a kilometre, running or rowing.
+    /// Pretend: 5:30 a kilometre, whatever the sport.
     fn metres(&self, now: u64) -> u32 {
         self.progress.far(self.elapsed(now), 0).s.saturating_mul(100) / 33
     }
