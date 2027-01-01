@@ -173,7 +173,8 @@ digits; press Select if the Mac shows the same six. With the cable in,
 `.venv/bin/python tools/wrist-ble.py --pair` works on a Mac too: it shows the watch's six digits
 and asks whether the Mac shows the same. Do either to pair again after the Mac forgets the watch.
 
-On Android, pair **UNA** in Bluetooth settings, then connect from a BLE app. In nRF Connect,
+For the console on Android, pair **UNA** in Bluetooth settings, then connect from a BLE app; for
+workouts, see [A phone](#a-phone). In nRF Connect,
 open **Bonded**, find **UNA**, and choose **Connect with autoConnect** from the menu beside
 **Connect**. After turning Bluetooth back on, tap **Connect** again if the app stays
 disconnected. If console output stops after reconnecting, open **Nordic UART Service** and
@@ -199,6 +200,35 @@ open pairing, forget the watch on that computer, and pair again. `pair again`: a
 computer lost its key for the watch and its pairing failed; pair again from it. Either goes once
 that computer has a secure link again, or when Bluetooth is turned off. The tools say
 what to do, in one line, when they can't reach the watch.
+
+## A phone
+
+[Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge/releases), for Android, fetches your workouts
+and sets the watch's clock. It is an unofficial build of [Gadgetbridge](https://gadgetbridge.org),
+which doesn't itself know the watch. It needs wrist-rs 0.8.0 or later.
+
+1. Download the APK on the phone, check its SHA-256 against the one its release gives, and open it.
+   Android asks you to allow installs from the browser or file manager you opened it with.
+2. Turn the watch's Bluetooth on ([Bluetooth](#bluetooth)). If it has paired with a phone or computer
+   before, choose `pair a phone` too.
+3. In Wristbridge, allow nearby devices and location, which finding the watch needs. Open *Device
+   discovery*, tap **UNA**, and choose to pair. The watch's Bluetooth page shows six digits: press
+   Select if the phone shows the same six, Back if not. Allow Wristbridge to access the watch when
+   Android asks. If no digits come on a watch that has paired before, pairing may have closed, a few
+   minutes after it opened: choose `pair a phone` again. One paired with 4 phones or computers
+   already refuses another until one is forgotten ([Bluetooth](#bluetooth)).
+
+The first connection fetches every workout in the watch's archive, which takes a few minutes if
+there are many. After that each one arrives soon after you finish it, while the phone is in
+range. *Synchronize*, on the watch's card, asks for them at once.
+
+To pass workouts on to other apps, turn on *Enable Health Connect Export* in Wristbridge's settings,
+under *External Integrations*, *Health Connect*, and *Sync after device sync* to have it happen by
+itself.
+
+Let one app on the phone manage the watch: if Gadgetbridge has it too, remove it there, or the two
+compete for the connection. Report problems with Wristbridge [to its own
+project](https://codeberg.org/bride_salon/Gadgetbridge/issues), not to Gadgetbridge.
 
 ## A heart-rate strap
 
@@ -244,7 +274,7 @@ To copy workouts off, with the cable in:
 ```
 
 The watch's port goes away and comes back beside a read-only drive, **`WRIST-RS`**, whose `ACTIVITY`
-folder has the newest 1024 workouts as FIT files, each named by its start, its sport and the eight
+folder has the newest 1,024 workouts as FIT files, each named by its start, its sport and the eight
 digits `workout list` shows. If nothing mounts it, find it with `lsblk` and
 `udisksctl mount -b /dev/sdX`. Once they are copied, unmount it (`udisksctl unmount -b /dev/sdX`;
 eject it on macOS), then:
@@ -263,7 +293,8 @@ Or over Bluetooth, from a computer the watch has paired with ([Bluetooth](#bluet
 ```
 
 It saves the workouts not yet in that folder. With `--ack` it also tells the watch that they are
-safely stored, so that it does not warn before it drops one.
+safely stored, and `workout list` then says `copied off`. An Android phone fetches them by itself
+([A phone](#a-phone)).
 
 When the archive is full, a new workout takes the place of the oldest, and the log soon drops its own
 copies, so copy off what matters to you. `archive` says how much room is left, and

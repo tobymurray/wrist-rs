@@ -105,6 +105,9 @@ Installing replaces the watch's kernel, at your own risk.
   the receiver.
 - Keeps each finished workout in an archive on the watch's eMMC, and shows them to a computer as
   a read-only USB drive of FIT files ([INSTALL.md](release/INSTALL.md#workouts)).
+- Sends each finished workout to an Android phone running
+  [Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge), an unofficial build of Gadgetbridge
+  ([INSTALL.md](release/INSTALL.md#a-phone)).
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away.
 
