@@ -10,29 +10,31 @@ A watch face for the UNA Watch that shows the time, the day and date, and the ba
 ## Updating from 0.7.0
 
 - Install this release's `.ota` through the bootloader, as in [INSTALL.md](INSTALL.md#installing-an-ota). `wrist-update.py` can't send it to 0.7.0 or earlier, which refuse it, because the image is longer than they have room to take.
-- Save your workouts first, with 0.7.0's `tools/wrist-fit.py`: the workout log is laid out anew, and what it holds is not carried over.
-- Settings go back to their defaults: the chosen strap and rower, the wear, and Bluetooth being on. Turn Bluetooth on and choose the strap again.
+- Save your workouts first, with `tools/wrist-fit.py` from 0.7.0's source: installing an `.ota` erases the workout log.
+- The install erases the settings and the alarms: the chosen strap, the wear and Bluetooth being on go back to their defaults, and every alarm is lost. Turn Bluetooth on, choose the strap and set the alarms again.
+- The clock and time zone are kept, unless you hold Select for the full 16 seconds, which resets the watch's power. Phones and computers stay paired.
 - `--revert` can't go back to 0.7.0. Later updates go over USB or Bluetooth as before.
 
 ## In this release
 
 New since 0.7.0:
 
-- Workouts are kept on the watch. Each finished workout goes into an archive on the watch's eMMC, with room for 4,096, and the watch makes the archive by itself on its first start if its place is blank. A return to the stock firmware may erase it.
-- Workouts reach a computer without Rust or a copy of the source. `tools/wrist-sync.py`, in the release zip, saves them as FIT files over Bluetooth, and `drive on` shows them as a read-only USB drive ([INSTALL.md](INSTALL.md#workouts)).
+- Workouts are kept on the watch. Each finished workout goes into an archive on the watch's eMMC, with room for up to 4,096, fewer when they are long, and the watch makes the archive by itself on its first start if its place is blank. A return to the stock firmware may erase it.
+- Workouts reach a computer without Rust or a copy of the source. `tools/wrist-sync.py`, in the release zip, saves them as FIT files over Bluetooth, and `drive on`, on the console, shows the newest 1,024 as a read-only USB drive ([INSTALL.md](INSTALL.md#workouts)).
 - Workouts reach a phone. [Gadgetbridge, built from its `wrist-rs` branch](https://codeberg.org/bride_salon/Gadgetbridge/src/branch/wrist-rs), finds the watch, fetches each workout soon after it ends, and sets the watch's clock.
-- Any phone or computer that serves the Current Time Service sets the watch's clock and zone once paired.
-- Run and walk are sports, beside cardio, squash, volleyball and indoor rowing. Each shows pace, distance and time, the lap under way, the laps so far, the heart rate and its zone, the route and the time of day, on screens you can hide and put in order. *Auto lap*, off as supplied, marks a lap each kilometre.
+- The watch serves the Current Time Service: a paired phone or computer that writes the time there sets the watch's clock and zone.
+- Run and walk are sports, beside cardio, squash, volleyball and indoor rowing. Each shows pace, distance and time, the lap under way, the laps so far, the heart rate and its zone, the route and the time of day, on screens you can hide and put in order. *Auto lap*, for a run or a walk on a watch with the GPS module and off as supplied, marks a lap each kilometre.
 - During a workout, Up and Down go round its screens, Back marks a lap, and Select opens a menu to keep going, pause or finish. Holding Back goes to the face and leaves it recording.
-- GPS is set for every sport in the settings and changed for one sport in its *set up*: off, on foot or faster, and the band, L1 and L5 or L1 alone, which uses less battery. A run and a walk have it on unless you turn it off. The receiver looks for its fix from when the sport's page opens, and the page says when it is ready.
-- Three faces: *Rail*, the one before; *Horizon*, the time under the sun or moon on its way across the sky; and *Swiss*, a dial with hands. Under `display` in the settings are also a dark or white ground, colours that stay apart with colour blindness, and large text.
-- The pages are arranged anew. From the face, Down opens the glances (heart rate, alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. Back goes back one step, and holding Back returns to the face. Holding Up or Down scrolls.
+- On a watch with the GPS module, GPS is set for every sport in the settings and changed for a run, a walk or cardio in its *set up*: off, on foot or faster, and under *advanced* the band, *L1 and L5* or *L1 only*, which uses less battery. A run and a walk have it on unless you turn it off. The receiver looks for its fix from when the sport's page opens, and the page says when it is ready.
+- Three faces, all new: *Rail*, the hours over the minutes beside a strip with the battery, the day and the date; *Horizon*, the time under the sun or moon on its way across the sky; and *Swiss*, a dial with hands. The face 0.7.0 had is gone. Under `display` in the settings are also a dark or white ground, colours that stay apart with colour blindness, and large text.
+- The pages are arranged anew. From the face, Down opens the glances (heart rate, alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. Back goes back one step, and holding Back returns to the face. Holding Up or Down scrolls. While a workout records, Select on the face goes to it; otherwise holding Select there opens the last sport.
 - A press acts as the button goes down, where holding it there does no more than scroll or go back.
 - The watch says on its own screen when a recording is not being saved, was cut short by a restart or a flat battery, or ended because the log filled, and warns half an hour before it fills.
 - Your highest heart rate is a setting, and the heart screen's zones are parts of it.
 - A workout has one name everywhere: on the console, on the drive and in its FIT file.
 - A full log drops the oldest workout for a row too, as for every sport, with the warning before the start.
-- Bluetooth is in every build of the image.
+- `tools/watch-backup.py`, in the release zip, copies the stock firmware's whole drive before an install, checks the copy, and puts it back ([INSTALL.md](INSTALL.md#before-you-start)).
+- A build from source has Bluetooth without asking for it.
 
 ## Limits
 
@@ -55,11 +57,11 @@ Known gaps:
 - The calls to a device that left have not been tried with a PM5 connected.
 - The PM5 is forgotten when the watch restarts.
 - After a spell out of a phone's range, Android can stop reconnecting though the watch is there. Turning the phone's Bluetooth off and on brings it back.
-- Battery life is not measured. One night on the wrist took about 3 % of the charge in 11 hours by the watch's own gauge, which is coarse at that rate; GPS on both bands uses the battery in about 10 hours, and on L1 alone in about 18.
+- Battery life is only roughly known. One night on the wrist took about 3 % of the charge in 11 hours by the watch's own gauge, which is coarse at that rate; with GPS on both bands a full charge should last about 10 hours, and on L1 alone about 18.
 - macOS's Bluetooth settings may not list the watch: pair a Mac with `tools/wrist-ble.py --pair`.
 - A strap that another app holds stops advertising, so the watch can't find it.
-- When the archive fills, a new workout takes the place of the oldest, copied off or not, and the watch warns before you start: copy off what matters to you.
+- When the archive fills, a new workout takes the place of the oldest, copied off or not, with no warning on the watch: copy off what matters to you. The console's `archive` says how much room is left before that.
 - One recording ends when it fills the log, in about 9 hours with GPS or rowing and 98 with heart rate alone. What it holds is kept.
-- The watch follows daylight saving for the two changes [`tools/wrist-time.py`](../tools/wrist-time.py) last sent, about a year. Run it again after that, after a change of zone, and after the power is reset.
+- The watch follows daylight saving for the two changes [`tools/wrist-time.py`](../tools/wrist-time.py) last sent, about a year. Run it again after that, after a change of zone, and after the power is reset. A phone that sets the clock replaces those changes: the zone then moves when the phone sends it.
 - Alarms have no snooze.
 - No stock apps, notifications, step counting or use of the watch's own heart-rate sensor.
