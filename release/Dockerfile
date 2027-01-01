@@ -5,7 +5,7 @@
 FROM xanderhendriks/stm32cubeide:16.0@sha256:7e07c508e3944def22eaabe822eaf902a2ba4fbb38a3ce24d6ff874f9f04c447
 
 # The rest of the IDE stays behind; the toolchain keeps its path.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 ARG GNU_TOOLS=/opt/st/stm32cubeide_1.19.0/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.13.3.rel1.linux64_1.0.0.202410170706/tools
 COPY --from=0 ${GNU_TOOLS} ${GNU_TOOLS}
 # The base's CA bundle, for apt to reach the snapshot before ca-certificates is installed.
