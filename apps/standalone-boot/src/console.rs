@@ -795,15 +795,17 @@ fn set(args: &[u8], uart: Uart) {
         }
     };
     let tuning = crate::settings::tuning();
-    if !crate::gnss::available() && Setting::GPS.into_iter().any(|s| only.is_none_or(|o| o == s)) {
+    let asked = || Setting::ALL.into_iter().filter(|&s| scope.takes(s) && only.is_none_or(|o| o == s));
+    let idle = || asked().filter(|s| !crate::gnss::available() && s.needs_receiver());
+    if idle().next().is_some() {
         uart.write_str("[set] this watch has no GPS receiver, so these do nothing on it:");
-        for s in Setting::GPS {
+        for s in idle() {
             uart.write_str(" ");
             uart.write_str(s.definition().word);
         }
         uart.write_line("");
     }
-    for s in Setting::ALL.into_iter().filter(|&s| scope.takes(s) && only.is_none_or(|o| o == s)) {
+    for s in asked() {
         let d = s.definition();
         uart.write_str("[set] ");
         if let Scope::Sport(kind) = scope {

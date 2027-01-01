@@ -69,6 +69,7 @@ const fn setting(s: Setting) -> Msg {
         Setting::Band => Msg::TuningBand,
         Setting::Horizon => Msg::TuningHorizon,
         Setting::Signal => Msg::TuningSignal,
+        Setting::AutoLap => Msg::TuningAutoLap,
         Setting::MaxHeart => Msg::TuningMaxHeart,
         Setting::Face => Msg::LookFace,
         Setting::Ground => Msg::LookGround,
@@ -80,7 +81,7 @@ const fn setting(s: Setting) -> Msg {
 fn choice(s: Setting, at: u8) -> Msg {
     let value = s.definition().choice(at).value;
     match s {
-        Setting::Route => if value == 0 { Msg::RecordOff } else { Msg::RecordOn },
+        Setting::Route | Setting::AutoLap => if value == 0 { Msg::RecordOff } else { Msg::RecordOn },
         Setting::Movement => match wrist_logic::tuning::Movement::of(value) {
             wrist_logic::tuning::Movement::OnFoot => Msg::TuningOnFoot,
             wrist_logic::tuning::Movement::Faster => Msg::TuningFaster,

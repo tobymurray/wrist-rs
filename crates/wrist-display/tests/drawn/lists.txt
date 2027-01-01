@@ -216,18 +216,20 @@ Left SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 75228352c03f092a
 Left SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 75228352c03f092a
 Left SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: 0caafac9416846ed
 Left SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: 0caafac9416846ed
-Left SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 98bede91f62a2656
-Left SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 98bede91f62a2656
-Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: e4e9325e9e60b145
-Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: e4e9325e9e60b145
-Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 321c5e884a56a447
+Left SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: d419f57706535f7a
+Left SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: d419f57706535f7a
+Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 08b429d008c2ec89
+Left SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 08b429d008c2ec89
+Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 55b06157781448df
 Left SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 7fdd9ded434bd91b
-Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 321c5e884a56a447
+Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 55b06157781448df
 Left SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 7fdd9ded434bd91b
 Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 286424a3c3e3ce63
-Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 2fedd3f99094946c
+Left SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 86845fea0219c36d
 Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 286424a3c3e3ce63
-Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 2fedd3f99094946c
+Left SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 86845fea0219c36d
+Left SetUp(Sport(Running)) Setting(Sport(Running), AutoLap), GPS on foot: 4a223ae6f9e5eec8
+Left SetUp(Sport(Running)) Setting(Sport(Running), AutoLap), as supplied: 4a223ae6f9e5eec8
 Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 1adfbe2e84242867
 Left SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 1adfbe2e84242867
 Left SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: 7b2ec1f2d25e5ce7
@@ -236,18 +238,20 @@ Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 3b32b4f6c7e0
 Left SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 3b32b4f6c7e04e37
 Left SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: e1dece5fbfd662f7
 Left SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: e1dece5fbfd662f7
-Left SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: 9ea0160c3d1c2912
-Left SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: 9ea0160c3d1c2912
-Left SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: cd48faec9009a0a9
-Left SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: cd48faec9009a0a9
+Left SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: 44602d5a73f4e0de
+Left SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: 44602d5a73f4e0de
+Left SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: 4ff9e6041388ab35
+Left SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: 4ff9e6041388ab35
+Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 020c3e6aed0983c3
 Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 33b80f5736c20e2f
-Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: ae19bada95ca9763
+Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 020c3e6aed0983c3
 Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 33b80f5736c20e2f
-Left SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: ae19bada95ca9763
 Left SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 1a471d9e2138d33f
-Left SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 1e53d8d495ba1350
+Left SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: f22f523215e0abb9
 Left SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 1a471d9e2138d33f
-Left SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 1e53d8d495ba1350
+Left SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: f22f523215e0abb9
+Left SetUp(Sport(Walking)) Setting(Sport(Walking), AutoLap), GPS on foot: 328a3bd754948804
+Left SetUp(Sport(Walking)) Setting(Sport(Walking), AutoLap), as supplied: 328a3bd754948804
 Left Settings Open(About), GPS on foot: 529300fec1d17bc3
 Left Settings Open(About), GPS on foot: a59509d8d6ec2ed2
 Left Settings Open(About), as supplied: 529300fec1d17bc3
@@ -517,18 +521,20 @@ Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: cc7af447b40183fa
 Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: cc7af447b40183fa
 Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: a29d424d2b42026f
 Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: a29d424d2b42026f
-Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 60f43030848574c4
-Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 60f43030848574c4
-Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 9ac276a519c2a5f3
-Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 9ac276a519c2a5f3
-Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: e14628004cb88e89
+Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: f85ab8c16c16d628
+Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: f85ab8c16c16d628
+Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 38863eaa77cd485f
+Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 38863eaa77cd485f
+Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: cc6986d3c6c8bead
 Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: fb3333dd1d069ffd
-Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: e14628004cb88e89
+Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: cc6986d3c6c8bead
 Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: fb3333dd1d069ffd
 Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 2cceefc759eb1089
-Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: a3b4c456621d1f7c
+Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: 375f67a5fa977727
 Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 2cceefc759eb1089
-Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: a3b4c456621d1f7c
+Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: 375f67a5fa977727
+Right SetUp(Sport(Running)) Setting(Sport(Running), AutoLap), GPS on foot: a8b1ea62bff5752c
+Right SetUp(Sport(Running)) Setting(Sport(Running), AutoLap), as supplied: a8b1ea62bff5752c
 Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: 1bc841d38b00c581
 Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: 1bc841d38b00c581
 Right SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: f060335aba759525
@@ -537,18 +543,20 @@ Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: e7ec07ed813
 Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: e7ec07ed81363ad1
 Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: 1949676d6bf64275
 Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: 1949676d6bf64275
-Right SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: c9d69a28e69942e8
-Right SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: c9d69a28e69942e8
-Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: c94c954e859b451f
-Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: c94c954e859b451f
-Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 2b29eea73d8a2c3d
+Right SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: f3b8ec8956144044
+Right SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: f3b8ec8956144044
+Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: 6413296d03a68223
+Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: 6413296d03a68223
+Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 24f7c3c5bad83839
 Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: e357cf3ce494f1c9
-Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 2b29eea73d8a2c3d
+Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 24f7c3c5bad83839
 Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: e357cf3ce494f1c9
 Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 09c2a9eeba079a3d
-Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 0df7785982ae4728
+Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: f34161f04c072dcb
 Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 09c2a9eeba079a3d
-Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 0df7785982ae4728
+Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: f34161f04c072dcb
+Right SetUp(Sport(Walking)) Setting(Sport(Walking), AutoLap), GPS on foot: b3c1c9771e2b7de0
+Right SetUp(Sport(Walking)) Setting(Sport(Walking), AutoLap), as supplied: b3c1c9771e2b7de0
 Right Settings Open(About), GPS on foot: 4069f3f7ed101ca0
 Right Settings Open(About), GPS on foot: 7cb9718d61d5c1ab
 Right Settings Open(About), as supplied: 4069f3f7ed101ca0
@@ -808,18 +816,20 @@ large Right SetUp(Sport(Rowing)) Open(Picker(Rower)), GPS on foot: 29c32c5951f04
 large Right SetUp(Sport(Rowing)) Open(Picker(Rower)), as supplied: 29c32c5951f04537
 large Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), GPS on foot: ea3799e3d5210a11
 large Right SetUp(Sport(Rowing)) Open(Screens(Rowing)), as supplied: ea3799e3d5210a11
-large Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 8fff6a495455a647
-large Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 8fff6a495455a647
-large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: db93bf521687e016
-large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: db93bf521687e016
+large Right SetUp(Sport(Running)) Mode(Sport(Running)), GPS on foot: 93083591dbe5b0ff
+large Right SetUp(Sport(Running)) Mode(Sport(Running)), as supplied: 93083591dbe5b0ff
+large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), GPS on foot: 68bfa244d12701ea
+large Right SetUp(Sport(Running)) Open(Advanced(Sport(Running))), as supplied: 68bfa244d12701ea
 large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 5f420c00454bec3a
-large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 653720177f9e480d
+large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), GPS on foot: 87df3c0d476e75f0
 large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 5f420c00454bec3a
-large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 653720177f9e480d
-large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: de2e3465f09d803f
+large Right SetUp(Sport(Running)) Open(Picker(HeartRate)), as supplied: 87df3c0d476e75f0
+large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: bc5006b1a4074853
 large Right SetUp(Sport(Running)) Open(Screens(Running)), GPS on foot: fa730a8dddeda25f
-large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: de2e3465f09d803f
+large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: bc5006b1a4074853
 large Right SetUp(Sport(Running)) Open(Screens(Running)), as supplied: fa730a8dddeda25f
+large Right SetUp(Sport(Running)) Setting(Sport(Running), AutoLap), GPS on foot: 606d3689971c6898
+large Right SetUp(Sport(Running)) Setting(Sport(Running), AutoLap), as supplied: 606d3689971c6898
 large Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), GPS on foot: b3192af14d106856
 large Right SetUp(Sport(Squash)) Open(Picker(HeartRate)), as supplied: b3192af14d106856
 large Right SetUp(Sport(Squash)) Open(Screens(Squash)), GPS on foot: 0448a46c4efd862b
@@ -828,18 +838,20 @@ large Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), GPS on foot: 7414d
 large Right SetUp(Sport(Volleyball)) Open(Picker(HeartRate)), as supplied: 7414d7ee1f29f446
 large Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), GPS on foot: 897512af3fc6abfb
 large Right SetUp(Sport(Volleyball)) Open(Screens(Volleyball)), as supplied: 897512af3fc6abfb
-large Right SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: b82d82f037d02233
-large Right SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: b82d82f037d02233
-large Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: f8b958f717b60b0a
-large Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: f8b958f717b60b0a
+large Right SetUp(Sport(Walking)) Mode(Sport(Walking)), GPS on foot: 33dc94378e99347b
+large Right SetUp(Sport(Walking)) Mode(Sport(Walking)), as supplied: 33dc94378e99347b
+large Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), GPS on foot: 64f33ea68f46aa16
+large Right SetUp(Sport(Walking)) Open(Advanced(Sport(Walking))), as supplied: 64f33ea68f46aa16
+large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: 674e007cff6a0adc
 large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: a69db196f9e460ce
-large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), GPS on foot: c203d6ece0b78a31
+large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: 674e007cff6a0adc
 large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: a69db196f9e460ce
-large Right SetUp(Sport(Walking)) Open(Picker(HeartRate)), as supplied: c203d6ece0b78a31
 large Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 1b90cfdb065a0bf3
-large Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: 42d458c9b4b94a33
+large Right SetUp(Sport(Walking)) Open(Screens(Walking)), GPS on foot: a2db567ac87a5e3f
 large Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 1b90cfdb065a0bf3
-large Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: 42d458c9b4b94a33
+large Right SetUp(Sport(Walking)) Open(Screens(Walking)), as supplied: a2db567ac87a5e3f
+large Right SetUp(Sport(Walking)) Setting(Sport(Walking), AutoLap), GPS on foot: 086a62d1ebba8924
+large Right SetUp(Sport(Walking)) Setting(Sport(Walking), AutoLap), as supplied: 086a62d1ebba8924
 large Right Settings Open(About), GPS on foot: 21604fab8b04e955
 large Right Settings Open(About), GPS on foot: 7b3b6060a5b4451d
 large Right Settings Open(About), as supplied: 21604fab8b04e955

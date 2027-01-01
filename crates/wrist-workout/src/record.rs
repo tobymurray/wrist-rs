@@ -44,8 +44,7 @@ struct Profile {
     sub_sport: SubSport,
     channels: Channels,
     route: Route,
-    /// It marks a lap each [`crate::track::AUTO_LAP_M`].
-    laps_itself: bool,
+    takes_auto_lap: bool,
     word: &'static str,
 }
 
@@ -61,7 +60,7 @@ impl Kind {
                 sub_sport: SubSport::CARDIO_TRAINING,
                 channels: Channels::HEART_RATE,
                 route: Route::Offered,
-                laps_itself: false,
+                takes_auto_lap: false,
                 word: "cardio",
             },
             Self::Running => Profile {
@@ -69,7 +68,7 @@ impl Kind {
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
                 route: Route::Expected,
-                laps_itself: true,
+                takes_auto_lap: true,
                 word: "run",
             },
             Self::Walking => Profile {
@@ -77,7 +76,7 @@ impl Kind {
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
                 route: Route::Expected,
-                laps_itself: true,
+                takes_auto_lap: true,
                 word: "walk",
             },
             Self::Squash => Profile {
@@ -85,7 +84,7 @@ impl Kind {
                 sub_sport: SubSport::SQUASH,
                 channels: Channels::HEART_RATE,
                 route: Route::None,
-                laps_itself: false,
+                takes_auto_lap: false,
                 word: "squash",
             },
             Self::Volleyball => Profile {
@@ -93,7 +92,7 @@ impl Kind {
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
                 route: Route::None,
-                laps_itself: false,
+                takes_auto_lap: false,
                 word: "volleyball",
             },
             Self::Rowing => Profile {
@@ -101,7 +100,7 @@ impl Kind {
                 sub_sport: SubSport::INDOOR_ROWING,
                 channels: Channels::HEART_RATE.and(Channels::ROWER),
                 route: Route::None,
-                laps_itself: false,
+                takes_auto_lap: false,
                 word: "row",
             },
         }
@@ -147,10 +146,10 @@ impl Kind {
         matches!(self.profile().route, Route::Expected)
     }
 
-    /// Whether this kind marks a lap by itself each [`crate::track::AUTO_LAP_M`].
+    /// Whether a workout of this kind may have [`Plan::auto_lap`].
     #[must_use]
-    pub const fn laps_itself(self) -> bool {
-        self.profile().laps_itself
+    pub const fn takes_auto_lap(self) -> bool {
+        self.profile().takes_auto_lap
     }
 
     /// Whether this kind can record a route from the GPS receiver: those that move about.
@@ -160,19 +159,26 @@ impl Kind {
     }
 }
 
-/// A workout to start: its kind and whether it records a route, which only a kind that
-/// [`Kind::takes_gps`] can.
+/// A workout to start, with no more than its kind takes ([`Kind::takes_gps`],
+/// [`Kind::takes_auto_lap`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     kind: Kind,
     gps: bool,
+    auto_lap: bool,
 }
 
 impl Plan {
     /// `kind`, with a route if `gps` and the kind takes one.
     #[must_use]
     pub const fn new(kind: Kind, gps: bool) -> Self {
-        Self { kind, gps: gps && kind.takes_gps() }
+        Self { kind, gps: gps && kind.takes_gps(), auto_lap: false }
+    }
+
+    /// Marking its own laps if `on`, the kind takes it and there is a distance to mark them by.
+    #[must_use]
+    pub const fn with_auto_lap(self, on: bool) -> Self {
+        Self { auto_lap: on && self.measures() && self.kind.takes_auto_lap(), ..self }
     }
 
     #[must_use]
@@ -184,6 +190,18 @@ impl Plan {
     #[must_use]
     pub const fn gps(self) -> bool {
         self.gps
+    }
+
+    /// Whether it has a distance, from the receiver or a rower.
+    #[must_use]
+    pub const fn measures(self) -> bool {
+        self.gps || self.kind.records_rower()
+    }
+
+    /// Whether it marks a lap by itself each [`crate::track::AUTO_LAP_M`].
+    #[must_use]
+    pub const fn auto_lap(self) -> bool {
+        self.auto_lap
     }
 
     /// What each second records.
@@ -488,7 +506,13 @@ mod tests {
             let on_foot = matches!(kind, Kind::Running | Kind::Walking);
             assert_eq!(plan.gps(), on_foot || kind == Kind::Cardio, "{kind:?}");
             assert_eq!(kind.wants_gps(), on_foot, "{kind:?}");
-            assert_eq!(kind.laps_itself(), on_foot, "{kind:?}");
+            assert_eq!(kind.takes_auto_lap(), on_foot, "{kind:?}");
+            assert!(!plan.auto_lap() && !plan.with_auto_lap(false).auto_lap(), "{kind:?}");
+            assert_eq!(plan.with_auto_lap(true).auto_lap(), on_foot, "{kind:?}");
+            assert!(
+                !Plan::new(kind, false).with_auto_lap(true).auto_lap(),
+                "{kind:?} without a distance"
+            );
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
         }

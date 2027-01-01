@@ -839,18 +839,18 @@ impl Nav {
 
     /// The rows of `page`, if it is a list and has any.
     fn items(&self, page: Page) -> Option<Items> {
-        // GPS's settings, where they are offered for `scope`.
-        let tunes = |scope: Scope| (self.gps && scope.takes(Setting::Route)).then_some(self.tuning);
+        let offers = |scope: Scope, s: Setting| scope.takes(s) && (self.gps || !s.needs_receiver());
         let items = match page {
             Page::SportPicker => Items::of(Kind::ALL.map(Item::Sport)),
             Page::SetUp(scope) => {
                 let sport = if let Scope::Sport(kind) = scope { Some(kind) } else { None };
-                let offered = tunes(scope).is_some();
+                let offered = offers(scope, Setting::Route);
                 let sensor = |target| Item::Open(Page::Picker(target));
                 Items::of(
                     offered.then_some(Item::Mode(scope)).into_iter()
                         .chain(sport.filter(|k| k.records_rower()).map(|_| sensor(Target::Rower)))
                         .chain(sport.map(|_| sensor(Target::HeartRate)))
+                        .chain((sport.is_some() && offers(scope, Setting::AutoLap)).then_some(Item::Setting(scope, Setting::AutoLap)))
                         .chain(sport.map(|kind| Item::Open(Page::Screens(kind))))
                         .chain(offered.then_some(Item::Open(Page::Advanced(scope)))),
                 )
@@ -859,7 +859,7 @@ impl Nav {
             // GPS itself is turned on and off by the set-up's own row.
             Page::Advanced(scope) => {
                 let settings = Setting::GPS.into_iter().filter(|&s| s != Setting::Route).map(move |s| Item::Setting(scope, s));
-                Items::of(tunes(scope).into_iter().flat_map(|_| settings.clone().chain([Item::ResetGps(scope)])))
+                Items::of(settings.chain([Item::ResetGps(scope)]).filter(|_| offers(scope, Setting::Route)))
             }
             Page::Bluetooth => Items::of(BLUETOOTH_ROWS),
             Page::Display => Items::of(Setting::LOOK.map(|s| Item::Setting(Scope::Every, s))),
@@ -1810,6 +1810,28 @@ mod tests {
     }
 
     #[test]
+    fn a_run_lapping_itself_is_switched_in_its_set_up() {
+        use LogicalButton::{Down, Select};
+        let run = Scope::Sport(Kind::Running);
+        let mut tuning = Tuning::default();
+        let mut nav = Nav { sport: Kind::Running, ..Nav::new() };
+        nav.tuned(tuning, true);
+        nav.take(Page::SetUp(run), 0);
+        let row = Item::Setting(run, Setting::AutoLap);
+        let rows = [Item::Mode(run), Item::Open(Page::Picker(Target::HeartRate)), row, Item::Open(Page::Screens(Kind::Running)), Item::Open(Page::Advanced(run))];
+        assert_eq!(*nav.rows().unwrap().0, rows);
+        nav.press(short(Down), 0, None);
+        nav.press(short(Down), 0, None);
+        for on in [true, false] {
+            let Some(Action::Tune(change)) = nav.pressed(short(Select), 0, 0, Pairings::NONE, None).action else { panic!("a switch") };
+            tuning.apply(change);
+            nav.tuned(tuning, true);
+            assert_eq!(tuning.plan(Kind::Running, true).auto_lap(), on);
+            assert_eq!((nav.page(), nav.rows().map(|(rows, at)| rows[at])), (Page::SetUp(run), Some(row)), "changed in place");
+        }
+    }
+
+    #[test]
     fn a_watch_without_the_receiver_offers_none_of_its_settings() {
         for kind in Kind::ALL {
             for gps in [true, false] {
@@ -1822,6 +1844,7 @@ mod tests {
                 let offers = gps && kind.takes_gps();
                 assert_eq!(rows.contains(&Item::Mode(scope)), offers, "{kind:?}");
                 assert_eq!(rows.contains(&Item::Open(Page::Advanced(scope))), offers, "{kind:?}");
+                assert_eq!(rows.contains(&Item::Setting(scope, Setting::AutoLap)), offers && kind.takes_auto_lap(), "{kind:?}");
                 assert!(rows.contains(&Item::Open(Page::Picker(Target::HeartRate))));
                 assert_eq!(rows.contains(&Item::Open(Page::Picker(Target::Rower))), kind.records_rower());
             }
@@ -2925,7 +2948,7 @@ mod tests {
             }
             nav.pressed(Press { button: LogicalButton::Down, long: false }, 0, 0, None, None);
         }
-        assert!(Setting::ALL.into_iter().filter(|s| s.switches()).eq([Setting::Ground, Setting::Colours, Setting::Text]));
+        assert!(Setting::ALL.into_iter().filter(|s| s.switches()).eq([Setting::AutoLap, Setting::Ground, Setting::Colours, Setting::Text]));
     }
 
     /// The buttons whose press is given as they go down.
