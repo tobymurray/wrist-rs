@@ -173,7 +173,8 @@ digits; press Select if the Mac shows the same six. With the cable in,
 `.venv/bin/python tools/wrist-ble.py --pair` works on a Mac too: it shows the watch's six digits
 and asks whether the Mac shows the same. Do either to pair again after the Mac forgets the watch.
 
-On Android, pair **UNA** in Bluetooth settings, then connect from a BLE app. In nRF Connect,
+For the console on Android, pair **UNA** in Bluetooth settings, then connect from a BLE app; for
+workouts, see [A phone](#a-phone). In nRF Connect,
 open **Bonded**, find **UNA**, and choose **Connect with autoConnect** from the menu beside
 **Connect**. After turning Bluetooth back on, tap **Connect** again if the app stays
 disconnected. If console output stops after reconnecting, open **Nordic UART Service** and
@@ -204,8 +205,7 @@ what to do, in one line, when they can't reach the watch.
 
 [Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge/releases), for Android, fetches your workouts
 and sets the watch's clock. It is an unofficial build of [Gadgetbridge](https://gadgetbridge.org),
-which doesn't itself know the watch. It needs wrist-rs 0.8.0 or later: with 0.7.0 it connects, but
-fetches nothing.
+which doesn't itself know the watch. It needs wrist-rs 0.8.0 or later.
 
 1. Download the APK on the phone, check its SHA-256 against the one its release gives, and open it.
    Android asks you to allow installs from the browser or file manager you opened it with.
