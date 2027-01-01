@@ -42,8 +42,9 @@ the sections in the order below: A, C, D when it runs, E, F, G, then B.
 ### A. Update from the build on the watch
 
 The watch runs an earlier wrist-rs with this flash layout
-([LAYOUT.md](../apps/wrist-loader/LAYOUT.md)). 0.6.0 and earlier have another, and refuse the
-candidate's `app.bin`: install its `.ota` first, as in step 15.
+([LAYOUT.md](../apps/wrist-loader/LAYOUT.md)) and room for the candidate. 0.6.0 and earlier have
+another layout, and 0.7.0 too little room ([INSTALL.md](INSTALL.md#updating)): they refuse the
+candidate's `app.bin`, so install its `.ota` first, as in step 15.
 
 4. First `cmd "power sleep"`: note a `[crash]` line other than `no retained failure`, whose
    `build` names the image that wrote it, then `cmd "power sleep clear-crash"`. Then the refusals: `.venv/bin/python tools/wrist-update.py --loader app.bin` and
@@ -213,8 +214,9 @@ installed, on a computer with Bluetooth on.
 
 A phone keeps the watch connected in [Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge), set up
 as [INSTALL.md](INSTALL.md#a-phone) says. The APK is the signed one the release is to give people:
-record its version, the commit under *About* and its SHA-256. No other app on the phone manages the
-watch: Gadgetbridge, if it has it, is disabled.
+write its version, the commit under *About* and its SHA-256 into the validation records yourself,
+since `gate.py` does not ask for them. No other app on the phone manages the watch: Gadgetbridge, if
+it has it, is disabled.
 
 27. Turn Bluetooth on as in step 19, on the phone too, and connect the watch in Wristbridge. Once it
     has stopped fetching, `cmd "workout list all"` ends each workout `archived as` a number with
