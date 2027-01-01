@@ -272,7 +272,7 @@ To copy workouts off, with the cable in:
 ```
 
 The watch's port goes away and comes back beside a read-only drive, **`WRIST-RS`**, whose `ACTIVITY`
-folder has the newest 1024 workouts as FIT files, each named by its start, its sport and the eight
+folder has the newest 1,024 workouts as FIT files, each named by its start, its sport and the eight
 digits `workout list` shows. If nothing mounts it, find it with `lsblk` and
 `udisksctl mount -b /dev/sdX`. Once they are copied, unmount it (`udisksctl unmount -b /dev/sdX`;
 eject it on macOS), then:
@@ -291,7 +291,8 @@ Or over Bluetooth, from a computer the watch has paired with ([Bluetooth](#bluet
 ```
 
 It saves the workouts not yet in that folder. With `--ack` it also tells the watch that they are
-safely stored, so that it does not warn before it drops one.
+safely stored, and `workout list` then says `copied off`. An Android phone fetches them by itself
+([A phone](#a-phone)).
 
 When the archive is full, a new workout takes the place of the oldest, and the log soon drops its own
 copies, so copy off what matters to you. `archive` says how much room is left, and
