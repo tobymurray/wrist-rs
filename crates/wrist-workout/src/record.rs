@@ -509,7 +509,10 @@ mod tests {
             assert_eq!(kind.takes_auto_lap(), on_foot, "{kind:?}");
             assert!(!plan.auto_lap() && !plan.with_auto_lap(false).auto_lap(), "{kind:?}");
             assert_eq!(plan.with_auto_lap(true).auto_lap(), on_foot, "{kind:?}");
-            assert!(!Plan::new(kind, false).with_auto_lap(true).auto_lap(), "{kind:?} without a distance");
+            assert!(
+                !Plan::new(kind, false).with_auto_lap(true).auto_lap(),
+                "{kind:?} without a distance"
+            );
             assert_eq!(plan.kind(), kind);
             assert_eq!(Plan::from(kind), Plan::new(kind, false));
         }
