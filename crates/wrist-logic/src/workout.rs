@@ -302,17 +302,13 @@ impl Progress {
 
     #[must_use]
     pub fn far(&self, elapsed_s: u32, metres: u32) -> Far {
-        Far { s: self.timer.runs_s(elapsed_s), m: self.measures().then_some(metres) }
-    }
-
-    const fn measures(&self) -> bool {
-        self.plan.gps() || self.plan.kind().records_rower()
+        Far { s: self.timer.runs_s(elapsed_s), m: self.plan.measures().then_some(metres) }
     }
 
     /// The lap under way ends by itself at `metres`.
     #[must_use]
     pub const fn laps_itself(&self, metres: u32) -> bool {
-        self.measures() && self.laps.ends_itself(self.plan, metres)
+        self.laps.ends_itself(self.plan, metres)
     }
 
     /// The lap under way has taken no time yet, so there is none to mark.
@@ -331,13 +327,13 @@ impl Progress {
     pub const fn activity(&self, strap: bool, screens: &Screens) -> Activity {
         let kind = self.plan.kind();
         let chosen = screens.list(kind);
-        Activity { kind, paused: self.paused(), heart: strap || kind.records_rower(), far: self.measures(), laps: self.laps.marked > 0, route: self.plan.gps(), chosen }
+        Activity { kind, paused: self.paused(), heart: strap || kind.records_rower(), far: self.plan.measures(), laps: self.laps.marked > 0, route: self.plan.gps(), chosen }
     }
 
     /// `metres` is `None` if none were measured.
     #[must_use]
     pub fn ended(&self, elapsed_s: u32, metres: Option<u32>) -> Ended {
-        let far = Far { s: self.timer.runs_s(elapsed_s), m: metres.filter(|_| self.measures()) };
+        let far = Far { s: self.timer.runs_s(elapsed_s), m: metres.filter(|_| self.plan.measures()) };
         Ended { kind: self.plan.kind(), far, laps: self.laps.marked }
     }
 }

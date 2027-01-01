@@ -129,7 +129,7 @@ tuning-horizon = sky angle
 tuning-degrees = { $n } deg
 tuning-signal = min signal
 tuning-decibels = { $n } dB
-# Whether a run or a walk marks a lap by itself each kilometre, on or off.
+# Whether a workout marks laps by itself, on or off.
 tuning-auto-lap = auto lap
 # The wearer's highest heart rate, which the zones are parts of.
 tuning-max-heart = max heart

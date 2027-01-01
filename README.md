@@ -89,7 +89,8 @@ Installing replaces the watch's kernel, at your own risk.
   put in order, and, on a watch with the GPS module, *auto lap* for a run and a walk, and for
   those and cardio GPS off, on foot or faster. Advanced, its last row, has the rest of the
   receiver's settings, and its finer ones make GPS *custom*; a sport keeps only what it changes
-  from the settings every sport shares, and *reset GPS* gives that up. A run and a walk have GPS on unless it is turned off
+  from the settings every sport shares, and *reset GPS* gives that up, but for *auto lap*. A run
+  and a walk have GPS on unless it is turned off
   there. One of the finer settings is the band: the receiver tracks L1 and L5 unless *L1 only* is
   chosen, which uses less battery. Holding Select on the sport's page is a shortcut to GPS on or
   off. With GPS on, the receiver looks for its fix from when that page opens until you leave it,
@@ -97,7 +98,7 @@ Installing replaces the watch's kernel, at your own risk.
   down when the workout ends.
   A run or a walk shows its pace, distance and time on one screen, and has others for the lap
   under way, the laps so far, the heart rate and its zone, the whole workout, the route and the
-  time of day. With *auto lap* on, it marks a lap itself every kilometre. Without GPS the time
+  time of day. With *auto lap* on, it marks laps by distance itself. Without GPS the time
   leads instead, and without a strap there is no heart screen. Zones are parts of the *max heart*
   in the settings.
   From the console, use `workout start gps` to opt in, `set` for the settings and `gps` to check

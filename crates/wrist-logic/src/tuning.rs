@@ -67,8 +67,7 @@ const fn choice(word: &'static str, value: u8) -> Choice {
     Choice { word, value, cost_ua: None }
 }
 
-/// One that powers nothing more, such as one that changes only what is shown.
-const fn shown(word: &'static str, value: u8) -> Choice {
+const fn free(word: &'static str, value: u8) -> Choice {
     Choice { word, value, cost_ua: Some(0) }
 }
 
@@ -115,26 +114,26 @@ const SIGNAL: Definition = Definition {
 };
 
 const AUTO_LAP: Definition =
-    Definition { word: "auto-lap", choices: &[shown("off", 0), shown("on", 1)], supplied: 0, level: Level::SetUp };
+    Definition { word: "auto-lap", choices: &[free("off", 0), free("on", 1)], supplied: 0, level: Level::SetUp };
 
 const MAX_HEART: Definition = Definition {
     word: "max-heart",
     choices: &[
-        shown("150", 150),
-        shown("155", 155),
-        shown("160", 160),
-        shown("165", 165),
-        shown("170", 170),
-        shown("175", 175),
-        shown("180", 180),
-        shown("185", 185),
-        shown("190", 190),
-        shown("195", 195),
-        shown("200", 200),
-        shown("205", 205),
-        shown("210", 210),
-        shown("215", 215),
-        shown("220", 220),
+        free("150", 150),
+        free("155", 155),
+        free("160", 160),
+        free("165", 165),
+        free("170", 170),
+        free("175", 175),
+        free("180", 180),
+        free("185", 185),
+        free("190", 190),
+        free("195", 195),
+        free("200", 200),
+        free("205", 205),
+        free("210", 210),
+        free("215", 215),
+        free("220", 220),
     ],
     supplied: 8,
     level: Level::SetUp,
@@ -218,10 +217,10 @@ const fn look(word: &'static str, choices: &'static [Choice]) -> Definition {
     Definition { word, choices, supplied: 0, level: Level::SetUp }
 }
 
-const FACE: Definition = look("face", &[shown("rail", Worn::Rail as u8), shown("horizon", Worn::Horizon as u8), shown("swiss", Worn::Swiss as u8)]);
-const GROUND: Definition = look("ground", &[shown("dark", Ground::Dark as u8), shown("white", Ground::White as u8)]);
-const COLOURS: Definition = look("colours", &[shown("coral", Colours::Coral as u8), shown("distinct", Colours::Distinct as u8)]);
-const TEXT: Definition = look("text", &[shown("normal", TextSize::Normal as u8), shown("large", TextSize::Large as u8)]);
+const FACE: Definition = look("face", &[free("rail", Worn::Rail as u8), free("horizon", Worn::Horizon as u8), free("swiss", Worn::Swiss as u8)]);
+const GROUND: Definition = look("ground", &[free("dark", Ground::Dark as u8), free("white", Ground::White as u8)]);
+const COLOURS: Definition = look("colours", &[free("coral", Colours::Coral as u8), free("distinct", Colours::Distinct as u8)]);
+const TEXT: Definition = look("text", &[free("normal", TextSize::Normal as u8), free("large", TextSize::Large as u8)]);
 
 impl Setting {
     pub const ALL: [Self; 11] =
@@ -253,6 +252,15 @@ impl Setting {
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.definition().word == word)
+    }
+
+    /// Whether it does nothing on a watch without the GPS receiver.
+    #[must_use]
+    pub const fn needs_receiver(self) -> bool {
+        match self {
+            Self::Route | Self::Movement | Self::Band | Self::Horizon | Self::Signal | Self::AutoLap => true,
+            Self::MaxHeart | Self::Face | Self::Ground | Self::Colours | Self::Text => false,
+        }
     }
 
     /// Two choices that cost the battery nothing: its row changes from one to the other, with no
@@ -298,7 +306,7 @@ impl Scope {
         match (self, setting) {
             (Self::Every, _) => true,
             (Self::Sport(kind), Setting::Route | Setting::Movement | Setting::Band | Setting::Horizon | Setting::Signal) => kind.takes_gps(),
-            (Self::Sport(kind), Setting::AutoLap) => kind.laps_itself(),
+            (Self::Sport(kind), Setting::AutoLap) => kind.takes_auto_lap(),
             (Self::Sport(_), _) => false,
         }
     }
@@ -769,14 +777,13 @@ mod tests {
     fn a_sport_has_of_its_own_only_what_it_does_something_with() {
         for kind in Kind::ALL {
             for s in Setting::ALL {
-                let does = if s == Setting::AutoLap { kind.laps_itself() } else { kind.takes_gps() && Setting::GPS.contains(&s) };
+                let does = if s == Setting::AutoLap { kind.takes_auto_lap() } else { kind.takes_gps() && Setting::GPS.contains(&s) };
                 assert_eq!(Scope::Sport(kind).takes(s), does, "{kind:?} {s:?}");
             }
         }
         assert!(Setting::ALL.into_iter().all(|s| Scope::Sport(Kind::Running).takes(s) == Setting::SPORT.contains(&s)));
     }
 
-    /// Off until asked for, by a sport or for every one, and only a sport that can lap itself does.
     #[test]
     fn a_sport_laps_itself_only_when_told_to() {
         let laps = |t: &Tuning| Kind::ALL.into_iter().filter(|&k| t.plan(k, true).auto_lap()).collect::<std::vec::Vec<_>>();
@@ -802,7 +809,6 @@ mod tests {
         }
     }
 
-    /// It is no part of GPS, whose reset leaves it.
     #[test]
     fn a_reset_of_gps_leaves_a_sports_own_laps() {
         let run = Scope::Sport(Kind::Running);

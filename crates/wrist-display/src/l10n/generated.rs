@@ -198,7 +198,7 @@ pub enum Msg {
     TuningSignal,
     /// `{$n} dB`
     TuningDecibels { n: u32 },
-    // Whether a run or a walk marks a lap by itself each kilometre, on or off.
+    // Whether a workout marks laps by itself, on or off.
     /// `auto lap`
     TuningAutoLap,
     // The wearer's highest heart rate, which the zones are parts of.

@@ -839,19 +839,18 @@ impl Nav {
 
     /// The rows of `page`, if it is a list and has any.
     fn items(&self, page: Page) -> Option<Items> {
-        // GPS's settings, where they are offered for `scope`.
-        let tunes = |scope: Scope| (self.gps && scope.takes(Setting::Route)).then_some(self.tuning);
+        let offers = |scope: Scope, s: Setting| scope.takes(s) && (self.gps || !s.needs_receiver());
         let items = match page {
             Page::SportPicker => Items::of(Kind::ALL.map(Item::Sport)),
             Page::SetUp(scope) => {
                 let sport = if let Scope::Sport(kind) = scope { Some(kind) } else { None };
-                let offered = tunes(scope).is_some();
+                let offered = offers(scope, Setting::Route);
                 let sensor = |target| Item::Open(Page::Picker(target));
                 Items::of(
                     offered.then_some(Item::Mode(scope)).into_iter()
                         .chain(sport.filter(|k| k.records_rower()).map(|_| sensor(Target::Rower)))
                         .chain(sport.map(|_| sensor(Target::HeartRate)))
-                        .chain((offered && sport.is_some() && scope.takes(Setting::AutoLap)).then_some(Item::Setting(scope, Setting::AutoLap)))
+                        .chain((sport.is_some() && offers(scope, Setting::AutoLap)).then_some(Item::Setting(scope, Setting::AutoLap)))
                         .chain(sport.map(|kind| Item::Open(Page::Screens(kind))))
                         .chain(offered.then_some(Item::Open(Page::Advanced(scope)))),
                 )
@@ -860,7 +859,7 @@ impl Nav {
             // GPS itself is turned on and off by the set-up's own row.
             Page::Advanced(scope) => {
                 let settings = Setting::GPS.into_iter().filter(|&s| s != Setting::Route).map(move |s| Item::Setting(scope, s));
-                Items::of(tunes(scope).into_iter().flat_map(|_| settings.clone().chain([Item::ResetGps(scope)])))
+                Items::of(settings.chain([Item::ResetGps(scope)]).filter(|_| offers(scope, Setting::Route)))
             }
             Page::Bluetooth => Items::of(BLUETOOTH_ROWS),
             Page::Display => Items::of(Setting::LOOK.map(|s| Item::Setting(Scope::Every, s))),
@@ -1845,7 +1844,7 @@ mod tests {
                 let offers = gps && kind.takes_gps();
                 assert_eq!(rows.contains(&Item::Mode(scope)), offers, "{kind:?}");
                 assert_eq!(rows.contains(&Item::Open(Page::Advanced(scope))), offers, "{kind:?}");
-                assert_eq!(rows.contains(&Item::Setting(scope, Setting::AutoLap)), offers && kind.laps_itself(), "{kind:?}");
+                assert_eq!(rows.contains(&Item::Setting(scope, Setting::AutoLap)), offers && kind.takes_auto_lap(), "{kind:?}");
                 assert!(rows.contains(&Item::Open(Page::Picker(Target::HeartRate))));
                 assert_eq!(rows.contains(&Item::Open(Page::Picker(Target::Rower))), kind.records_rower());
             }
