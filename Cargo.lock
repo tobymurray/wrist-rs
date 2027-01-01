@@ -93,7 +93,7 @@ dependencies = [
  "critical-section",
  "defmt 1.2.0",
  "embassy-futures",
- "embassy-sync",
+ "embassy-sync 0.9.0",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "embedded-io",
@@ -109,7 +109,7 @@ checksum = "42935066e9a290be0bd2e99ab7c5d13ce2e27faf45b0d16a3fad1e165e2a402a"
 dependencies = [
  "bt-hci",
  "embassy-futures",
- "embassy-sync",
+ "embassy-sync 0.8.0",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "embedded-io",
@@ -125,7 +125,7 @@ dependencies = [
  "bt-hci-transport",
  "btuuid",
  "defmt 1.2.0",
- "embassy-sync",
+ "embassy-sync 0.8.0",
  "embedded-io",
  "embedded-io-async",
  "futures-intrusive",
@@ -393,7 +393,7 @@ dependencies = [
  "digest",
  "document-features",
  "embassy-embedded-hal",
- "embassy-sync",
+ "embassy-sync 0.8.0",
  "embedded-storage",
  "embedded-storage-async",
  "signature",
@@ -407,7 +407,7 @@ checksum = "b0641612053b2f34fc250bb63f6630ae75de46e02ade7f457268447081d709ce"
 dependencies = [
  "embassy-futures",
  "embassy-hal-internal",
- "embassy-sync",
+ "embassy-sync 0.8.0",
  "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -443,6 +443,20 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "heapless",
+]
+
+[[package]]
+name = "embassy-sync"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23c06913a13bb2873162c05f7177f2f59c4835808a829c7c7315588463ae1c53"
+dependencies = [
+ "critical-section",
+ "embedded-io-async",
+ "futures-core",
+ "futures-sink",
+ "heapless",
+ "mutex-traits",
 ]
 
 [[package]]
@@ -1404,6 +1418,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mutex-traits"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3929f2b5633d29cf7b6624992e5f3c1e9334f1193423e12d17be4faf678cde3f"
+
+[[package]]
 name = "nb"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2226,7 +2246,7 @@ dependencies = [
  "chrono",
  "critical-section",
  "embassy-futures",
- "embassy-sync",
+ "embassy-sync 0.9.0",
  "fit-encoder 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "fitparser",
  "proptest",
