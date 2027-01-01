@@ -21,7 +21,7 @@ New since 0.7.0:
 
 - Workouts are kept on the watch. Each finished workout goes into an archive on the watch's eMMC, with room for up to 4,096, fewer when they are long, and the watch makes the archive by itself on its first start if its place is blank. A return to the stock firmware may erase it.
 - Workouts reach a computer without Rust or a copy of the source. `tools/wrist-sync.py`, in the release zip, saves them as FIT files over Bluetooth, and `drive on`, on the console, shows the newest 1,024 as a read-only USB drive ([INSTALL.md](INSTALL.md#workouts)).
-- Workouts reach a phone. [Gadgetbridge, built from its `wrist-rs` branch](https://codeberg.org/bride_salon/Gadgetbridge/src/branch/wrist-rs), finds the watch, fetches each workout soon after it ends, and sets the watch's clock.
+- Workouts reach a phone. [Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge/releases), an unofficial build of Gadgetbridge for Android, finds the watch, fetches each workout soon after it ends, and sets the watch's clock ([INSTALL.md](INSTALL.md#a-phone)). It needs this release: 0.7.0 doesn't sync with it.
 - The watch serves the Current Time Service: a paired phone or computer that writes the time there sets the watch's clock and zone.
 - Run and walk are sports, beside cardio, squash, volleyball and indoor rowing. Each shows pace, distance and time, the lap under way, the laps so far, the heart rate and its zone, the route and the time of day, on screens you can hide and put in order. *Auto lap*, for a run or a walk on a watch with the GPS module and off as supplied, marks a lap each kilometre.
 - During a workout, Up and Down go round its screens, Back marks a lap, and Select opens a menu to keep going, pause or finish. Holding Back goes to the face and leaves it recording.
@@ -44,7 +44,7 @@ From the Bluetooth chip:
 
 By choice, for now:
 
-- The phone app is Gadgetbridge built from its `wrist-rs` branch, not the one in the app stores, which doesn't know the watch. It fetches workouts and sets the clock: no notifications, settings or updates from the phone yet.
+- The phone app is Wristbridge, for Android only and not in the app stores; Gadgetbridge itself doesn't know the watch. It fetches workouts and sets the clock: no notifications, settings or updates from the phone yet.
 - Two connected devices don't share the console: it answers the one that has been connected longest.
 - One strap at a time, and heart rate only: no RR intervals and no battery level. The watch doesn't pair with straps, so a Polar H10 in Secure mode sends its heart rate unencrypted.
 - The watch stops looking for a strap after about 5 minutes, to save the battery.

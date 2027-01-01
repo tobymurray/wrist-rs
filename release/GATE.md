@@ -211,14 +211,15 @@ installed, on a computer with Bluetooth on.
 
 ### G. Phone sync
 
-A phone keeps the watch connected in Gadgetbridge, built from its [`wrist-rs`
-branch](https://codeberg.org/bride_salon/Gadgetbridge/src/branch/wrist-rs) and paired with the
-watch. The build is the one the release is to give people.
+A phone keeps the watch connected in [Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge), set up
+as [INSTALL.md](INSTALL.md#a-phone) says. The APK is the signed one the release is to give people:
+record its version, the commit under *About* and its SHA-256. No other app on the phone manages the
+watch: Gadgetbridge, if it has it, is disabled.
 
-27. Turn Bluetooth on as in step 19, on the phone too, and connect the watch in Gadgetbridge. Once it
+27. Turn Bluetooth on as in step 19, on the phone too, and connect the watch in Wristbridge. Once it
     has stopped fetching, `cmd "workout list all"` ends each workout `archived as` a number with
     `copied off`, step 24's among them. Unplug, start a workout on the watch, and finish it half a
-    minute later: Gadgetbridge lists it within a minute of `finish`. Plug back in: `cmd "workout
+    minute later: Wristbridge lists it within a minute of `finish`. Plug back in: `cmd "workout
     list all"` has it, `archived as` a number and `copied off`.
 28. With the phone still connected, ask `cmd "ble status"` every few seconds for a minute:
     `phone=connected` each time, and `cmd ble` counts no more `phone hang-ups` than before. A phone that

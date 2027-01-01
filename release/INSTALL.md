@@ -200,6 +200,34 @@ computer lost its key for the watch and its pairing failed; pair again from it. 
 that computer has a secure link again, or when Bluetooth is turned off. The tools say
 what to do, in one line, when they can't reach the watch.
 
+## A phone
+
+[Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge/releases), for Android, fetches your workouts
+and sets the watch's clock. It is an unofficial build of [Gadgetbridge](https://gadgetbridge.org),
+which doesn't itself know the watch. It needs wrist-rs 0.8.0 or later: with 0.7.0 it connects, but
+fetches nothing.
+
+1. Download the APK on the phone, check its SHA-256 against the one its release gives, and open it.
+   Android asks you to allow installs from the browser or file manager you opened it with.
+2. Turn the watch's Bluetooth on ([Bluetooth](#bluetooth)). If it has paired with a phone or computer
+   before, choose `pair a phone` too.
+3. In Wristbridge, allow nearby devices and location, which finding the watch needs. Open *Device
+   discovery*, tap **UNA**, and choose to pair. The watch's Bluetooth page shows six digits: press
+   Select if the phone shows the same six, Back if not. Allow Wristbridge to access the watch when
+   Android asks.
+
+The first connection fetches every workout in the watch's archive, which takes a few minutes if
+there are many. After that each one arrives soon after you finish it, while the phone is in
+range. *Synchronize*, on the watch's card, asks for them at once.
+
+To pass workouts on to other apps, turn on *Enable Health Connect Export* in Wristbridge's settings,
+under *External Integrations*, *Health Connect*, and *Sync after device sync* to have it happen by
+itself.
+
+Let one app on the phone manage the watch: if Gadgetbridge has it too, remove it there, or the two
+compete for the connection. Report problems with Wristbridge [to its own
+project](https://codeberg.org/bride_salon/Gadgetbridge/issues), not to Gadgetbridge.
+
 ## A heart-rate strap
 
 With Bluetooth on, and the strap worn so that it advertises, press Down on the face to the
