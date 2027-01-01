@@ -212,8 +212,8 @@ turn. A hold resets into the bootloader whatever the wear.
 watch looks, each with its default, its choices and what it costs the battery, if measured;
 `set cardio` lists a sport's own.
 `set cardio gps on` changes one, `set cardio gps default` gives that back, and `set cardio default`
-all of GPS's. They are the rows the watch has under GPS, `max heart` and `display`, from the same
-definitions ([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
+all of GPS's. They are the rows the watch has under GPS, `max heart` and `display`, and a run's or a
+walk's *auto lap*, from the same definitions ([`tuning.rs`](crates/wrist-logic/src/tuning.rs)), and are kept across restarts. The receiver is
 given them as a workout's page or its start powers it on, and one changed while it runs at once,
 recording or not. The console says how it answered, as
 `[gps] PAIR80 answered 0`: `PAIR80` for movement, `PAIR72` for the lowest satellite used and
