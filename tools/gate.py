@@ -1336,13 +1336,13 @@ class Gate:
 
     def step27(self):
         self.radio_on(27)
-        self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Gadgetbridge, built from its wrist-rs branch and '
-                    'paired with the watch, then wait until it has stopped fetching')
+        self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Wristbridge, set up as INSTALL.md says, '
+                    'then wait until it has stopped fetching')
         before = self.workout_list()
         held, copied = set(workouts(before).values()), copied_off(before)
         self.check(27, bool(held) and held == copied, f'the phone has the archived workouts: {len(copied)} of {len(held)} copied off')
         self.do(27, 'unplug the cable, start a workout on the watch, and half a minute later press Select and choose finish')
-        self.ask(27, 'within a minute of finish, the cable still out, Gadgetbridge listed the workout?')
+        self.ask(27, 'within a minute of finish, the cable still out, Wristbridge listed the workout?')
         self.do(27, 'plug the cable back in')
         after = self.workout_list()
         self.save('step27-workouts.txt', before + '\n--- after the workout ---\n' + after)
@@ -1351,7 +1351,7 @@ class Gate:
 
     def step28(self):
         self.radio_on(28)
-        self.do(28, 'leave the phone connected in Gadgetbridge')
+        self.do(28, 'leave the phone connected in Wristbridge')
         ended, said = hang_ups(self.cmd('ble', 2)), []
         end = time.monotonic() + PHONE_HOLDS_S
         print(f'  reading `ble status` for {PHONE_HOLDS_S} s', flush=True)
