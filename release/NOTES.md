@@ -56,6 +56,7 @@ Known gaps:
 - A phone that connects from a private address, as some Android phones do, gets no calls of its own when it leaves.
 - The calls to a device that left have not been tried with a PM5 connected.
 - The PM5 is forgotten when the watch restarts.
+- *Auto lap* as a setting has not been tried on a watch, on or off.
 - After a spell out of a phone's range, Android can stop reconnecting though the watch is there. Turning the phone's Bluetooth off and on brings it back.
 - Battery life is only roughly known. One night on the wrist took about 3 % of the charge in 11 hours by the watch's own gauge, which is coarse at that rate; with GPS on both bands a full charge should last about 10 hours, and on L1 alone about 18.
 - macOS's Bluetooth settings may not list the watch: pair a Mac with `tools/wrist-ble.py --pair`.
