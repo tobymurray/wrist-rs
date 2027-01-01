@@ -214,7 +214,9 @@ which doesn't itself know the watch. It needs wrist-rs 0.8.0 or later.
 3. In Wristbridge, allow nearby devices and location, which finding the watch needs. Open *Device
    discovery*, tap **UNA**, and choose to pair. The watch's Bluetooth page shows six digits: press
    Select if the phone shows the same six, Back if not. Allow Wristbridge to access the watch when
-   Android asks.
+   Android asks. If no digits come on a watch that has paired before, pairing may have closed, a few
+   minutes after it opened: choose `pair a phone` again. One paired with 4 phones or computers
+   already refuses another until one is forgotten ([Bluetooth](#bluetooth)).
 
 The first connection fetches every workout in the watch's archive, which takes a few minutes if
 there are many. After that each one arrives soon after you finish it, while the phone is in
