@@ -28,7 +28,7 @@ New since 0.7.0:
 - On a watch with the GPS module, GPS is set for every sport in the settings and changed for a run, a walk or cardio in its *set up*: off, on foot or faster, and under *advanced* the band, *L1 and L5* or *L1 only*, which uses less battery. A run and a walk have it on unless you turn it off. The receiver looks for its fix from when the sport's page opens, and the page says when it is ready.
 - Three faces, all new: *Rail*, the hours over the minutes beside a strip with the battery, the day and the date; *Horizon*, the time under the sun or moon on its way across the sky; and *Swiss*, a dial with hands. The face 0.7.0 had is gone. Under `display` in the settings are also a dark or white ground, colours that stay apart with colour blindness, and large text.
 - The pages are arranged anew. From the face, Down opens the glances (heart rate, alarms, battery), Up the utilities (alarms, Bluetooth, settings) and Select the sports. Back goes back one step, and holding Back returns to the face. Holding Up or Down scrolls. While a workout records, Select on the face goes to it; otherwise holding Select there opens the last sport.
-- A press acts as the button goes down, where holding it there does no more than scroll or go back.
+- A press that only moves between pages, rows or screens acts as the button goes down, where holding it there does no more than scroll or go back.
 - The watch says on its own screen when a recording is not being saved, was cut short by a restart or a flat battery, or ended because the log filled, and warns half an hour before it fills.
 - Your highest heart rate is a setting, and the heart screen's zones are parts of it.
 - A workout has one name everywhere: on the console, on the drive and in its FIT file.
@@ -40,7 +40,7 @@ New since 0.7.0:
 
 From the Bluetooth chip:
 
-- Two phones or computers at once, and 4 paired in all. A fifth is refused until one is forgotten with `ble forget`.
+- Two phones or computers at once, and 4 paired in all. A fifth is refused until one is forgotten with `ble forget <address>`.
 
 By choice, for now:
 
@@ -53,7 +53,7 @@ By choice, for now:
 Known gaps:
 
 - A phone's connection can still occasionally be lost. The next try mostly works.
-- A phone that connects from a private address, as some Android phones do, gets no calls of its own when it leaves.
+- After a phone or computer leaves, the watch calls to that one by itself, in turns with every paired device, so that it reconnects sooner. A phone that connects from a private address, as some Android phones do, gets no calls of its own.
 - The calls to a device that left have not been tried with a PM5 connected.
 - The PM5 is forgotten when the watch restarts.
 - *Auto lap* as a setting has not been tried on a watch, on or off.
