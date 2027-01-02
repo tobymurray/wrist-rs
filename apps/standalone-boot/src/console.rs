@@ -354,7 +354,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
     loop {
         if crate::power::on_battery() && up {
             usb_block_off(&mut pins.rcc);
-            drive.unplugged();
+            cable_out(&mut drive);
             up = false;
         }
         crate::power::wait_while_on_battery(&mut changes).await;
@@ -415,8 +415,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
                 Either4::Fourth(Either3::First(found)) => found,
                 Either4::Fourth(Either3::Second(())) => {
                     // Here too: the cable may be back before the block is off.
-                    drive.unplugged();
-                    ABANDONED.store(0, Ordering::Relaxed);
+                    cable_out(&mut drive);
                     ("battery: USB parked", 0)
                 }
                 Either4::Fourth(Either3::Third(shown)) => ("drive", shown as u32),
@@ -441,6 +440,12 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         uart.write_line("");
         Timer::after_millis(200).await;
     }
+}
+
+/// What the next host is not held to: the drive shown to the last one, and the links it left unconfigured.
+fn cable_out(drive: &mut wrist_logic::drive::Link<'_>) {
+    drive.unplugged();
+    ABANDONED.store(0, Ordering::Relaxed);
 }
 
 async fn unplugged() {
