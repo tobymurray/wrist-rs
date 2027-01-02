@@ -958,8 +958,9 @@ def heard(lines, name='HR-SIM', service='180D'):
             services.add(m[1])
     return {a: rssi[a] for a in sorted(names & services)}
 
+
 # Whatever its peers: a watch keeps the strap a workout chose.
-CORE_CONNECTED = r'\[ble\] status phone=connected peers=\S+ radio=ok plan=ok '
+STATUS_CONNECTED = re.compile(r'\[ble\] status phone=connected peers=.+? radio=ok plan=ok ')
 
 
 async def console(s, usb, phone, build, a):
@@ -973,7 +974,7 @@ async def console(s, usb, phone, build, a):
         s.check(await link.command('ping', r'\bpong\b'), f'session {i}: ping answered')
         s.check(await link.command('version', rf'build {re.escape(build)}(?: |$)'), f'session {i}: version is build {build}')
         s.check(await link.command('ble', r'\[ble\] connected, encrypted'), f'session {i}: ble reports the link encrypted')
-        s.check(await link.command('ble status', CORE_CONNECTED),
+        s.check(await link.command('ble status', STATUS_CONNECTED),
                 f'session {i}: the core\'s status line says connected')
         await link.close()
         await hang_ups.ended(mark, i)

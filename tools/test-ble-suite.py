@@ -1898,12 +1898,6 @@ class Straps(unittest.TestCase):
                          'live(72bpm,0.4s)')
         self.assertIsNone(suite.HR_STATE.search('[ble] status phone=connected peers=- radio=ok plan=ok drift=0s'))
 
-    def test_the_core_s_status_is_connected_with_a_strap_kept_or_none(self):
-        for peers in ['-', 'hr:finding(48s)', 'hr:stopped(not-found)', 'hr:live(72bpm,0.4s)']:
-            self.assertTrue(re.search(suite.CORE_CONNECTED, f'[ble] status phone=connected peers={peers} radio=ok plan=ok drift=0s'), peers)
-        for line in ['[ble] status phone=off peers=- radio=ok plan=ok drift=0s', '[ble] status phone=connected peers=- radio=off plan=ok drift=0s',
-                     '[ble] status phone=connected peers=- radio=ok plan=late drift=0s']:
-            self.assertIsNone(re.search(suite.CORE_CONNECTED, line), line)
         cases = [
             (['live(72bpm,0.4s)', 'live(74bpm,1.0s)'], [True, True]),
             (['live(72bpm,0.4s)', 'live(72bpm,0.9s)'], [True, False]),
@@ -1915,6 +1909,15 @@ class Straps(unittest.TestCase):
             s = suite.Scenario('t', '')
             suite.live_through(s, [(0, st) for st in states], 'x')
             self.assertEqual([c['passed'] for c in s.checks], want, states)
+
+    def test_the_status_line_is_connected_whatever_the_peers(self):
+        for peers in ['-', 'hr:finding(48s)', 'hr:stopped(not-found)', 'hr:live(72bpm,0.4s)', 'hr:live(72bpm,0.8s) rower:reconnecting(1s)']:
+            line = f'[ble] status phone=connected peers={peers} radio=ok plan=ok drift=0s pairing=locked'
+            self.assertTrue(suite.STATUS_CONNECTED.search(line), peers)
+        for line in ['[ble] status phone=off peers=- radio=ok plan=ok drift=0s pairing=locked',
+                     '[ble] status phone=connected peers=hr:off radio=off plan=ok drift=0s pairing=locked',
+                     '[ble] status phone=connected peers=- radio=ok plan=infeasible(capacity) drift=0s pairing=locked']:
+            self.assertIsNone(suite.STATUS_CONNECTED.search(line), line)
 
     def test_a_soak_counts_what_the_strap_sent_in_it_and_reads_again_once_unanswered(self):
         strap = suite.Strap('bumble:usb:0')
