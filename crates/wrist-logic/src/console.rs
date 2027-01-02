@@ -59,9 +59,8 @@ const UNCONFIGURED_DOUBLINGS: u32 = 4;
 /// Whether a link its host addressed `waited_ms` ago and has not configured is rebuilt, after
 /// `rebuilds` in a row that no configuration followed: each doubles the wait.
 #[must_use]
-pub const fn abandoned(waited_ms: u32, rebuilds: u32) -> bool {
-    let doublings = if rebuilds < UNCONFIGURED_DOUBLINGS { rebuilds } else { UNCONFIGURED_DOUBLINGS };
-    waited_ms >= UNCONFIGURED_MS << doublings
+pub fn abandoned(waited_ms: u32, rebuilds: u32) -> bool {
+    waited_ms >= UNCONFIGURED_MS << rebuilds.min(UNCONFIGURED_DOUBLINGS)
 }
 
 pub struct Held<const N: usize> {
