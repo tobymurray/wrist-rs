@@ -920,6 +920,93 @@ class GateScript(unittest.TestCase):
             g.step25()
             self.assertEqual(failed, ['the drive has workout 3fa9c01b'])
 
+    def test_step_25_says_when_it_is_refused_the_drive(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'), \
+                mock.patch.multiple(gate, writable=lambda path: False, fit_problem=lambda data: None):
+            (Path(d)/'WRIST-RS/ACTIVITY').mkdir(parents=True)
+            g, failed = self.archive_gate(d, [self.LISTED])
+            g.drive = lambda *a, **k: Path(d)/'WRIST-RS'
+            with mock.patch.object(gate.os, 'listdir', side_effect=PermissionError(1, 'Operation not permitted')):
+                g.step25()
+            self.assertIn('this program may read the drive', failed[0])
+            self.assertIn('Removable Volumes', failed[0])
+
+    def preflight(self, chosen, phone=None, drive='read', platform='darwin'):
+        """The problems found before starting, and what was sent the console: the drive `read`, `refused` or `absent`."""
+        g = gate.Gate(argparse.Namespace(port=None))
+        sent = []
+        g.log = lambda *a: None
+        g.unmount = lambda step, path: sent.append(f'unmount {path}')
+        g.cmd = lambda command, *a, **k: sent.append(command) or ''
+        g.booted = lambda: ''
+        g.phone = phone
+        refused = 'Operation not permitted; on macOS, allow the terminal Removable Volumes' if drive == 'refused' else None
+        with mock.patch.object(gate.time, 'sleep'), mock.patch.object(gate.sys, 'platform', platform), \
+                mock.patch.object(gate.wrist_port, 'find', lambda port: 'port'), \
+                mock.patch.multiple(gate, until=lambda *a: drive != 'absent', unreadable=lambda folder: refused):
+            return g.preflight(chosen), sent
+
+    def test_a_drive_this_program_may_not_read_is_found_before_starting(self):
+        shown = ['drive on', 'unmount /Volumes/WRIST-RS', 'drive off']
+        self.assertEqual(self.preflight({25}), ([], shown))
+        problems, sent = self.preflight({25}, drive='refused')
+        self.assertEqual(sent, shown)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('Removable Volumes', problems[0])
+        # A watch with no archive yet shows no drive, and step 24 makes one.
+        self.assertEqual(self.preflight({25}, drive='absent'), ([], ['drive on', 'drive off']))
+        # Not asked for, or not a Mac: the drive is left alone.
+        self.assertEqual(self.preflight({4, 5}, drive='refused'), ([], []))
+        self.assertEqual(self.preflight({25}, drive='refused', platform='linux'), ([], []))
+
+    def test_a_phone_without_the_app_or_with_gadgetbridge_is_found_before_starting(self):
+        ready, _ = self.phone(self.BUILD)
+        self.assertEqual(self.preflight({27}, phone=ready)[0], [])
+        bare, _ = self.phone({})
+        [problem] = self.preflight({28}, phone=bare)[0]
+        self.assertIn('no Wristbridge', problem)
+        both, _ = self.phone({**self.BUILD, 'pm list': f'package:{gate.GADGETBRIDGE}\n'})
+        [problem] = self.preflight({27}, phone=both)[0]
+        self.assertIn('Gadgetbridge is enabled', problem)
+        gone, _ = self.phone({'rc': 1})
+        self.assertEqual(len(self.preflight({27}, phone=gone)[0]), 2)
+        # Steps that leave the app alone do not ask after it.
+        self.assertEqual(self.preflight({19, 20}, phone=bare)[0], [])
+
+    def test_a_refused_folder_says_why_and_a_mac_is_kept_awake(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(gate.unreadable(d))
+            with mock.patch.object(gate.os, 'listdir', side_effect=PermissionError(1, 'Operation not permitted')):
+                self.assertRegex(gate.unreadable(d), 'Operation not permitted.*Removable Volumes.*restart the terminal')
+        for platform, found, ran in [('darwin', '/usr/bin/caffeinate', 1), ('darwin', None, 0), ('linux', '/usr/bin/caffeinate', 0)]:
+            run = mock.Mock()
+            with mock.patch.object(gate.sys, 'platform', platform):
+                gate.kept_awake(run, lambda name: found)
+            self.assertEqual(run.call_args_list, [mock.call([found, '-dims', '-w', str(os.getpid())])] * ran)
+
+    def test_the_gate_does_not_start_with_what_a_later_step_needs_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            candidate = Path(d) / 'candidate'
+            candidate.mkdir()
+            with zipfile.ZipFile(candidate / 'wrist-rs-1.zip', 'w') as z:
+                z.writestr('manifest.json', json.dumps({'build_id': 'abc', 'image_crc32': '0', 'version': '1', 'source_commit': 'c'}))
+            digest = gate.hashlib.sha256((candidate / 'wrist-rs-1.zip').read_bytes()).hexdigest()
+            (candidate / 'SHA256SUMS').write_text(f'{digest}  wrist-rs-1.zip\n')
+            for problems, ended in [(['the drive', 'the phone'], 'not started:\n  - the drive\n  - the phone'),
+                                    ([], 'check out the candidate\'s commit first')]:
+                g = gate.Gate(argparse.Namespace(candidate=candidate, out=Path(d) / f'out{len(problems)}', round_trip=False, ota=None, port=None))
+                g.start = lambda out, g=g: (setattr(g, 'out', out), out.mkdir())
+                g.log = lambda text: None
+                g.prompt = lambda text: 'y'
+                g.preflight = mock.Mock(return_value=problems)
+                build_id = mock.Mock(return_value='another')
+                with mock.patch.object(gate.wrist_port, 'find', lambda port: None), mock.patch.object(gate.firmware_build, 'build_id', build_id), \
+                        self.assertRaises(SystemExit) as stopped:
+                    g.prepare({4, 25})
+                self.assertEqual(stopped.exception.code, ended)
+                g.preflight.assert_called_once_with({4, 25})
+                self.assertEqual(build_id.call_count, 0 if problems else 1)
+
     def test_step_25_fails_without_the_drive(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
             g, failed = self.archive_gate(d, [self.LISTED])
@@ -1211,7 +1298,49 @@ class GateScript(unittest.TestCase):
         self.assertEqual(self.step27(self.SYNCED, self.SYNCED), ['workout None archived, and copied off'])
         self.assertEqual(len(self.step27('', '')), 2, 'a console that answers nothing')
 
-    def step28(self, phone=lambda: 'connected', ended=lambda: 4, client=lambda n, whole: (0, whole)):
+    BUILD = {'dumpsys package': '    versionCode=25801 minSdk=23\n    versionName=2026.12.0-wristrs.1\n',
+             'pm path': 'package:/data/app/x/base.apk\n', 'sha256sum /data/app/x/base.apk': 'a296  /data/app/x/base.apk\n'}
+
+    def step27_with_a_phone(self, links, listed, gadgetbridge='', within=5):
+        """Step 27 with a phone on adb that `links` or not, and `within` s to fetch: the failed checks, what was asked of the owner, and the phone's shell."""
+        with tempfile.TemporaryDirectory() as d:
+            g, failed = self.archive_gate(d, listed)
+            asked = []
+            g.radio_on, g.do = lambda *a: None, lambda step, what: asked.append(what)
+            g.ble_state = lambda want, *a: self.STATUS.format('connected' if links else 'none', '-')
+            g.phone, sent = self.phone({**self.BUILD, 'pm list': gadgetbridge}, bluetooth='0')
+            with mock.patch.multiple(gate, FETCHES_WITHIN_S=within, FETCH_READ_EVERY_S=0.01), mock.patch('builtins.print'):
+                g.step27()
+        return failed, asked, [argv[4:] for argv in sent]
+
+    def test_step_27_turns_the_phone_on_and_waits_for_it_to_fetch(self):
+        new = self.NEW.format(', copied off') + self.SYNCED
+        # Still fetching at the first look, done by the second.
+        failed, asked, shell = self.step27_with_a_phone(True, [self.LISTED, self.SYNCED, self.SYNCED, new])
+        self.assertEqual(failed, [])
+        self.assertFalse(any('connect the watch in Wristbridge' in what for what in asked), asked)
+        self.assertIn(['svc', 'bluetooth', 'enable'], shell)
+        self.assertIn(['monkey', '-p', gate.WRISTBRIDGE, '-c', 'android.intent.category.LAUNCHER', '1'], shell)
+        # A phone that never links leaves the connecting to the owner.
+        failed, asked, _ = self.step27_with_a_phone(False, [self.SYNCED, new])
+        self.assertEqual(failed, [])
+        self.assertTrue(asked[0].startswith("turn the phone's Bluetooth on and connect the watch in Wristbridge"), asked)
+        # So does a link that has not fetched in the time: another device's, or a phone with more to fetch.
+        failed, asked, _ = self.step27_with_a_phone(True, [self.LISTED, self.SYNCED, new], within=0)
+        self.assertEqual(failed, [])
+        self.assertTrue(asked[0].startswith("turn the phone's Bluetooth on and connect the watch in Wristbridge"), asked)
+        failed, _, _ = self.step27_with_a_phone(True, [self.SYNCED, self.SYNCED, new], gadgetbridge=f'package:{gate.GADGETBRIDGE}\n')
+        self.assertEqual(failed, ['Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch'])
+
+    def test_a_phone_that_does_not_answer_passes_neither_its_build_nor_gadgetbridge_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            g, failed = self.archive_gate(d, [])
+            g.phone, _ = self.phone({'rc': 1})
+            g.phone_managed(27)
+        self.assertEqual(failed, ["the phone gave Wristbridge's version and its APK's SHA-256",
+                                  'Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch'])
+
+    def step28(self, phone=lambda: 'connected', ended=lambda: 4, client=lambda n, whole: (0, whole), adb=None):
         """The failed checks of step 28: `phone` as each `ble status` reads it, `ended` as each `ble` counts the links ended,
         and `client` giving wrist-sync.py's exit code and the bytes it saves, or None, at its `n`th run."""
         crc = 0
@@ -1240,7 +1369,9 @@ class GateScript(unittest.TestCase):
                     (folder/f'wrist-rs-20261228T153000Z-{workout}-0a1b2c3d.fit').write_bytes(data)
                 return rc, ''
 
-            g.cmd, g.tool, g.radio_on, g.radio_off, g.do = cmd, tool, lambda *a: None, off.append, lambda *a: None
+            self.asked = []
+            g.cmd, g.tool, g.radio_on, g.radio_off, g.do = cmd, tool, lambda *a: None, off.append, lambda step, what: self.asked.append(what)
+            g.phone = adb
             real = time.time
             with mock.patch.multiple(gate, STATUS_EVERY_S=0.01, PHONE_HOLDS_S=0.05), \
                     mock.patch.object(gate.time, 'time', lambda: real() * 100), mock.patch('builtins.print'), \
@@ -1261,6 +1392,21 @@ class GateScript(unittest.TestCase):
         for client, wrong in [(lambda n, whole: (0, whole[:-1]), fetched), (lambda n, whole: (1, whole), fetched), (lambda n, whole: (0, None), fetched),
                               (lambda n, whole: (0, whole if n == 1 else None), again), (lambda n, whole: (0, whole if n == 1 else whole[1:]), again)]:
             self.assertEqual(self.step28(client=client), [wrong])
+
+    def test_step_28_links_the_phone_on_adb_itself_and_asks_when_it_does_not_link(self):
+        left = ['connect the phone in Wristbridge, if it is not, and leave it connected']
+        self.assertEqual(self.step28(), [])
+        self.assertEqual(self.asked, left)
+        adb, sent = self.phone({}, bluetooth='0')
+        self.assertEqual(self.step28(adb=adb), [])
+        self.assertEqual(self.asked, [])
+        self.assertIs(adb.bluetooth(), True)
+        self.assertIn(['monkey', '-p', gate.WRISTBRIDGE, '-c', 'android.intent.category.LAUNCHER', '1'], [argv[4:] for argv in sent])
+        self.step28(phone=lambda: 'none', adb=self.phone({})[0])
+        self.assertEqual(self.asked, left)
+        with mock.patch.object(gate, 'until', lambda done, *a: done()):
+            self.assertEqual(self.step28(adb=self.phone({'svc': False}, bluetooth='0')[0]), [])
+        self.assertEqual(self.asked, ['the phone on adb did not turn its Bluetooth on: turn it on by hand'])
 
     def test_hang_ups(self):
         line = '[ble] counts: failures none; phone hang-ups{}; pairings and bonded reconnects ok 2, pairings failed none; chip restarts none'
@@ -1304,13 +1450,16 @@ class GateScript(unittest.TestCase):
         for now in ['13 x4 08 x1', '08 x1', 'none']:
             self.assertFalse(gate.only_hang_ups(line.replace('13 x4', now)), now)
 
-    def step22(self, phone_joins=True, drop_strap=False, linked=()):
+    def step22(self, phone_joins=True, drop_strap=False, linked=(), adb=None):
         """The failed checks of step 22, the phone joining this computer or not, the strap, with
         `drop_strap`, lost while the phone is away, and `linked` already there at the start."""
         g = gate.Gate(argparse.Namespace())
         linked, strap, failed = list(linked), ['hr:live(72bpm,0.4s)'], []
 
+        self.asked = []
+
         def do(step, what):
+            self.asked.append(what)
             if what.startswith('connect the phone'):
                 linked.append('phone')
                 strap[0] = 'hr:live(72bpm,0.4s)'
@@ -1335,12 +1484,23 @@ class GateScript(unittest.TestCase):
             return ('[ble] advertising as UNA to bonded centrals, timing cable\n'
                     '[ble] counts: failures none; phone hang-ups 13 x4; chip restarts none; alarms none; operations')
 
-        g.do, g.ble, g.cmd, g.log = do, ble, cmd, log
+        g.do, g.ble, g.cmd, g.log, g.phone = do, ble, cmd, log, adb
         g.radio_on = g.booted = g.save = lambda *a: None
         g.check = lambda step, ok, what: ok or failed.append(what)
         with mock.patch.object(gate, 'STATUS_EVERY_S', 0.01), mock.patch.object(gate, 'BOTH_LINKED_S', 0.2), mock.patch('builtins.input'):
             g.step22()
         return failed
+
+    def test_step_22_turns_the_phone_on_adb_back_on_and_asks_for_that_only_without_one(self):
+        self.assertEqual(self.step22(), [])
+        self.assertIn('its Bluetooth on again and disconnected in its app', self.asked[0])
+        adb, _ = self.phone({}, bluetooth='0')
+        self.assertEqual(self.step22(adb=adb), [])
+        self.assertIs(adb.bluetooth(), True)
+        self.assertIn('at hand, disconnected in its app', self.asked[0])
+        with mock.patch.object(gate, 'until', lambda done, *a: done()):
+            self.assertEqual(self.step22(adb=self.phone({'svc': False}, bluetooth='0')[0]), [])
+        self.assertEqual(self.asked[0], 'the phone on adb did not turn its Bluetooth on: turn it on by hand')
 
     def test_step_22_wants_both_centrals_for_the_whole_time_and_the_strap_throughout(self):
         self.assertEqual(self.step22(), [])
@@ -1358,53 +1518,243 @@ class GateScript(unittest.TestCase):
         with mock.patch('time.monotonic', lambda: real() * 100):
             self.assertIn('no phone or computer linked yet', self.step22(linked=['phone']))
 
-    def test_radio_on_asks_for_the_radio_only_when_it_is_off(self):
+    def radio_gate(self, answers):
+        """A gate whose `ble` reads `answers['ble']`, with what it sent the console and what it asked of the owner."""
         g = gate.Gate(argparse.Namespace())
-        asked = []
-        g.do = lambda step, what: asked.append(what)
-        g.check = lambda step, ok, what: ok
-        g.cmd = lambda *a, **k: '[ble] off (chip asleep), timing cable'
-        g.ble_state = lambda want: '[ble] advertising as UNA, timing cable'
+        sent, asked = [], []
+        g.log = lambda text: None
+        g.do = lambda step, action: asked.append(action)
+        g.cmd = lambda command, *a, **k: sent.append(command) or answers.get(command, '')
+        g.ble_state = lambda want: answers['then']
+        return g, sent, asked
+
+    def test_radio_on_turns_the_radio_on_itself_only_when_it_is_off(self):
+        g, sent, asked = self.radio_gate({'ble': '[ble] off (chip asleep), timing cable', 'then': '[ble] advertising as UNA, timing cable'})
         self.assertTrue(g.radio_on(21))
-        self.assertEqual(len(asked), 1)
-        asked.clear()
-        g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
+        self.assertEqual((sent, asked), (['ble', 'ble on'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] connected, encrypted, interval 15.00 ms'})
         self.assertTrue(g.radio_on(21))
-        self.assertEqual(asked, [])
-        g.ble_state = lambda want: '[ble] off (chip asleep)'
-        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        self.assertEqual((sent, asked), (['ble'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] off (chip asleep)', 'then': '[ble] off (chip asleep)'})
         self.assertFalse(g.radio_on(21))
 
     def test_a_radio_left_on_is_turned_off_before_the_step(self):
-        g = gate.Gate(argparse.Namespace())
-        asked = []
-        g.log = lambda text: None
-        g.do = lambda step, action: asked.append(action)
-        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        for off in ('[ble] off (chip asleep)', '[ble] off (chip in reset)'):
+            g, sent, asked = self.radio_gate({'ble': off})
+            self.assertTrue(g.radio_left_off(5))
+            self.assertEqual((sent, asked), (['ble'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] connected, encrypted, interval 15.00 ms', 'then': '[ble] off (chip asleep)'})
         self.assertTrue(g.radio_left_off(5))
-        self.assertEqual(asked, [])
-        g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
-        g.ble_state = lambda want: '[ble] off (chip asleep)'
-        self.assertTrue(g.radio_left_off(5))
-        self.assertEqual(len(asked), 1)
-        g.ble_state = lambda want: '[ble] advertising as UNA to bonded centrals'
+        self.assertEqual((sent, asked), (['ble', 'ble off'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] advertising as UNA', 'then': '[ble] advertising as UNA to bonded centrals'})
         self.assertFalse(g.radio_left_off(12))
-        asked.clear()
-        # Off with the chip held in reset is off too, and its page has no turn off to press.
-        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
-        self.assertTrue(g.radio_left_off(4))
-        self.assertEqual(asked, [])
-        # No answer is not a radio on: its page's row would read turn on, and Select start it.
+        # A console that does not answer is not a radio seen off.
         for silent in ('', '[gate.py] the console closed: gone'):
-            g.cmd = lambda *a, **k: silent
+            g, sent, asked = self.radio_gate({'ble': silent, 'then': silent})
             self.assertFalse(g.radio_left_off(12))
-            self.assertEqual(asked, [])
-        for on in ('starting', 'up, not advertising', 'advertising as UNA', 'failed to start (see the log; `ble on` retries)'):
-            asked.clear()
-            g.cmd = lambda *a, **k: f'[ble] {on}, timing cable'
-            g.ble_state = lambda want: '[ble] off (chip asleep)'
-            self.assertTrue(g.radio_left_off(12))
-            self.assertEqual(len(asked), 1, on)
+            self.assertEqual((sent, asked), (['ble', 'ble off'], []))
+
+    TIME = '  zone      : {}\n  RTC_TR    = 0x00212759\n  calendar set; shadow registers synchronised: {}  (weekday 5, 1 = Monday)\n'
+
+    def test_the_zone_and_the_calendar_are_read_from_time(self):
+        now = lambda: 1798856919  # 2027-01-02 02:28:39 UTC
+        for zone, minutes in [('-05:00', -300), ('-04:00', -240), ('+05:30', 330), ('UTC', 0)]:
+            self.assertEqual(gate.zone_read(self.TIME.format(zone, '')), minutes)
+        for silent in ('[gate.py] the console closed: gone', self.TIME.format('no record: daylight saving is not followed (tools/wrist-time.py)', '')):
+            self.assertIsNone(gate.zone_read(silent))
+        ahead, right = self.TIME.format('-04:00', '2027-01-01 22:28:50'), self.TIME.format('-05:00', '2027-01-01 21:28:50')
+        self.assertTrue(gate.calendar_in(ahead, -240, now))
+        self.assertTrue(gate.calendar_in(right, -300, now))
+        # A zone that changed with the calendar left behind, and the other way about.
+        self.assertFalse(gate.calendar_in(right, -240, now))
+        self.assertFalse(gate.calendar_in(ahead, -300, now))
+        self.assertFalse(gate.calendar_in('', -300, now))
+
+    def test_step_5_reads_each_forced_change_from_time_and_asks_about_the_face_once(self):
+        def step5(zone_follows, calendar_follows):
+            """The failed checks and the questions of step 5, on a watch whose zone and whose calendar follow a forced change or not."""
+            g = gate.Gate(argparse.Namespace())
+            home = time.localtime().tm_gmtoff // 60
+            zone, calendar, failed, asked = [home], [home], [], []
+
+            def cmd(text, *a, **k):
+                if text.startswith('time zone '):
+                    zone[0] = int(text.split()[-1]) if zone_follows else home
+                    calendar[0] = int(text.split()[-1]) if calendar_follows else home
+                    return '[rtc] zone change applied: now there, calendar ' + ('forward' if int(text.split()[-1]) > home else 'back')
+                if text == 'time':
+                    east = zone[0]
+                    named = 'UTC' if east == 0 else f'{"-" if east < 0 else "+"}{abs(east) // 60:02}:{abs(east) % 60:02}'
+                    return self.TIME.format(named, (gate.datetime.now(gate.timezone.utc) + gate.timedelta(minutes=calendar[0])).strftime('%Y-%m-%d %H:%M:%S'))
+                return ''
+
+            g.cmd, g.log, g.save, g.booted, g.radio_left_off = cmd, lambda text: None, lambda *a: None, lambda: '', lambda step: True
+            g.tool = lambda *a, **k: (0, '[rtc] set\n[rtc] zone -05:00, 2 change(s) kept')
+            g.check = lambda step, ok, what: ok or failed.append(what)
+            g.ask = lambda step, what: asked.append((what, zone[0] - home))
+            with mock.patch.object(gate.time, 'sleep'):
+                g.step5()
+            return failed, asked
+
+        failed, asked = step5(True, True)
+        self.assertEqual(failed, [])
+        self.assertEqual(asked[1:], [('is the face an hour ahead?', 60)])
+        for follows in [(True, False), (False, True)]:
+            self.assertEqual(step5(*follows)[0], ['`time` reads the zone and the calendar an hour forward'], follows)
+
+    def phone(self, answers, bluetooth='1'):
+        """A phone whose shell answers from `answers` by the command's first two words, with all it was sent."""
+        state, sent = {'bluetooth': bluetooth}, []
+
+        def run(argv, **kw):
+            sent.append(argv)
+            shell = argv[4:]
+            if shell[:2] == ['svc', 'bluetooth'] and answers.get('svc', True):
+                state['bluetooth'] = '1' if shell[2] == 'enable' else '0'
+            out = state['bluetooth'] + '\n' if shell[:2] == ['settings', 'get'] else answers.get(' '.join(shell[:2]), '')
+            return subprocess.CompletedProcess(argv, answers.get('rc', 0), out, '')
+
+        return gate.Phone('SERIAL', 'adb', run), sent
+
+    def test_a_phone_turns_its_bluetooth_on_and_off_and_says_whether_it_did(self):
+        phone, sent = self.phone({})
+        self.assertIs(phone.bluetooth(), True)
+        self.assertTrue(phone.set_bluetooth(False, wait=0))
+        self.assertIs(phone.bluetooth(), False)
+        self.assertTrue(phone.set_bluetooth(True, wait=0))
+        self.assertIn(['adb', '-s', 'SERIAL', 'shell', 'svc', 'bluetooth', 'disable'], sent)
+        # A phone that refuses the switch, and one adb no longer reaches.
+        phone, _ = self.phone({'svc': False})
+        self.assertFalse(phone.set_bluetooth(False, wait=0))
+        phone, sent = self.phone({'rc': 1})
+        self.assertIsNone(phone.bluetooth())
+        self.assertFalse(phone.set_bluetooth(False, wait=0))
+        self.assertFalse(any('svc' in argv for argv in sent), 'a phone that does not say how it is stays as it is')
+        # A phone that takes a moment over the switch.
+        reads = iter('111')
+        slow = gate.Phone('SERIAL', 'adb', lambda argv, **kw: subprocess.CompletedProcess(argv, 0, next(reads, '0') + '\n', ''))
+        self.assertTrue(slow.set_bluetooth(False, wait=5))
+        # On, turned on in airplane mode.
+        phone, _ = self.phone({}, bluetooth='2')
+        self.assertIs(phone.bluetooth(), True)
+        # adb gone, or hanging.
+        for error in (OSError('gone'), subprocess.TimeoutExpired('adb', 30)):
+            phone = gate.Phone('SERIAL', 'adb', mock.Mock(side_effect=error))
+            self.assertIsNone(phone.bluetooth())
+            self.assertIsNone(gate.phone_on_adb(mock.Mock(side_effect=error), lambda name: 'adb'))
+
+    def test_a_phone_s_bluetooth_is_put_back_as_the_first_switch_found_it(self):
+        for was in ('1', '0'):
+            phone, sent = self.phone({}, bluetooth=was)
+            phone.restore()
+            self.assertEqual(sent, [], 'never switched, so left alone')
+            phone.set_bluetooth(was == '0', wait=0)
+            phone.set_bluetooth(True, wait=0)
+            self.assertTrue(phone.restore())
+            self.assertIs(phone.bluetooth(), was == '1')
+        answers = {}
+        phone, _ = self.phone(answers)
+        phone.set_bluetooth(False, wait=0)
+        answers['rc'] = 1
+        self.assertFalse(phone.restore())
+
+    def test_a_phone_that_does_not_go_back_is_named(self):
+        g = gate.Gate(argparse.Namespace())
+        said = []
+        g.log = said.append
+        g.phone_back()
+        answers = {}
+        g.phone, _ = self.phone(answers)
+        g.phone.set_bluetooth(False, wait=0)
+        g.phone_back()
+        self.assertEqual(said, [])
+        self.assertIs(g.phone.bluetooth(), True)
+        g.phone.set_bluetooth(False, wait=0)
+        answers['rc'] = 1
+        g.phone_back()
+        self.assertEqual(said, ['the phone on adb did not go back: its Bluetooth was on before this run'])
+        # Not read at the first switch, it is not known how it was: a later switch is not what was found.
+        answers = {'rc': 1}
+        g.phone, sent = self.phone(answers)
+        g.phone.set_bluetooth(False, wait=0)
+        del answers['rc']
+        g.phone.set_bluetooth(False, wait=0)
+        g.phone.set_bluetooth(True, wait=0)
+        del sent[:], said[:]
+        g.phone_back()
+        self.assertEqual((sent, said), ([], ['the phone on adb did not go back: its Bluetooth was not read before this run']))
+
+    def test_a_stopped_run_puts_the_phone_back_and_no_phone_leaves_it_alone(self):
+        phone, sent = self.phone({})
+
+        class Stopped(gate.Gate):
+            def prepare(self, chosen):
+                order.append(('prepare', self.phone))
+                self.round_trip = False
+
+            def log(self, text):
+                pass
+
+            def step5(self):
+                if self.phone:
+                    self.phone.set_bluetooth(False, wait=0)
+                raise KeyboardInterrupt
+
+        order = []
+        for flags, switched in [([], True), (['--no-phone'], False)]:
+            sent.clear()
+            order.clear()
+            with mock.patch.object(gate, 'Gate', Stopped), mock.patch.multiple(gate, phone_on_adb=lambda: phone, kept_awake=lambda: order.append('awake')), \
+                    mock.patch.object(sys, 'argv', ['gate.py', 'candidate', '--steps', '5', *flags]):
+                self.assertRaises(KeyboardInterrupt, gate.main)
+            # What is found before starting is found of the phone the run will use.
+            self.assertEqual(order, ['awake', ('prepare', phone if switched else None)])
+            self.assertEqual(bool(sent), switched)
+            self.assertIs(phone.bluetooth(), True)
+
+    def test_a_phone_names_its_app_s_build_and_what_else_is_enabled(self):
+        phone, _ = self.phone({**self.BUILD, 'pm list': 'package:nodomain.freeyourgadget.gadgetbridge\n'})
+        self.assertEqual(phone.build('app'), ('2026.12.0-wristrs.1', '25801', 'a296'))
+        self.assertTrue(phone.enabled('nodomain.freeyourgadget.gadgetbridge'))
+        self.assertFalse(phone.enabled('nodomain.freeyourgadget.gadget'))
+        phone, _ = self.phone({'pm list': 'package:nodomain.freeyourgadget.gadgetbridge.nightly\n'})
+        self.assertTrue(phone.enabled('nodomain.freeyourgadget.gadgetbridge'))
+        phone, _ = self.phone({})
+        self.assertEqual(phone.build('app'), (None, None, None))
+        self.assertIs(phone.enabled('app'), False)
+        # A phone adb no longer reaches does not say.
+        phone, _ = self.phone({'rc': 1})
+        self.assertIsNone(phone.enabled('app'))
+
+    def test_only_one_ready_phone_on_adb_is_driven(self):
+        def found(listed, adb='/usr/bin/adb'):
+            run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, 'List of devices attached\n' + listed, '')
+            phone = gate.phone_on_adb(run, lambda name: adb)
+            return phone and phone.serial
+        self.assertEqual(found('FA69\tdevice\n'), 'FA69')
+        self.assertIsNone(found('FA69\tunauthorized\n'))
+        self.assertIsNone(found('FA69\tdevice\nemulator-5554\tdevice\n'))
+        self.assertIsNone(found(''))
+        self.assertIsNone(found('FA69\tdevice\n', adb=None))
+
+    def test_the_phone_on_adb_is_turned_off_with_the_other_devices_still_asked_for(self):
+        g = gate.Gate(argparse.Namespace())
+        g.log = lambda text: None
+        asked = []
+        g.do = lambda step, action: asked.append(action)
+        g.phone, sent = self.phone({})
+        g.others_off(19)
+        self.assertIs(g.phone.bluetooth(), False)
+        self.assertEqual(g.results, [])
+        self.assertTrue(asked[0].startswith('turn Bluetooth off on every other phone, and every other computer,'), asked)
+        # A phone that does not take the switch is the owner's to turn off, and no failed check.
+        g.alone, g.phone = False, self.phone({'svc': False})[0]
+        del asked[:]
+        with mock.patch.object(gate, 'until', lambda done, *a: done()):
+            g.others_off(19)
+        self.assertEqual(asked[0], 'the phone on adb did not turn its Bluetooth off: turn it off by hand')
+        self.assertTrue(asked[1].startswith('turn Bluetooth off on every other phone'), asked)
+        self.assertEqual(g.results, [])
 
     def test_the_radio_is_read_off_before_each_step_a_phone_spoils(self):
         g = gate.Gate(argparse.Namespace())

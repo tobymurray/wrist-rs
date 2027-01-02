@@ -19,7 +19,11 @@ that writes flash is a numbered install in the validation records, failures incl
 [`tools/gate.py`](../tools/gate.py), run from a checkout at the candidate's commit, walks
 this checklist: it does the console and drive work, checks what it can read, asks for each
 press, hold and unplug, and keeps every step's output under one directory. Its `gate.log`,
-named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. It runs
+named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. Before step 3's
+build it finds out what later steps need of the computer and the phone, and does not start
+without it: for step 25 on macOS, that the terminal may read the watch's drive, and for section
+G with a phone on `adb`, that Wristbridge is there and Gadgetbridge is not enabled. On macOS it
+keeps the computer awake while it runs. It runs
 the sections in the order below: A, C, D when it runs, E, F, G, then B.
 
 ### Prepare
@@ -46,8 +50,8 @@ The watch runs an earlier wrist-rs with this flash layout
 another layout, and 0.7.0 too little room ([INSTALL.md](INSTALL.md#updating)): they refuse the
 candidate's `app.bin`, so install its `.ota` first, as in step 15.
 
-Bluetooth stays off on the watch until section E (`turn off` on its Bluetooth page, as in
-step 23): a bonded phone in range sets the zone under step 5, and its link keeps step 12's
+Bluetooth stays off on the watch until section E (`cmd "ble off"`, or `turn off` on its Bluetooth
+page as in step 23): a bonded phone in range sets the zone under step 5, and its link keeps step 12's
 `gate-test`.
 
 4. First `cmd "power sleep"`: note a `[crash]` line other than `no retained failure`, whose
@@ -64,10 +68,10 @@ step 23): a bonded phone in range sets the zone under step 5, and its link keeps
    `.venv/bin/python tools/wrist-time.py` prints `[rtc] set` and `[rtc] zone …, N change(s) kept`; `cmd time` shows the zone and
    its changes, and still shows them after `reset`. Then a forced change: with `T` fifteen
    seconds ahead as UTC seconds since 1970 (`date +%s`), `cmd "time zone <offset> T
-   <offset+60>"`; within 10 s of `T` the face is an hour ahead and the console says
-   `[rtc] zone change applied`. On USB the watch looks for a due change every 10 s, on
-   battery as the minute turns, which is when real changes fall. The same with
-   `<offset-60>` goes back an hour once, and not again in the minute after. Finish with [`tools/wrist-time.py`](../tools/wrist-time.py). After step 13's 16 s hold, step 16's `cmd
+   <offset+60>"`; within 10 s of `T` the face is an hour ahead, the console says
+   `[rtc] zone change applied`, and `cmd time` shows the new zone and the calendar an hour on. On USB the watch looks for a due change every 10 s, on
+   battery as the minute turns, which is when real changes fall. The same from
+   `<offset+60>` to `<offset>` goes back an hour once, and not again in the minute after: `cmd time` shows the zone and the calendar back. Finish with [`tools/wrist-time.py`](../tools/wrist-time.py). After step 13's 16 s hold, step 16's `cmd
    time` shows no zone record.
 6. `cmd report 10`, under `[step] park`: SDMMC1 now off, the unused lines analog, RTC
    alarm A off, unused SRAM off in Stop with the SRAM bits of
@@ -157,7 +161,9 @@ installed, on a computer with Bluetooth on.
 
 Before step 19 turns the radio on, turn Bluetooth off on every phone, and every other computer,
 paired with the watch: the console answers only the one connected longest, so one that connects
-first takes it from this computer. Step 22 and section G have the phone connected.
+first takes it from this computer. Step 22 and section G have the phone connected. With one phone
+on `adb`, `gate.py` turns that phone's Bluetooth off and on itself, asks when the phone does not
+take it, and leaves it at the end as it found it, or says that it could not; `--no-phone` leaves the phone to you.
 
 19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Up, Down
     and Select open the Bluetooth page, then Select on `turn on`: the row becomes `turn off`, over
@@ -219,11 +225,15 @@ first takes it from this computer. Step 22 and section G have the phone connecte
 
 A phone keeps the watch connected in [Wristbridge](https://codeberg.org/bride_salon/Gadgetbridge), set up
 as [INSTALL.md](INSTALL.md#a-phone) says. The APK is the signed one the release is to give people:
-write its version, the commit under *About* and its SHA-256 into the validation records yourself,
-since `gate.py` does not ask for them. No other app on the phone manages the watch: Gadgetbridge, if
-it has it, is disabled.
+write its version, the commit under *About* and its SHA-256 into the validation records. No other
+app on the phone manages the watch: Gadgetbridge, if it has it, is disabled.
 
-27. Turn Bluetooth on as in step 19, on the phone too, and connect the watch in Wristbridge. Once it
+With one phone on `adb`, `gate.py` does what it can of the phone's part itself, asks you when the
+phone does not link or fetch, checks that no Gadgetbridge is enabled, and saves the APK's version
+and SHA-256 with step 27; `--no-phone` leaves all of it to you. The commit under *About* is by hand
+either way.
+
+27. Turn Bluetooth on (`cmd "ble on"`, or as in step 19), on the phone too, and connect the watch in Wristbridge. Once it
     has stopped fetching, `cmd "workout list all"` ends each workout `archived as` a number with
     `copied off`, step 24's among them. Unplug, start a workout on the watch, and finish it half a
     minute later: Wristbridge lists it within a minute of `finish`. Plug back in: `cmd "workout
