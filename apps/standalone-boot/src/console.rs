@@ -158,6 +158,7 @@ const WEDGE_POLL_MS: u32 = 100;
 static REENUMERATED: AtomicBool = AtomicBool::new(false);
 /// The host has addressed this link and not yet configured it.
 static UNCONFIGURED: AtomicBool = AtomicBool::new(false);
+const UNCONFIGURED_WHY: &str = "host left the link addressed and unconfigured for ms";
 /// Rebuilds of a link left [`UNCONFIGURED`] since a host last configured one or the cable was out.
 static ABANDONED: AtomicU32 = AtomicU32::new(0);
 
@@ -429,17 +430,27 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         drop(device);
         BUILT.store(false, Ordering::Relaxed);
         HOST_ACTIVE.store(false, Ordering::Relaxed);
+        // As a cable pulled and put back does: the one such link seen had a control endpoint
+        // that answered nothing, with its PHY clock stopped, until the block had been off.
+        if why == UNCONFIGURED_WHY {
+            usb_block_off(&mut pins.rcc);
+            up = false;
+        }
         generation += 1;
         usblog::note(why, detail);
-        uart.write_str("[usb] link rebuilt, generation ");
-        uart.write_u32(generation);
-        uart.write_str(": ");
-        uart.write_str(why);
-        uart.write_str(" ");
-        uart.write_u32(detail);
-        uart.write_line("");
+        say_rebuilt(uart, generation, why, detail);
         Timer::after_millis(200).await;
     }
+}
+
+fn say_rebuilt(uart: Uart, generation: u32, why: &str, detail: u32) {
+    uart.write_str("[usb] link rebuilt, generation ");
+    uart.write_u32(generation);
+    uart.write_str(": ");
+    uart.write_str(why);
+    uart.write_str(" ");
+    uart.write_u32(detail);
+    uart.write_line("");
 }
 
 /// What the next host is not held to: the drive shown to the last one, and the links it left unconfigured.
@@ -484,7 +495,7 @@ async fn watch_for_wedge(drive: bool) -> (&'static str, u32) {
         };
         if abandoned(unconfigured_ms, ABANDONED.load(Ordering::Relaxed)) {
             ABANDONED.fetch_add(1, Ordering::Relaxed);
-            return ("host left the link addressed and unconfigured for ms", unconfigured_ms);
+            return (UNCONFIGURED_WHY, unconfigured_ms);
         }
     }
 }
