@@ -1156,6 +1156,15 @@ class Gate:
             text = self.ble_state('[ble] advertising')
         return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
 
+    def radio_left_off(self, step):
+        """Ask for the radio off unless it is, asleep or held in reset: a bonded phone in range sets
+        the zone under step 5, and its link keeps step 12's gate-test."""
+        text = self.cmd('ble', 2)
+        if '[ble] off' not in text:
+            self.do(step, 'Bluetooth is on: from the face, Up, Down and Select open the Bluetooth page, then press Select on turn off')
+            text = self.ble_state('[ble] off')
+        return self.check(step, '[ble] off' in text, 'Bluetooth is off on the watch, so no phone reaches it')
+
     def step19(self):
         self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')
         self.do(19, 'from the face, Up, Down and Select open the Bluetooth page, then press Select')
@@ -1272,15 +1281,6 @@ class Gate:
         for ok, what in clean_counts(text):
             self.check(22, ok, what)
         self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
-
-    def radio_left_off(self, step):
-        """Ask for the radio off unless it is: a bonded phone in range sets the zone under step 5,
-        and its link keeps step 12's gate-test."""
-        text = self.cmd('ble', 2)
-        if '[ble] off (chip asleep)' not in text:
-            self.do(step, 'Bluetooth is on: from the face, Up, Down and Select open the Bluetooth page, then press Select on turn off')
-            text = self.ble_state('off (chip asleep)')
-        return self.check(step, '[ble] off (chip asleep)' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
     def radio_off(self, step):
         self.do(step, 'on the Bluetooth page, press Select on turn off')

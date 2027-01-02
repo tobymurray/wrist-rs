@@ -1385,6 +1385,11 @@ class GateScript(unittest.TestCase):
         self.assertEqual(len(asked), 1)
         g.ble_state = lambda want: '[ble] advertising as UNA to bonded centrals'
         self.assertFalse(g.radio_left_off(12))
+        asked.clear()
+        # Off with the chip held in reset is off too, and its page has no turn off to press.
+        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
+        self.assertTrue(g.radio_left_off(4))
+        self.assertEqual(asked, [])
 
     def test_a_failed_update_is_no_install(self):
         g = gate.Gate(argparse.Namespace())
