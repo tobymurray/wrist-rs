@@ -449,8 +449,7 @@ async fn unplugged() {
 }
 
 /// Resolves with the reason the link needs rebuilding, and a number for the
-/// log. A link with a `drive` ends itself when no host takes it, after a wait
-/// that a rebuild here would start again.
+/// log.
 async fn watch_for_wedge(drive: bool) -> (&'static str, u32) {
     let mut pending_ms: u32 = 0;
     let mut unconfigured_ms: u32 = 0;
@@ -471,6 +470,7 @@ async fn watch_for_wedge(drive: bool) -> (&'static str, u32) {
         if pending_ms >= WEDGE_MS {
             return ("bus reset unserviced for ms", pending_ms);
         }
+        // A link with a drive is `drive::run`'s to give up.
         unconfigured_ms = if !drive && UNCONFIGURED.load(Ordering::Relaxed) {
             unconfigured_ms + WEDGE_POLL_MS
         } else {
