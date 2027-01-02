@@ -51,6 +51,21 @@ impl Outlet {
     }
 }
 
+/// How long a host may leave a link addressed and never configured before the link is rebuilt.
+pub const UNCONFIGURED_MS: u32 = 5_000;
+/// How many times that wait doubles.
+const UNCONFIGURED_DOUBLINGS: u32 = 4;
+/// The longest that wait grows to.
+pub const UNCONFIGURED_MOST_MS: u32 = UNCONFIGURED_MS << UNCONFIGURED_DOUBLINGS;
+
+/// Whether a link its host addressed `waited_ms` ago and has not configured is rebuilt, after
+/// `rebuilds` in a row that no configuration followed: each doubles the wait.
+#[must_use]
+pub const fn abandoned(waited_ms: u32, rebuilds: u32) -> bool {
+    let doublings = if rebuilds < UNCONFIGURED_DOUBLINGS { rebuilds } else { UNCONFIGURED_DOUBLINGS };
+    waited_ms >= UNCONFIGURED_MS << doublings
+}
+
 pub struct Held<const N: usize> {
     buf: [u8; N],
     len: usize,

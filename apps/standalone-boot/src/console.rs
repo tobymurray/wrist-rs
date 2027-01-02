@@ -2,7 +2,7 @@
 //! from it (`HARDWARE.md`, "USB device").
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_futures::select::{select3, select4, Either3, Either4};
 use embassy_stm32::usb::{self, Driver};
 use embassy_stm32::{bind_interrupts, peripherals, Peri};
@@ -18,7 +18,7 @@ use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
 use wrist_flash::update::Transfer;
 use wrist_flash::vectors::Target;
-use wrist_logic::console::{Cut, Outlet, Sink, Up};
+use wrist_logic::console::{abandoned, Cut, Outlet, Sink, Up};
 
 use crate::mmio::{
     modify32, read32, PWR_SVMSR, PWR_VOSR, RCC_AHB2ENR1, RCC_AHB2ENR1_OTGEN, SYSCFG_OTGHSPHYCR, SYSCFG_OTGHSPHYTUNER2,
@@ -156,10 +156,22 @@ const WEDGE_MS: u32 = 500;
 const WEDGE_POLL_MS: u32 = 100;
 
 static REENUMERATED: AtomicBool = AtomicBool::new(false);
+/// The host has addressed this link and not yet configured it.
+static UNCONFIGURED: AtomicBool = AtomicBool::new(false);
+/// Rebuilds of a link left [`UNCONFIGURED`] since a host last configured one or the cable was out.
+static ABANDONED: AtomicU32 = AtomicU32::new(0);
 
-#[derive(Default)]
 struct LinkWatcher {
     configured: bool,
+}
+
+impl LinkWatcher {
+    /// For a link just built, which no host has reset yet.
+    fn new() -> Self {
+        REENUMERATED.store(false, Ordering::Relaxed);
+        UNCONFIGURED.store(false, Ordering::Relaxed);
+        Self { configured: false }
+    }
 }
 
 impl Handler for LinkWatcher {
@@ -169,13 +181,21 @@ impl Handler for LinkWatcher {
         }
         self.configured = false;
         HOST_ACTIVE.store(false, Ordering::Relaxed);
+        UNCONFIGURED.store(false, Ordering::Relaxed);
+    }
+
+    fn addressed(&mut self, addr: u8) {
+        UNCONFIGURED.store(addr != 0, Ordering::Relaxed);
     }
 
     fn configured(&mut self, configured: bool) {
         self.configured = configured;
         HOST_ACTIVE.store(configured, Ordering::Relaxed);
+        // A host that takes the configuration away again means to.
+        UNCONFIGURED.store(false, Ordering::Relaxed);
         if configured {
             HOST_CONFIGURED.store(true, Ordering::Relaxed);
+            ABANDONED.store(0, Ordering::Relaxed);
         }
     }
 
@@ -359,8 +379,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         );
         let mut state = State::new();
         let mut drive_state = msc::State::new();
-        let mut watcher = LinkWatcher::default();
-        REENUMERATED.store(false, Ordering::Relaxed);
+        let mut watcher = LinkWatcher::new();
         let mut builder = Builder::new(
             driver,
             device_config(),
@@ -384,7 +403,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
                 pump(tx),
                 listen(rx, flash),
                 select3(
-                    watch_for_wedge(),
+                    watch_for_wedge(shown != drive::Shown::Nothing),
                     unplugged(),
                     drive::run(&mut drive, shown, msc.as_mut(), &mut memory),
                 ),
@@ -396,6 +415,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
                 Either4::Fourth(Either3::Second(())) => {
                     // Here too: the cable may be back before the block is off.
                     drive.unplugged();
+                    ABANDONED.store(0, Ordering::Relaxed);
                     ("battery: USB parked", 0)
                 }
                 Either4::Fourth(Either3::Third(shown)) => ("drive", shown as u32),
@@ -429,9 +449,11 @@ async fn unplugged() {
 }
 
 /// Resolves with the reason the link needs rebuilding, and a number for the
-/// log.
-async fn watch_for_wedge() -> (&'static str, u32) {
+/// log. A link with a `drive` ends itself when no host takes it, after a wait
+/// that a rebuild here would start again.
+async fn watch_for_wedge(drive: bool) -> (&'static str, u32) {
     let mut pending_ms: u32 = 0;
+    let mut unconfigured_ms: u32 = 0;
     loop {
         Timer::after_millis(u64::from(WEDGE_POLL_MS)).await;
         if REENUMERATED.load(Ordering::Relaxed) {
@@ -448,6 +470,15 @@ async fn watch_for_wedge() -> (&'static str, u32) {
         };
         if pending_ms >= WEDGE_MS {
             return ("bus reset unserviced for ms", pending_ms);
+        }
+        unconfigured_ms = if !drive && UNCONFIGURED.load(Ordering::Relaxed) {
+            unconfigured_ms + WEDGE_POLL_MS
+        } else {
+            0
+        };
+        if abandoned(unconfigured_ms, ABANDONED.load(Ordering::Relaxed)) {
+            ABANDONED.fetch_add(1, Ordering::Relaxed);
+            return ("host left the link addressed and unconfigured for ms", unconfigured_ms);
         }
     }
 }

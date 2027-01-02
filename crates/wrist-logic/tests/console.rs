@@ -1,4 +1,7 @@
-use wrist_logic::console::{after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, SKIP_MAX, STALL_MS};
+use wrist_logic::console::{
+    abandoned, after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, SKIP_MAX, STALL_MS,
+    UNCONFIGURED_MOST_MS, UNCONFIGURED_MS,
+};
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -335,6 +338,25 @@ fn a_host_that_stops_taking_packets_counts_as_stopped() {
     assert!(outlet.stopped(60_000), "the port stays closed");
     outlet.taken();
     assert!(!outlet.stopped(60_000), "the port opened again");
+}
+
+#[test]
+fn a_link_addressed_and_not_configured_is_abandoned_after_the_wait() {
+    assert!(!abandoned(0, 0));
+    assert!(!abandoned(UNCONFIGURED_MS - 1, 0));
+    assert!(abandoned(UNCONFIGURED_MS, 0));
+}
+
+#[test]
+fn each_rebuild_that_did_not_help_doubles_the_wait_up_to_the_longest() {
+    let mut limit = UNCONFIGURED_MS;
+    for rebuilds in 0..40 {
+        assert!(!abandoned(limit - 1, rebuilds), "{rebuilds}");
+        assert!(abandoned(limit, rebuilds), "{rebuilds}");
+        limit = (2 * limit).min(UNCONFIGURED_MOST_MS);
+    }
+    assert!(abandoned(UNCONFIGURED_MOST_MS, u32::MAX), "the wait never grows past the longest");
+    assert!(!abandoned(UNCONFIGURED_MS, u32::MAX), "nor back to the first");
 }
 
 #[test]
