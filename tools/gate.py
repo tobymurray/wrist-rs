@@ -1274,8 +1274,8 @@ class Gate:
         self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
 
     def radio_left_off(self, step):
-        """Sections A and C want no phone: one in range sets the zone under step 5 and keeps
-        step 12's gate-test."""
+        """Ask for the radio off unless it is: a bonded phone in range sets the zone under step 5,
+        and its link keeps step 12's gate-test."""
         text = self.cmd('ble', 2)
         if '[ble] off (chip asleep)' not in text:
             self.do(step, 'Bluetooth is on: from the face, Up, Down and Select open the Bluetooth page, then press Select on turn off')
