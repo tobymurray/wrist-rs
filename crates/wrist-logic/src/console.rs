@@ -56,11 +56,64 @@ const UNCONFIGURED_MS: u32 = 5_000;
 /// How many times that wait doubles.
 const UNCONFIGURED_DOUBLINGS: u32 = 4;
 
-/// Whether a link its host addressed `waited_ms` ago and has not configured is rebuilt, after
-/// `rebuilds` in a row that no configuration followed: each doubles the wait.
-#[must_use]
-pub fn abandoned(waited_ms: u32, rebuilds: u32) -> bool {
-    waited_ms >= UNCONFIGURED_MS << rebuilds.min(UNCONFIGURED_DOUBLINGS)
+/// Whether a host has addressed the link and left it unconfigured, for how long, and how many
+/// links in a row were rebuilt for that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unconfigured {
+    waiting: bool,
+    waited_ms: u32,
+    rebuilds: u32,
+}
+
+impl Unconfigured {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { waiting: false, waited_ms: 0, rebuilds: 0 }
+    }
+
+    /// A link is built, which no host has reset yet.
+    pub fn built(&mut self) {
+        self.waiting = false;
+        self.waited_ms = 0;
+    }
+
+    pub fn reset(&mut self) {
+        self.waiting = false;
+    }
+
+    /// The host gave the link `addr`; `configured` if it had a configuration already.
+    pub fn addressed(&mut self, addr: u8, configured: bool) {
+        self.waiting = addr != 0 && !configured;
+    }
+
+    /// A host that takes the configuration away again means to.
+    pub fn configured(&mut self, configured: bool) {
+        self.waiting = false;
+        if configured {
+            self.rebuilds = 0;
+        }
+    }
+
+    /// The next host is not held to the links the last one left unconfigured.
+    pub fn cable_out(&mut self) {
+        self.rebuilds = 0;
+    }
+
+    /// A look at the link, `ms` after the last. How long its host has left it addressed and
+    /// unconfigured, if that is long enough to rebuild it: each rebuild in a row that no
+    /// configuration followed doubles the wait.
+    pub fn waited(&mut self, ms: u32) -> Option<u32> {
+        if !self.waiting {
+            self.waited_ms = 0;
+            return None;
+        }
+        self.waited_ms = self.waited_ms.saturating_add(ms);
+        if self.waited_ms < UNCONFIGURED_MS << self.rebuilds.min(UNCONFIGURED_DOUBLINGS) {
+            return None;
+        }
+        self.rebuilds = self.rebuilds.saturating_add(1);
+        Some(self.waited_ms)
+    }
 }
 
 pub struct Held<const N: usize> {
