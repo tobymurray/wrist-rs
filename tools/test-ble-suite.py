@@ -1897,6 +1897,13 @@ class Straps(unittest.TestCase):
         self.assertEqual(suite.HR_STATE.search('[ble] status phone=connected peers=hr:live(72bpm,0.4s) radio=ok plan=ok drift=0s')[1],
                          'live(72bpm,0.4s)')
         self.assertIsNone(suite.HR_STATE.search('[ble] status phone=connected peers=- radio=ok plan=ok drift=0s'))
+
+    def test_the_core_s_status_is_connected_with_a_strap_kept_or_none(self):
+        for peers in ['-', 'hr:finding(48s)', 'hr:stopped(not-found)', 'hr:live(72bpm,0.4s)']:
+            self.assertTrue(re.search(suite.CORE_CONNECTED, f'[ble] status phone=connected peers={peers} radio=ok plan=ok drift=0s'), peers)
+        for line in ['[ble] status phone=off peers=- radio=ok plan=ok drift=0s', '[ble] status phone=connected peers=- radio=off plan=ok drift=0s',
+                     '[ble] status phone=connected peers=- radio=ok plan=late drift=0s']:
+            self.assertIsNone(re.search(suite.CORE_CONNECTED, line), line)
         cases = [
             (['live(72bpm,0.4s)', 'live(74bpm,1.0s)'], [True, True]),
             (['live(72bpm,0.4s)', 'live(72bpm,0.9s)'], [True, False]),
