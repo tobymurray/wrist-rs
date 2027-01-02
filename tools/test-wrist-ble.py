@@ -779,6 +779,15 @@ class Transfer(unittest.TestCase):
         self.assertTrue(self.outcome(None, '[boot] state swap (just updated; not yet marked booted)'))
         self.assertFalse(self.outcome(None, '[boot] state boot'))
 
+    def test_a_long_send_says_how_far_it_is(self):
+        import contextlib
+        import io
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.outcome('[update] ok 1024 bytes, crc 0, swap marked; reset to apply')
+        steps = [line.split(',')[0] for line in said.getvalue().splitlines() if '% sent' in line]
+        self.assertEqual(steps, ['-- 20 % sent', '-- 40 % sent', '-- 70 % sent', '-- 90 % sent'])
+
 
 if __name__ == '__main__':
     unittest.main()
