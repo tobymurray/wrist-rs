@@ -1211,6 +1211,33 @@ class GateScript(unittest.TestCase):
         self.assertEqual(self.step27(self.SYNCED, self.SYNCED), ['workout None archived, and copied off'])
         self.assertEqual(len(self.step27('', '')), 2, 'a console that answers nothing')
 
+    def step27_with_a_phone(self, links, listed, gadgetbridge=''):
+        """Step 27 with a phone on adb that `links` or not: the failed checks, what was asked of the owner, and the phone's shell."""
+        with tempfile.TemporaryDirectory() as d:
+            g, failed = self.archive_gate(d, listed)
+            asked = []
+            g.radio_on, g.do = lambda *a: None, lambda step, what: asked.append(what)
+            g.ble_state = lambda want, *a: self.STATUS.format('connected' if links else 'none', '-')
+            g.phone, sent = self.phone({'pm list': gadgetbridge}, bluetooth='0')
+            with mock.patch.object(gate.time, 'sleep'), mock.patch.object(gate, 'FETCHES_WITHIN_S', 0):
+                g.step27()
+        return failed, asked, [argv[4:] for argv in sent]
+
+    def test_step_27_turns_the_phone_on_and_waits_for_it_to_fetch(self):
+        new = self.NEW.format(', copied off') + self.SYNCED
+        # Still fetching at the first look, done by the second.
+        failed, asked, shell = self.step27_with_a_phone(True, [self.LISTED, self.SYNCED, new])
+        self.assertEqual(failed, [])
+        self.assertFalse(any('connect the watch in Wristbridge' in what for what in asked), asked)
+        self.assertIn(['svc', 'bluetooth', 'enable'], shell)
+        self.assertIn(['monkey', '-p', gate.WRISTBRIDGE, '-c', 'android.intent.category.LAUNCHER', '1'], shell)
+        # A phone that never links leaves the connecting to the owner.
+        failed, asked, _ = self.step27_with_a_phone(False, [self.SYNCED, new])
+        self.assertEqual(failed, [])
+        self.assertTrue(asked[0].startswith("turn the phone's Bluetooth on and connect the watch in Wristbridge"), asked)
+        failed, _, _ = self.step27_with_a_phone(True, [self.SYNCED, self.SYNCED, new], gadgetbridge=f'package:{gate.GADGETBRIDGE}\n')
+        self.assertEqual(failed, ['Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch'])
+
     def step28(self, phone=lambda: 'connected', ended=lambda: 4, client=lambda n, whole: (0, whole)):
         """The failed checks of step 28: `phone` as each `ble status` reads it, `ended` as each `ble` counts the links ended,
         and `client` giving wrist-sync.py's exit code and the bytes it saves, or None, at its `n`th run."""
@@ -1358,53 +1385,118 @@ class GateScript(unittest.TestCase):
         with mock.patch('time.monotonic', lambda: real() * 100):
             self.assertIn('no phone or computer linked yet', self.step22(linked=['phone']))
 
-    def test_radio_on_asks_for_the_radio_only_when_it_is_off(self):
+    def radio_gate(self, answers):
+        """A gate whose `ble` reads `answers['ble']`, with what it sent the console and what it asked of the owner."""
         g = gate.Gate(argparse.Namespace())
-        asked = []
-        g.do = lambda step, what: asked.append(what)
-        g.check = lambda step, ok, what: ok
-        g.cmd = lambda *a, **k: '[ble] off (chip asleep), timing cable'
-        g.ble_state = lambda want: '[ble] advertising as UNA, timing cable'
+        sent, asked = [], []
+        g.log = lambda text: None
+        g.do = lambda step, action: asked.append(action)
+        g.cmd = lambda command, *a, **k: sent.append(command) or answers.get(command, '')
+        g.ble_state = lambda want: answers['then']
+        return g, sent, asked
+
+    def test_radio_on_turns_the_radio_on_itself_only_when_it_is_off(self):
+        g, sent, asked = self.radio_gate({'ble': '[ble] off (chip asleep), timing cable', 'then': '[ble] advertising as UNA, timing cable'})
         self.assertTrue(g.radio_on(21))
-        self.assertEqual(len(asked), 1)
-        asked.clear()
-        g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
+        self.assertEqual((sent, asked), (['ble', 'ble on'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] connected, encrypted, interval 15.00 ms'})
         self.assertTrue(g.radio_on(21))
-        self.assertEqual(asked, [])
-        g.ble_state = lambda want: '[ble] off (chip asleep)'
-        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        self.assertEqual((sent, asked), (['ble'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] off (chip asleep)', 'then': '[ble] off (chip asleep)'})
         self.assertFalse(g.radio_on(21))
 
     def test_a_radio_left_on_is_turned_off_before_the_step(self):
-        g = gate.Gate(argparse.Namespace())
-        asked = []
-        g.log = lambda text: None
-        g.do = lambda step, action: asked.append(action)
-        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        for off in ('[ble] off (chip asleep)', '[ble] off (chip in reset)'):
+            g, sent, asked = self.radio_gate({'ble': off})
+            self.assertTrue(g.radio_left_off(5))
+            self.assertEqual((sent, asked), (['ble'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] connected, encrypted, interval 15.00 ms', 'then': '[ble] off (chip asleep)'})
         self.assertTrue(g.radio_left_off(5))
-        self.assertEqual(asked, [])
-        g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
-        g.ble_state = lambda want: '[ble] off (chip asleep)'
-        self.assertTrue(g.radio_left_off(5))
-        self.assertEqual(len(asked), 1)
-        g.ble_state = lambda want: '[ble] advertising as UNA to bonded centrals'
+        self.assertEqual((sent, asked), (['ble', 'ble off'], []))
+        g, sent, asked = self.radio_gate({'ble': '[ble] advertising as UNA', 'then': '[ble] advertising as UNA to bonded centrals'})
         self.assertFalse(g.radio_left_off(12))
-        asked.clear()
-        # Off with the chip held in reset is off too, and its page has no turn off to press.
-        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
-        self.assertTrue(g.radio_left_off(4))
-        self.assertEqual(asked, [])
-        # No answer is not a radio on: its page's row would read turn on, and Select start it.
+        # A console that does not answer is not a radio seen off.
         for silent in ('', '[gate.py] the console closed: gone'):
-            g.cmd = lambda *a, **k: silent
+            g, sent, asked = self.radio_gate({'ble': silent, 'then': silent})
             self.assertFalse(g.radio_left_off(12))
             self.assertEqual(asked, [])
-        for on in ('starting', 'up, not advertising', 'advertising as UNA', 'failed to start (see the log; `ble on` retries)'):
-            asked.clear()
-            g.cmd = lambda *a, **k: f'[ble] {on}, timing cable'
-            g.ble_state = lambda want: '[ble] off (chip asleep)'
-            self.assertTrue(g.radio_left_off(12))
-            self.assertEqual(len(asked), 1, on)
+
+    TIME = '  zone      : {}\n  RTC_TR    = 0x00212759\n  calendar set; shadow registers synchronised: {}  (weekday 5, 1 = Monday)\n'
+
+    def test_the_zone_and_the_calendar_are_read_from_time(self):
+        now = lambda: 1798856919  # 2027-01-02 02:28:39 UTC
+        for zone, minutes in [('-05:00', -300), ('-04:00', -240), ('+05:30', 330), ('+00:00', 0)]:
+            self.assertEqual(gate.zone_read(self.TIME.format(zone, '')), minutes)
+        self.assertIsNone(gate.zone_read('[gate.py] the console closed: gone'))
+        ahead, right = self.TIME.format('-04:00', '2027-01-01 22:28:50'), self.TIME.format('-05:00', '2027-01-01 21:28:50')
+        self.assertTrue(gate.calendar_in(ahead, -240, now))
+        self.assertTrue(gate.calendar_in(right, -300, now))
+        # A zone that changed with the calendar left behind, and the other way about.
+        self.assertFalse(gate.calendar_in(right, -240, now))
+        self.assertFalse(gate.calendar_in(ahead, -300, now))
+        self.assertFalse(gate.calendar_in('', -300, now))
+
+    def phone(self, answers, bluetooth='1'):
+        """A phone whose shell answers from `answers` by the command's first two words, with all it was sent."""
+        state, sent = {'bluetooth': bluetooth}, []
+
+        def run(argv, **kw):
+            sent.append(argv)
+            shell = argv[4:]
+            if shell[:2] == ['svc', 'bluetooth'] and answers.get('svc', True):
+                state['bluetooth'] = '1' if shell[2] == 'enable' else '0'
+            out = state['bluetooth'] + '\n' if shell[:2] == ['settings', 'get'] else answers.get(' '.join(shell[:2]), '')
+            return subprocess.CompletedProcess(argv, answers.get('rc', 0), out, '')
+
+        return gate.Phone('SERIAL', 'adb', run), sent
+
+    def test_a_phone_turns_its_bluetooth_on_and_off_and_says_whether_it_did(self):
+        phone, sent = self.phone({})
+        self.assertIs(phone.bluetooth(), True)
+        self.assertTrue(phone.set_bluetooth(False, wait=0))
+        self.assertIs(phone.bluetooth(), False)
+        self.assertTrue(phone.set_bluetooth(True, wait=0))
+        self.assertIn(['adb', '-s', 'SERIAL', 'shell', 'svc', 'bluetooth', 'disable'], sent)
+        # A phone that refuses the switch, and one adb no longer reaches.
+        phone, _ = self.phone({'svc': False})
+        self.assertFalse(phone.set_bluetooth(False, wait=0))
+        phone, _ = self.phone({'rc': 1})
+        self.assertIsNone(phone.bluetooth())
+        self.assertFalse(phone.set_bluetooth(False, wait=0))
+
+    def test_a_phone_names_its_app_s_build_and_what_else_is_enabled(self):
+        phone, _ = self.phone({'dumpsys package': '    versionCode=25801 minSdk=23\n    versionName=2026.12.0-wristrs.1\n',
+                               'pm path': 'package:/data/app/x/base.apk\n', 'sha256sum /data/app/x/base.apk': 'a296  /data/app/x/base.apk\n',
+                               'pm list': 'package:nodomain.freeyourgadget.gadgetbridge\n'})
+        self.assertEqual(phone.build('app').splitlines(),
+                         ['package app', 'version 2026.12.0-wristrs.1', 'version code 25801', 'sha256 a296'])
+        self.assertTrue(phone.enabled('nodomain.freeyourgadget.gadgetbridge'))
+        self.assertFalse(phone.enabled('nodomain.freeyourgadget'))
+        phone, _ = self.phone({})
+        self.assertEqual(phone.build('app').splitlines(), ['package app', 'version None', 'version code None', 'sha256 None'])
+        self.assertFalse(phone.enabled('app'))
+
+    def test_only_one_ready_phone_on_adb_is_driven(self):
+        def found(listed, adb='/usr/bin/adb'):
+            run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, 'List of devices attached\n' + listed, '')
+            phone = gate.phone_on_adb(run, lambda name: adb)
+            return phone and phone.serial
+        self.assertEqual(found('FA69\tdevice\n'), 'FA69')
+        self.assertIsNone(found('FA69\tunauthorized\n'))
+        self.assertIsNone(found('FA69\tdevice\nemulator-5554\tdevice\n'))
+        self.assertIsNone(found(''))
+        self.assertIsNone(found('FA69\tdevice\n', adb=None))
+
+    def test_the_phone_on_adb_is_turned_off_with_the_other_devices_still_asked_for(self):
+        g = gate.Gate(argparse.Namespace())
+        g.log = lambda text: None
+        asked = []
+        g.do = lambda step, action: asked.append(action)
+        g.phone, sent = self.phone({})
+        g.others_off(19)
+        self.assertIs(g.phone.bluetooth(), False)
+        self.assertEqual(g.results, [(19, 'PASS', 'the phone on adb has its Bluetooth off')])
+        self.assertTrue(asked[0].startswith('turn Bluetooth off on every other phone, and every other computer,'), asked)
 
     def test_the_radio_is_read_off_before_each_step_a_phone_spoils(self):
         g = gate.Gate(argparse.Namespace())

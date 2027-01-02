@@ -2,17 +2,18 @@
 """Walk release/GATE.md against one candidate: the console and drive work done here, checks
 read from the watch's output, and a prompt for every press, hold and unplug.
 
-    tools/gate.py CANDIDATE_DIR [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P]
+    tools/gate.py CANDIDATE_DIR [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P] [--no-phone]
 
 CANDIDATE_DIR holds wrist-rs-VERSION.zip and SHA256SUMS, as CI's artifact unpacks. Run it
 from a checkout at the candidate's commit. Every step's output goes under
 target/gate-BUILD_ID-TIME/ (or --out), with summary.md at the end. Section D runs when the
 candidate's round-trip fingerprint is not gate.json's, or with --round-trip.
 The battery stretch, section B (steps 9 to 11), runs last, after sections C to G.
+With one phone on adb, its Bluetooth and its app are driven from here too, unless --no-phone.
 """
 import argparse
 import contextlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import io
@@ -103,6 +104,10 @@ PHONE_JOINS_WITHIN_S = 60
 STATUS_EVERY_S = 1
 READINGS_APART_S = 15
 PHONE_HOLDS_S = 60
+# Step 27, with a phone on adb: how long it has to fetch what the archive holds.
+FETCHES_WITHIN_S = 300
+WRISTBRIDGE = 'io.github.tobymurray.wristbridge'
+GADGETBRIDGE = 'nodomain.freeyourgadget.gadgetbridge'
 
 
 def links(text):
@@ -231,6 +236,14 @@ def retry(action, timeout, interval=0.5, now=time.monotonic, sleep=time.sleep):
             sleep(interval)
 
 
+def until(done, timeout, interval=0.5, now=time.monotonic, sleep=time.sleep):
+    """Whether `done()` came true within `timeout` s."""
+    end = now() + timeout
+    while not (ok := done()) and now() < end:
+        sleep(interval)
+    return bool(ok)
+
+
 def writable(path):
     """Whether a file can be made and removed at the root of `path`."""
     probe = path / '.gate-probe'
@@ -303,6 +316,21 @@ def clock(text):
     """The hour and minute `time` reads, as HH:MM, or None."""
     m = re.search(r'^\s*calendar set.*\b(\d\d:\d\d):\d\d\b', text, re.M)
     return m[1] if m else None
+
+
+def zone_read(text):
+    """The zone `time` reads, in minutes east of UTC, or None."""
+    m = re.search(r'^\s*zone\s*:\s*([-+]?)(\d\d):(\d\d)', text, re.M)
+    return (-1 if m[1] == '-' else 1) * (int(m[2]) * 60 + int(m[3])) if m else None
+
+
+def calendar_in(text, zone, now=time.time):
+    """Whether `time`'s calendar is within a minute of the time now in `zone`, minutes east of UTC."""
+    m = re.search(r'^\s*calendar set.*\b(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\b', text, re.M)
+    if not m:
+        return False
+    want = datetime.fromtimestamp(now(), timezone.utc).replace(tzinfo=None) + timedelta(minutes=zone)
+    return abs((datetime.strptime(m[1], '%Y-%m-%d %H:%M:%S') - want).total_seconds()) <= 60
 
 
 def turned_noon(swiss, armed, text):
@@ -388,6 +416,56 @@ def unmounted():
         return unmounted_parts(json.loads(out.stdout))
     except ValueError:
         return []
+
+
+class Phone:
+    """An Android phone on adb, for the steps that want its Bluetooth on or off and its app open."""
+
+    def __init__(self, serial, adb='adb', run=subprocess.run):
+        self.serial, self.adb, self.run = serial, adb, run
+
+    def sh(self, *args):
+        """What a shell command on the phone prints, or '' when adb fails."""
+        try:
+            done = self.run([self.adb, '-s', self.serial, 'shell', *args], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return ''
+        return done.stdout if done.returncode == 0 else ''
+
+    def bluetooth(self):
+        """Whether the phone's Bluetooth is on, or None when it does not say."""
+        return {'1': True, '0': False}.get(self.sh('settings', 'get', 'global', 'bluetooth_on').strip())
+
+    def set_bluetooth(self, on, wait=15):
+        """Turn Bluetooth on or off; whether the phone then reads it so."""
+        self.sh('svc', 'bluetooth', 'enable' if on else 'disable')
+        return until(lambda: self.bluetooth() is on, wait)
+
+    def enabled(self, package):
+        return f'package:{package}' in self.sh('pm', 'list', 'packages', '-e', package).split()
+
+    def open(self, package):
+        self.sh('monkey', '-p', package, '-c', 'android.intent.category.LAUNCHER', '1')
+
+    def build(self, package):
+        """The installed app's version and its APK's SHA-256, a line each, as far as the phone gives them."""
+        info = self.sh('dumpsys', 'package', package)
+        path = next((line[8:] for line in self.sh('pm', 'path', package).split() if line.startswith('package:')), None)
+        name, code = re.search(r'versionName=(\S+)', info), re.search(r'versionCode=(\d+)', info)
+        return '\n'.join([f'package {package}', f'version {name[1] if name else None}', f'version code {code[1] if code else None}',
+                          f'sha256 {(self.sh("sha256sum", path).split() or [None])[0] if path else None}'])
+
+
+def phone_on_adb(run=subprocess.run, which=shutil.which):
+    """The one phone adb lists as ready, or None: with none, or several, the phone's part is done by hand."""
+    if not (adb := which('adb')):
+        return None
+    try:
+        listed = run([adb, 'devices'], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ready = [line.split('\t')[0] for line in listed.splitlines() if line.endswith('\tdevice')]
+    return Phone(ready[0], adb, run) if len(ready) == 1 else None
 
 
 class Tee:
@@ -494,6 +572,8 @@ class Gate:
         self.power_reset = False
         # Whether every other paired device's Bluetooth has been asked off.
         self.alone = False
+        # The phone on adb, when there is one and --no-phone did not decline it.
+        self.phone = None
 
     # -- records --
     def start(self, out):
@@ -820,7 +900,10 @@ class Gate:
             self.save(f'step{step}-{word}.txt', text)
             applied = text.count('[rtc] zone change applied')
             self.check(step, applied == 1 and f'calendar {word}' in text, f'one zone change applied, calendar {word}')
-            self.ask(step, 'is the face an hour ahead?' if word == 'forward' else 'is the face back to the right time?')
+            read = self.cmd('time', 3)
+            self.check(step, zone_read(read) == to and calendar_in(read, to), f'`time` reads the zone and the calendar an hour {word}')
+            if word == 'forward':
+                self.ask(step, 'is the face an hour ahead?')
         rc, out = self.tool('wrist-time.py')
         self.check(step, '[rtc] set' in out, 'the real zone restored with wrist-time.py')
 
@@ -1153,27 +1236,29 @@ class Gate:
         return text
 
     def radio_on(self, step):
-        """Check the radio is on, asking for it first if it is off, as running this step alone leaves it."""
+        """Check the radio is on, turning it on first if it is off, as running this step alone leaves it."""
         text = self.cmd('ble', 2)
         if '[ble] off' in text:
-            self.do(step, 'the radio is off: from the face, Up, Down and Select open the Bluetooth page, then press Select')
+            self.cmd('ble on', 2)
             text = self.ble_state('[ble] advertising')
         return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
 
     def radio_left_off(self, step):
-        """Ask for the radio off when `ble` reads it on: a bonded phone in range sets the zone under
-        step 5, and its link keeps step 12's gate-test. No answer asks nothing, since Select on a
-        radio that is off turns it on."""
+        """Turn the radio off when `ble` does not read it off: a bonded phone in range sets the zone
+        under step 5, and its link keeps step 12's gate-test."""
         text = self.cmd('ble', 2)
-        if re.search(r'^\[ble\] (starting|up, not advertising|advertising|connected|failed to start)', text, re.M):
-            self.do(step, 'Bluetooth is on: from the face, Up, Down and Select open the Bluetooth page, then press Select on turn off')
+        if '[ble] off' not in text:
+            self.cmd('ble off', 2)
             text = self.ble_state('[ble] off')
         return self.check(step, '[ble] off' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
     def others_off(self, step):
         """Ask, once a run, for every other paired device's Bluetooth off."""
         if not self.alone:
-            self.do(step, 'turn Bluetooth off on every phone, and every other computer, paired with the watch: '
+            other = 'every other phone, and every other computer,' if self.phone else 'every phone, and every other computer,'
+            if self.phone:
+                self.check(step, self.phone.set_bluetooth(False), "the phone on adb has its Bluetooth off")
+            self.do(step, f'turn Bluetooth off on {other} paired with the watch: '
                           'the console answers only the one connected longest')
             self.alone = True
 
@@ -1359,10 +1444,29 @@ class Gate:
         self.check(26, count > 0 and found == (count, 0),
                    f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
 
+    def phone_fetches(self, step):
+        """With a phone on adb: its Bluetooth on and Wristbridge open, whether it links by itself
+        and has every archived workout within FETCHES_WITHIN_S. Its build goes in the step's records."""
+        phone = self.phone
+        self.save(f'step{step}-phone.txt', phone.build(WRISTBRIDGE))
+        self.check(step, not phone.enabled(GADGETBRIDGE), 'Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch')
+        self.check(step, phone.set_bluetooth(True), 'the phone on adb has its Bluetooth on')
+        phone.open(WRISTBRIDGE)
+        if 'phone=connected' not in self.ble_state('phone=connected', PHONE_JOINS_WITHIN_S, 'ble status'):
+            return False
+
+        def fetched():
+            listed = self.workout_list()
+            return bool(workouts(listed)) and set(workouts(listed).values()) == copied_off(listed)
+
+        until(fetched, FETCHES_WITHIN_S, 10)
+        return True
+
     def step27(self):
         self.radio_on(27)
-        self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Wristbridge, set up as INSTALL.md says, '
-                    'then wait until it has stopped fetching')
+        if not (self.phone and self.phone_fetches(27)):
+            self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Wristbridge, set up as INSTALL.md says, '
+                        'then wait until it has stopped fetching')
         before = self.workout_list()
         held, copied = set(workouts(before).values()), copied_off(before)
         self.check(27, bool(held) and held == copied, f'the phone has the archived workouts: {len(copied)} of {len(held)} copied off')
@@ -1376,7 +1480,8 @@ class Gate:
 
     def step28(self):
         self.radio_on(28)
-        self.do(28, 'leave the phone connected in Wristbridge')
+        if not self.phone:
+            self.do(28, 'leave the phone connected in Wristbridge')
         ended, said = hang_ups(self.cmd('ble', 2)), []
         end = time.monotonic() + PHONE_HOLDS_S
         print(f'  reading `ble status` for {PHONE_HOLDS_S} s', flush=True)
@@ -1470,12 +1575,17 @@ def main():
     ap.add_argument('--round-trip', action='store_true', help='run section D even when it carries over')
     ap.add_argument('--port')
     ap.add_argument('--out', type=Path)
+    ap.add_argument('--no-phone', action='store_true', help='do the phone\'s part by hand, with one on adb too')
     a = ap.parse_args()
     chosen = steps(a.steps)
     if why := missing_ble(chosen):
         sys.exit(why)
     g = Gate(a)
     g.prepare(chosen)
+    if not a.no_phone and (phone := phone_on_adb()):
+        g.phone = phone
+        g.log(f'a phone answers on adb ({phone.serial}): the gate turns its Bluetooth on and off and opens Wristbridge '
+              'itself; --no-phone leaves that to you')
     if not g.round_trip:
         chosen -= set(range(13, 19))
     for n in run_order(chosen):
