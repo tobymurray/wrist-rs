@@ -1253,7 +1253,7 @@ class Gate:
         return self.check(step, '[ble] off' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
     def others_off(self, step):
-        """Ask, once a run, for every other paired device's Bluetooth off."""
+        """Once a run, turn the Bluetooth of the phone on adb off, and ask for every other paired device's."""
         if not self.alone:
             other = 'every other phone, and every other computer,' if self.phone else 'every phone, and every other computer,'
             if self.phone:
@@ -1416,8 +1416,7 @@ class Gate:
         self.cmd('drive on', 1)
         volume = self.drive(25, lambda v: v.name == 'WRIST-RS', 'WRIST-RS', ready=lambda v: (v / 'ACTIVITY').is_dir())
         if self.check(25, volume is not None, 'the drive WRIST-RS mounted'):
-            # A folder this program may not list globs as empty: macOS refuses a removable volume
-            # to a terminal without that access (Privacy & Security, Files and Folders).
+            # A folder this program may not list globs as empty.
             try:
                 os.listdir(volume / 'ACTIVITY')
                 refused = None
@@ -1453,8 +1452,8 @@ class Gate:
                    f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
 
     def phone_fetches(self, step):
-        """With a phone on adb: its Bluetooth on and Wristbridge open, whether it links by itself
-        and has every archived workout within FETCHES_WITHIN_S. Its build goes in the step's records."""
+        """Whether the phone on adb, its Bluetooth on and Wristbridge open, linked by itself,
+        after up to FETCHES_WITHIN_S for it to have every archived workout."""
         phone = self.phone
         self.save(f'step{step}-phone.txt', phone.build(WRISTBRIDGE))
         self.check(step, not phone.enabled(GADGETBRIDGE), 'Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch')

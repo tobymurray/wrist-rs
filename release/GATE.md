@@ -222,10 +222,9 @@ as [INSTALL.md](INSTALL.md#a-phone) says. The APK is the signed one the release 
 write its version, the commit under *About* and its SHA-256 into the validation records. No other
 app on the phone manages the watch: Gadgetbridge, if it has it, is disabled.
 
-With one phone on `adb`, `gate.py` turns its Bluetooth on and off, opens Wristbridge, waits for it
-to fetch, checks Gadgetbridge is not enabled, and saves the APK's version and SHA-256 with step 27;
-`--no-phone` leaves all of it to you. The commit under *About*, and connecting or disconnecting
-inside the app, are by hand either way.
+With one phone on `adb`, `gate.py` does what it can of the phone's part itself, and saves the APK's
+version and SHA-256 with step 27; `--no-phone` leaves all of it to you. The commit under *About* is
+by hand either way.
 
 27. Turn Bluetooth on as in step 19, on the phone too, and connect the watch in Wristbridge. Once it
     has stopped fetching, `cmd "workout list all"` ends each workout `archived as` a number with
