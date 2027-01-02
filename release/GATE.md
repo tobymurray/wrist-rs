@@ -19,7 +19,10 @@ that writes flash is a numbered install in the validation records, failures incl
 [`tools/gate.py`](../tools/gate.py), run from a checkout at the candidate's commit, walks
 this checklist: it does the console and drive work, checks what it can read, asks for each
 press, hold and unplug, and keeps every step's output under one directory. Its `gate.log`,
-named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. It runs
+named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. Before step 3's
+build it finds out what later steps need of the computer and the phone, and does not start
+without it: on macOS that the terminal may read the watch's drive, and on a phone on `adb`
+that Wristbridge is there and Gadgetbridge is not enabled. It runs
 the sections in the order below: A, C, D when it runs, E, F, G, then B.
 
 ### Prepare

@@ -931,6 +931,58 @@ class GateScript(unittest.TestCase):
             self.assertIn('this program may read the drive', failed[0])
             self.assertIn('Removable Volumes', failed[0])
 
+    def preflight(self, chosen, phone=None, drive='read', platform='darwin'):
+        """The problems found before starting, and what was sent the console: the drive `read`, `refused` or `absent`."""
+        g = gate.Gate(argparse.Namespace(port=None))
+        sent = []
+        g.log = g.unmount = lambda *a: None
+        g.cmd = lambda command, *a, **k: sent.append(command) or ''
+        g.booted = lambda: ''
+        g.phone = phone
+        refused = 'Operation not permitted; on macOS, allow the terminal Removable Volumes' if drive == 'refused' else None
+        with mock.patch.object(gate.time, 'sleep'), mock.patch.object(gate.sys, 'platform', platform), \
+                mock.patch.object(gate.wrist_port, 'find', lambda port: 'port'), \
+                mock.patch.multiple(gate, until=lambda *a: drive != 'absent', unreadable=lambda folder: refused):
+            return g.preflight(chosen), sent
+
+    def test_a_drive_this_program_may_not_read_is_found_before_starting(self):
+        self.assertEqual(self.preflight({25}), ([], ['drive on', 'drive off']))
+        problems, sent = self.preflight({25}, drive='refused')
+        self.assertEqual(sent, ['drive on', 'drive off'])
+        self.assertEqual(len(problems), 1)
+        self.assertIn('Removable Volumes', problems[0])
+        # A watch with no archive yet shows no drive, and step 24 makes one.
+        self.assertEqual(self.preflight({25}, drive='absent'), ([], ['drive on', 'drive off']))
+        # Not asked for, or not a Mac: the drive is left alone.
+        self.assertEqual(self.preflight({4, 5}, drive='refused'), ([], []))
+        self.assertEqual(self.preflight({25}, drive='refused', platform='linux'), ([], []))
+
+    def test_a_phone_without_the_app_or_with_gadgetbridge_is_found_before_starting(self):
+        ready, _ = self.phone(self.BUILD)
+        self.assertEqual(self.preflight({27}, phone=ready)[0], [])
+        bare, _ = self.phone({})
+        [problem] = self.preflight({28}, phone=bare)[0]
+        self.assertIn('no Wristbridge', problem)
+        both, _ = self.phone({**self.BUILD, 'pm list': f'package:{gate.GADGETBRIDGE}\n'})
+        [problem] = self.preflight({27}, phone=both)[0]
+        self.assertIn('Gadgetbridge is enabled', problem)
+        gone, _ = self.phone({'rc': 1})
+        self.assertEqual(len(self.preflight({27}, phone=gone)[0]), 2)
+        # Steps that leave the app alone do not ask after it.
+        self.assertEqual(self.preflight({19, 20}, phone=bare)[0], [])
+
+    def test_a_refused_folder_says_why_and_a_mac_is_kept_awake(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(gate.unreadable(d))
+            with mock.patch.object(gate.os, 'listdir', side_effect=PermissionError(1, 'Operation not permitted')):
+                self.assertIn('Removable Volumes', gate.unreadable(d))
+        for platform, found, ran in [('darwin', '/usr/bin/caffeinate', 1), ('darwin', None, 0), ('linux', '/usr/bin/caffeinate', 0)]:
+            run = mock.Mock()
+            with mock.patch.object(gate.sys, 'platform', platform):
+                gate.kept_awake(run, lambda name: found)
+            self.assertEqual(run.call_count, ran)
+        self.assertEqual(run.call_count, 0)
+
     def test_step_25_fails_without_the_drive(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
             g, failed = self.archive_gate(d, [self.LISTED])
@@ -1625,7 +1677,7 @@ class GateScript(unittest.TestCase):
 
         for flags, switched in [([], True), (['--no-phone'], False)]:
             sent.clear()
-            with mock.patch.object(gate, 'Gate', Stopped), mock.patch.object(gate, 'phone_on_adb', lambda: phone), \
+            with mock.patch.object(gate, 'Gate', Stopped), mock.patch.multiple(gate, phone_on_adb=lambda: phone, kept_awake=lambda: None), \
                     mock.patch.object(sys, 'argv', ['gate.py', 'candidate', '--steps', '5', *flags]):
                 self.assertRaises(KeyboardInterrupt, gate.main)
             self.assertEqual(bool(sent), switched)

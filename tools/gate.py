@@ -107,6 +107,8 @@ READINGS_APART_S = 15
 PHONE_HOLDS_S = 60
 # Step 27, with a phone on adb: how long it has to fetch what the archive holds.
 FETCHES_WITHIN_S = 300
+# Before starting: how long the archive's drive has to mount.
+DRIVE_SHOWS_WITHIN_S = 60
 FETCH_READ_EVERY_S = 10
 WRISTBRIDGE = 'io.github.tobymurray.wristbridge'
 GADGETBRIDGE = 'nodomain.freeyourgadget.gadgetbridge'
@@ -399,6 +401,22 @@ def volumes():
     for base in [Path('/Volumes'), Path('/run/media') / user, Path('/media') / user, Path('/media')]:
         if base.is_dir():
             yield from (p for p in base.iterdir() if p.is_dir())
+
+
+def unreadable(folder):
+    """Why this program may not list `folder`, or None: macOS withholds a removable volume from a
+    terminal without that access, and such a folder globs as empty."""
+    try:
+        os.listdir(folder)
+    except OSError as e:
+        return f'{e}; on macOS, allow the terminal Removable Volumes under Privacy & Security, Files and Folders'
+    return None
+
+
+def kept_awake(run=subprocess.Popen, which=shutil.which):
+    """Hold a Mac awake for as long as this program runs: asleep, it stalls every wait."""
+    if sys.platform == 'darwin' and (caffeinate := which('caffeinate')):
+        run([caffeinate, '-dims', '-w', str(os.getpid())])
 
 
 # The watch's drives: the bootloader's, stock's and the archive's.
@@ -824,6 +842,8 @@ class Gate:
             self.check(2, rc == 0 and '[rtc] set' in out, 'the clock set with wrist-time.py')
         else:
             self.do(2, 'connect the watch and run tools/wrist-time.py, so step 5 can tell the clock survived the updates')
+        if problems := self.preflight(chosen):
+            sys.exit('not started:\n' + '\n'.join(f'  - {problem}' for problem in problems))
         # Step 3: gate-test from the same inputs as the candidate.
         here = firmware_build.build_id()
         if not self.check(3, here == manifest['build_id'], f'this checkout builds {manifest["build_id"]} (it builds {here})'):
@@ -835,6 +855,34 @@ class Gate:
         self.gate_test = self.out / 'gate-test.bin'
         self.run(objcopy, '-O', 'binary', app / 'target/thumbv8m.main-none-eabihf/release/standalone-boot', self.gate_test)
         self.check(3, self.gate_test.stat().st_size > 0, 'gate-test.bin built')
+
+    def preflight(self, chosen):
+        """What the chosen steps need of this computer and the phone, found out before the long
+        ones start: the problems, one line each."""
+        problems = []
+        if self.phone:
+            self.log(f'a phone answers on adb ({self.phone.serial}): the gate turns its Bluetooth on and off and opens '
+                     'Wristbridge itself; --no-phone leaves that to you')
+            if chosen & {27, 28}:
+                if None in self.phone.build(WRISTBRIDGE):
+                    problems.append(f'the phone on adb has no Wristbridge ({WRISTBRIDGE}) that it can read: install it, or run with --no-phone')
+                if self.phone.enabled(GADGETBRIDGE) is not False:
+                    problems.append('Gadgetbridge is enabled on the phone on adb, or the phone does not say: disable it, so Wristbridge alone manages the watch')
+        # The refusal is macOS's, and a watch with no archive yet shows no such drive.
+        if 25 in chosen and sys.platform == 'darwin' and wrist_port.find(self.a.port):
+            self.log('  before starting: the drive shown and read, as step 25 will')
+            self.cmd('drive on', 1)
+            folder = Path('/Volumes/WRIST-RS/ACTIVITY')
+            if until(folder.is_dir, DRIVE_SHOWS_WITHIN_S, 1):
+                if refused := unreadable(folder):
+                    problems.append(f'this program may not read the watch\'s drive ({refused})')
+                self.unmount(25, folder.parent)
+            else:
+                self.log('  no WRIST-RS drive yet: step 25 reads it once step 24 has an archive')
+            self.cmd('drive off', 1)
+            time.sleep(3)
+            self.booted()
+        return problems
 
     def update(self, step, image, *flags):
         rc, out = self.tool('wrist-update.py', image, *flags)
@@ -1459,13 +1507,8 @@ class Gate:
         self.cmd('drive on', 1)
         volume = self.drive(25, lambda v: v.name == 'WRIST-RS', 'WRIST-RS', ready=lambda v: (v / 'ACTIVITY').is_dir())
         if self.check(25, volume is not None, 'the drive WRIST-RS mounted'):
-            # A folder this program may not list globs as empty.
-            try:
-                os.listdir(volume / 'ACTIVITY')
-                refused = None
-            except OSError as e:
-                refused = e
-            self.check(25, refused is None, f'this program may read the drive{f" ({refused}; on macOS, allow the terminal Removable Volumes)" if refused else ""}')
+            refused = unreadable(volume / 'ACTIVITY')
+            self.check(25, refused is None, f'this program may read the drive{f" ({refused})" if refused else ""}')
             files = sorted((volume / 'ACTIVITY').glob('*.fit'))
             wrong = [f'{f.name}: {why}' for f in files if (why := fit_problem(f.read_bytes()))]
             self.save('step25-drive.txt', '\n'.join([*(f.name for f in files), *wrong]) + '\n')
@@ -1632,12 +1675,11 @@ def main():
     chosen = steps(a.steps)
     if why := missing_ble(chosen):
         sys.exit(why)
+    kept_awake()
     g = Gate(a)
+    if not a.no_phone:
+        g.phone = phone_on_adb()
     g.prepare(chosen)
-    if not a.no_phone and (phone := phone_on_adb()):
-        g.phone = phone
-        g.log(f'a phone answers on adb ({phone.serial}): the gate turns its Bluetooth on and off and opens Wristbridge '
-              'itself; --no-phone leaves that to you')
     if not g.round_trip:
         chosen -= set(range(13, 19))
     try:
