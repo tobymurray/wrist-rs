@@ -920,6 +920,17 @@ class GateScript(unittest.TestCase):
             g.step25()
             self.assertEqual(failed, ['the drive has workout 3fa9c01b'])
 
+    def test_step_25_says_when_it_is_refused_the_drive(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'), \
+                mock.patch.multiple(gate, writable=lambda path: False, fit_problem=lambda data: None):
+            (Path(d)/'WRIST-RS/ACTIVITY').mkdir(parents=True)
+            g, failed = self.archive_gate(d, [self.LISTED])
+            g.drive = lambda *a, **k: Path(d)/'WRIST-RS'
+            with mock.patch.object(gate.os, 'listdir', side_effect=PermissionError(1, 'Operation not permitted')):
+                g.step25()
+            self.assertIn('this program may read the drive', failed[0])
+            self.assertIn('Removable Volumes', failed[0])
+
     def test_step_25_fails_without_the_drive(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
             g, failed = self.archive_gate(d, [self.LISTED])

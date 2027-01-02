@@ -1416,6 +1416,14 @@ class Gate:
         self.cmd('drive on', 1)
         volume = self.drive(25, lambda v: v.name == 'WRIST-RS', 'WRIST-RS', ready=lambda v: (v / 'ACTIVITY').is_dir())
         if self.check(25, volume is not None, 'the drive WRIST-RS mounted'):
+            # A folder this program may not list globs as empty: macOS refuses a removable volume
+            # to a terminal without that access (Privacy & Security, Files and Folders).
+            try:
+                os.listdir(volume / 'ACTIVITY')
+                refused = None
+            except OSError as e:
+                refused = e
+            self.check(25, refused is None, f'this program may read the drive{f" ({refused}; on macOS, allow the terminal Removable Volumes)" if refused else ""}')
             files = sorted((volume / 'ACTIVITY').glob('*.fit'))
             wrong = [f'{f.name}: {why}' for f in files if (why := fit_problem(f.read_bytes()))]
             self.save('step25-drive.txt', '\n'.join([*(f.name for f in files), *wrong]) + '\n')
