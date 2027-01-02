@@ -1795,7 +1795,12 @@ class GateScript(unittest.TestCase):
         self.assertEqual(gate.glass(on), ('bluetooth', ['Bluetooth', 'turn off', 'phone linked', 'pair a phone']))
         self.assertEqual(gate.radio_row(on), ('turn off', 'phone linked'))
         self.assertEqual(gate.radio_row(self.GLASS.format('bluetooth', 'Bluetooth', '\ue001', 'turn on', 'now off', 'pair a phone')), ('turn on', 'now off'))
+        # As the watch draws it: Select's icon and the row's place on the strip, then the heading.
+        drawn = ['\ue100', '1', '2', 'Bluetooth', 'turn off', 'starting', 'stop pairing']
+        worn = '[glass] page bluetooth\r\n[glass] on the glass:\r\n' + ''.join(f'[glass]   {n} (baseline 116, 32 px) "{w}"\r\n' for n, w in enumerate(drawn))
+        self.assertEqual((gate.glass(worn), gate.radio_row(worn)), (('bluetooth', drawn[1:]), ('turn off', 'starting')))
         for page, words in [('bluetooth', ['Bluetooth', '\ue001', 'pair a phone', '2 paired', 'turn off']),
+                            ('bluetooth', ['Bluetooth', '\ue001', 'stop pairing', 'until 14:35', 'turn off']),
                             ('bluetooth', ['pairing', '042', '517', 'same code?', '\ue001']),
                             ('alarm-editor', ['alarm', '\ue001', 'turn on', '07:05 off', 'delete']),
                             ('face', ['Sat', '26', '16', '27', ''])]:
@@ -1818,13 +1823,19 @@ class GateScript(unittest.TestCase):
         self.assertEqual(gate.said('[button] injected short press Select: face lit for 3 s\n[page] sports'), '[page] sports')
         self.assertEqual(gate.said(''), 'no answer')
 
-    def watch(self, lands=lambda button: True, switches=True, follows=True, page='face', radio=False, marked='radio', linked='no phone'):
+    def watch(self, lands=lambda button: True, switches=True, follows=True, page='face', radio=False, marked='radio', linked='no phone', late=0):
         """A gate on a stand-in console with the pages the Bluetooth page is reached by, as
         (the gate, what it was sent, its failed checks): `lands` says whether a press moves, and
-        `switches` and `follows` whether Select changes the row, and the radio."""
-        at, sent, failed = {'page': page, 'row': marked, 'shown': radio, 'radio': radio}, [], []
+        `switches` and `follows` whether Select changes the row, and the radio. The glass is drawn
+        `late` answers of `page` after the Bluetooth page opens, and after its Select."""
+        at, sent, failed = {'page': page, 'row': marked, 'shown': radio, 'radio': radio, 'old': None, 'lag': 0}, [], []
         moves = {('face', 'up'): ('utilities', 'alarm-editor'), ('utilities', 'down'): ('utilities', 'bluetooth'),
                  ('utilities', 'select'): ('bluetooth', marked), ('bluetooth', 'up'): ('bluetooth', 'radio')}
+
+        def words():
+            rows = [('turn off', linked) if at['shown'] else ('turn on', 'now off'), ('pair a phone', '2 paired')]
+            (row, under), (other, _) = rows if at['row'] == 'radio' else rows[::-1]
+            return ['Bluetooth', row, under, other, '\ue001'] if at['page'] == 'bluetooth' else ['16', '27', '', '', '']
 
         def cmd(text, *a, **k):
             sent.append(text)
@@ -1832,17 +1843,19 @@ class GateScript(unittest.TestCase):
             if text == 'ble':
                 return '[ble] advertising as UNA' if at['radio'] else '[ble] off (chip asleep)'
             if text == 'page':
-                rows = [('turn off', linked) if at['shown'] else ('turn on', 'now off'), ('pair a phone', '2 paired')]
-                (row, under), (other, _) = rows if at['row'] == 'radio' else rows[::-1]
-                words = ['Bluetooth', row, under, other, '\ue001'] if at['page'] == 'bluetooth' else ['16', '27', '', '', '']
-                return self.GLASS.format(at['page'], *words)
+                # The page's name is the one up now, whatever is still on the glass.
+                at['lag'] -= 1
+                return self.GLASS.format(at['page'], *(at['old'] if at['lag'] >= 0 else words()))
             if text == 'press back long':
                 at['page'] = 'face'
             elif not lands(button):
                 return f'[button] injected short press {button.title()}: face lit for 3 s\n[button] the page changed under it: nothing done'
             elif (at['page'], at['row'], button) == ('bluetooth', 'radio', 'select'):
+                at['old'], at['lag'] = words(), late
                 at['shown'], at['radio'] = at['shown'] ^ switches, at['radio'] ^ follows
             elif move := moves.get((at['page'], button)):
+                if move == ('bluetooth', marked):
+                    at['old'], at['lag'] = words(), late
                 at['page'], at['row'] = move
                 return f'[button] injected short press {button.title()}: face lit for 3 s\n[page] {move[0]}, on {move[1]}'
             return f'[button] injected {"long press Back" if text.endswith("long") else f"short press {button.title()}: face lit for 3 s"}'
@@ -1900,6 +1913,14 @@ class GateScript(unittest.TestCase):
         self.assertEqual(self.run_radio(lambda g: g.step19, linked='phone linked')[1], [])
         presses, failed = self.run_radio(lambda g: g.step19, follows=False)
         self.assertEqual(failed, ['advertising', 'still advertising after a restart'])
+
+    def test_the_radio_steps_read_page_until_the_glass_has_caught_up(self):
+        to_page = ['press back long', 'press up', 'press down', 'press select']
+        self.assertEqual(self.run_radio(lambda g: g.step19, late=3), ([*to_page, 'press select'], []))
+        self.assertEqual(self.run_radio(lambda g: g.step23, radio=True, late=3), ([*to_page, 'press select'], []))
+        # A page not drawn within its 5 s gets no Select.
+        presses, failed = self.run_radio(lambda g: g.step23, radio=True, late=20)
+        self.assertEqual((presses, failed[0]), (to_page, '`press` has the Bluetooth page up, its row reading turn off (read the bluetooth page, reading 16, 27)'))
 
     def test_step_23_turns_the_radio_off_by_the_console_s_presses(self):
         to_page = ['press back long', 'press up', 'press down', 'press select']
