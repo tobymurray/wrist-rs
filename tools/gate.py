@@ -9,7 +9,8 @@ from a checkout at the candidate's commit. Every step's output goes under
 target/gate-BUILD_ID-TIME/ (or --out), with summary.md at the end. Section D runs when the
 candidate's round-trip fingerprint is not gate.json's, or with --round-trip.
 The battery stretch, section B (steps 9 to 11), runs last, after sections C to G.
-With one phone on adb, its Bluetooth and its app are driven from here too, unless --no-phone.
+With one phone on adb, its Bluetooth and its app are driven from here too, unless --no-phone,
+and its Bluetooth is left as it was found.
 """
 import argparse
 import contextlib
@@ -285,6 +286,11 @@ def workouts(text):
     return {n: name for name, n in re.findall(r'^\[workout\] ([0-9a-f]{8}) .*, archived as (\d+)(?:, copied off)?\s*$', text, re.M)}
 
 
+def fetched(text):
+    """Step 27: whether a `workout list` has archived workouts, every one copied off."""
+    return bool(workouts(text)) and set(workouts(text).values()) == copied_off(text)
+
+
 def copied_off(text):
     """Step 27: the names of the archived workouts that a `workout list` says were copied off the watch."""
     return set(re.findall(r'^\[workout\] ([0-9a-f]{8}) .*, archived as \d+, copied off\s*$', text, re.M))
@@ -312,25 +318,31 @@ def noon_free(text):
     return '(BKP4R ' in text and not re.search(r'^\[alarm\] 12:00 on|ringing|one missed', text, re.M)
 
 
+def calendar(text):
+    """The date and time `time` reads, or None."""
+    m = re.search(r'^\s*calendar set.*\b(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\b', text, re.M)
+    return datetime.strptime(m[1], '%Y-%m-%d %H:%M:%S') if m else None
+
+
 def clock(text):
     """The hour and minute `time` reads, as HH:MM, or None."""
-    m = re.search(r'^\s*calendar set.*\b(\d\d:\d\d):\d\d\b', text, re.M)
-    return m[1] if m else None
+    read = calendar(text)
+    return f'{read.hour:02}:{read.minute:02}' if read else None
 
 
 def zone_read(text):
     """The zone `time` reads, in minutes east of UTC, or None."""
-    m = re.search(r'^\s*zone\s*:\s*([-+]?)(\d\d):(\d\d)', text, re.M)
-    return (-1 if m[1] == '-' else 1) * (int(m[2]) * 60 + int(m[3])) if m else None
+    m = re.search(r'^\s*zone\s*:\s*(?:(UTC)|([-+])(\d\d):(\d\d))\s*$', text, re.M)
+    if not m:
+        return None
+    return 0 if m[1] else (-1 if m[2] == '-' else 1) * (int(m[3]) * 60 + int(m[4]))
 
 
 def calendar_in(text, zone, now=time.time):
     """Whether `time`'s calendar is within a minute of the time now in `zone`, minutes east of UTC."""
-    m = re.search(r'^\s*calendar set.*\b(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\b', text, re.M)
-    if not m:
-        return False
+    read = calendar(text)
     want = datetime.fromtimestamp(now(), timezone.utc).replace(tzinfo=None) + timedelta(minutes=zone)
-    return abs((datetime.strptime(m[1], '%Y-%m-%d %H:%M:%S') - want).total_seconds()) <= 60
+    return read is not None and abs((read - want).total_seconds()) <= 60
 
 
 def turned_noon(swiss, armed, text):
@@ -423,37 +435,47 @@ class Phone:
 
     def __init__(self, serial, adb='adb', run=subprocess.run):
         self.serial, self.adb, self.run = serial, adb, run
+        # Its Bluetooth as it was before the first switch here, or None before one.
+        self.found = None
 
     def sh(self, *args):
-        """What a shell command on the phone prints, or '' when adb fails."""
+        """What a shell command on the phone prints, or None when adb fails."""
         try:
             done = self.run([self.adb, '-s', self.serial, 'shell', *args], capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
-            return ''
-        return done.stdout if done.returncode == 0 else ''
+            return None
+        return done.stdout if done.returncode == 0 else None
 
     def bluetooth(self):
         """Whether the phone's Bluetooth is on, or None when it does not say."""
-        return {'1': True, '0': False}.get(self.sh('settings', 'get', 'global', 'bluetooth_on').strip())
+        return {'1': True, '0': False}.get((self.sh('settings', 'get', 'global', 'bluetooth_on') or '').strip())
 
     def set_bluetooth(self, on, wait=15):
         """Turn Bluetooth on or off; whether the phone then reads it so."""
+        if self.found is None:
+            self.found = self.bluetooth()
         self.sh('svc', 'bluetooth', 'enable' if on else 'disable')
         return until(lambda: self.bluetooth() is on, wait)
 
+    def restore(self):
+        """Put Bluetooth back as the first switch here found it."""
+        if self.found is not None and self.bluetooth() is not self.found:
+            self.sh('svc', 'bluetooth', 'enable' if self.found else 'disable')
+
     def enabled(self, package):
-        return f'package:{package}' in self.sh('pm', 'list', 'packages', '-e', package).split()
+        """Whether `package` is installed and enabled, or None when the phone does not say."""
+        listed = self.sh('pm', 'list', 'packages', '-e', package)
+        return None if listed is None else f'package:{package}' in listed.split()
 
     def open(self, package):
         self.sh('monkey', '-p', package, '-c', 'android.intent.category.LAUNCHER', '1')
 
     def build(self, package):
-        """The installed app's version and its APK's SHA-256, a line each, as far as the phone gives them."""
-        info = self.sh('dumpsys', 'package', package)
-        path = next((line[8:] for line in self.sh('pm', 'path', package).split() if line.startswith('package:')), None)
+        """The installed app's version, version code and its APK's SHA-256, each None when the phone does not give it."""
+        info = self.sh('dumpsys', 'package', package) or ''
+        path = next((line[8:] for line in (self.sh('pm', 'path', package) or '').split() if line.startswith('package:')), None)
         name, code = re.search(r'versionName=(\S+)', info), re.search(r'versionCode=(\d+)', info)
-        return '\n'.join([f'package {package}', f'version {name[1] if name else None}', f'version code {code[1] if code else None}',
-                          f'sha256 {(self.sh("sha256sum", path).split() or [None])[0] if path else None}'])
+        return (name and name[1], code and code[1], ((self.sh('sha256sum', path) or '').split() or [None])[0] if path else None)
 
 
 def phone_on_adb(run=subprocess.run, which=shutil.which):
@@ -1255,10 +1277,9 @@ class Gate:
     def others_off(self, step):
         """Once a run, turn the Bluetooth of the phone on adb off, and ask for every other paired device's."""
         if not self.alone:
-            other = 'every other phone, and every other computer,' if self.phone else 'every phone, and every other computer,'
             if self.phone:
                 self.check(step, self.phone.set_bluetooth(False), "the phone on adb has its Bluetooth off")
-            self.do(step, f'turn Bluetooth off on {other} paired with the watch: '
+            self.do(step, f'turn Bluetooth off on every {"other " if self.phone else ""}phone, and every other computer, paired with the watch: '
                           'the console answers only the one connected longest')
             self.alone = True
 
@@ -1314,8 +1335,10 @@ class Gate:
 
     def step22(self):
         self.radio_on(22)
+        if self.phone:
+            self.check(22, self.phone.set_bluetooth(True), 'the phone on adb has its Bluetooth on')
         self.do(22, 'wear a heart-rate strap, chosen on the sensor page, with a phone paired with the watch '
-                    'at hand, its Bluetooth on again and disconnected in its app, and any other paired device\'s Bluetooth off')
+                    f'at hand, {"" if self.phone else "its Bluetooth on again and "}disconnected in its app, and any other paired device\'s Bluetooth off')
         # So the counts at the end are this step's.
         self.cmd('reset', 2)
         self.booted()
@@ -1451,32 +1474,33 @@ class Gate:
         self.check(26, count > 0 and found == (count, 0),
                    f'`archive check`: {found[0]} whole, {found[1]} not' if found else '`archive check` ended with its count')
 
-    def phone_fetches(self, step):
-        """Whether the phone on adb, its Bluetooth on and Wristbridge open, linked by itself,
-        after up to FETCHES_WITHIN_S for it to have every archived workout."""
-        phone = self.phone
-        self.save(f'step{step}-phone.txt', phone.build(WRISTBRIDGE))
-        self.check(step, not phone.enabled(GADGETBRIDGE), 'Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch')
-        self.check(step, phone.set_bluetooth(True), 'the phone on adb has its Bluetooth on')
-        phone.open(WRISTBRIDGE)
-        if 'phone=connected' not in self.ble_state('phone=connected', PHONE_JOINS_WITHIN_S, 'ble status'):
+    def phone_links(self, step):
+        """Whether there is a phone on adb that, its Bluetooth on and Wristbridge open, linked by itself."""
+        if not self.phone:
             return False
+        self.check(step, self.phone.set_bluetooth(True), 'the phone on adb has its Bluetooth on')
+        self.phone.open(WRISTBRIDGE)
+        return 'phone=connected' in self.ble_state('phone=connected', PHONE_JOINS_WITHIN_S, 'ble status')
 
-        def fetched():
-            listed = self.workout_list()
-            return bool(workouts(listed)) and set(workouts(listed).values()) == copied_off(listed)
-
-        until(fetched, FETCHES_WITHIN_S, 10)
-        return True
+    def phone_managed(self, step):
+        """Save the build of Wristbridge on the phone on adb, and check no other app there manages the watch."""
+        version, code, sha256 = self.phone.build(WRISTBRIDGE)
+        self.save(f'step{step}-phone.txt', f'package {WRISTBRIDGE}\nversion {version}\nversion code {code}\nsha256 {sha256}\n')
+        self.check(step, None not in (version, code, sha256), 'the phone gave Wristbridge\'s version and its APK\'s SHA-256')
+        self.check(step, self.phone.enabled(GADGETBRIDGE) is False, 'Gadgetbridge is not enabled on the phone, so Wristbridge alone manages the watch')
 
     def step27(self):
         self.radio_on(27)
-        if not (self.phone and self.phone_fetches(27)):
+        if self.phone:
+            self.phone_managed(27)
+        if self.phone_links(27):
+            until(lambda: fetched(self.workout_list()), FETCHES_WITHIN_S, 10)
+        else:
             self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Wristbridge, set up as INSTALL.md says, '
                         'then wait until it has stopped fetching')
         before = self.workout_list()
         held, copied = set(workouts(before).values()), copied_off(before)
-        self.check(27, bool(held) and held == copied, f'the phone has the archived workouts: {len(copied)} of {len(held)} copied off')
+        self.check(27, fetched(before), f'the phone has the archived workouts: {len(copied)} of {len(held)} copied off')
         self.do(27, 'unplug the cable, start a workout on the watch, and half a minute later press Select and choose finish')
         self.ask(27, 'within a minute of finish, the cable still out, Wristbridge listed the workout?')
         self.do(27, 'plug the cable back in')
@@ -1487,7 +1511,7 @@ class Gate:
 
     def step28(self):
         self.radio_on(28)
-        if not self.phone:
+        if not self.phone_links(28):
             self.do(28, 'leave the phone connected in Wristbridge')
         ended, said = hang_ups(self.cmd('ble', 2)), []
         end = time.monotonic() + PHONE_HOLDS_S
@@ -1595,9 +1619,13 @@ def main():
               'itself; --no-phone leaves that to you')
     if not g.round_trip:
         chosen -= set(range(13, 19))
-    for n in run_order(chosen):
-        g.log(f'\n== step {n} == {time.strftime("%H:%M:%S")}')
-        getattr(g, f'step{n}')()
+    try:
+        for n in run_order(chosen):
+            g.log(f'\n== step {n} == {time.strftime("%H:%M:%S")}')
+            getattr(g, f'step{n}')()
+    finally:
+        if g.phone:
+            g.phone.restore()
     ok = g.summary()
     print(f'\n{"all checks passed" if ok else "some checks FAILED"}; see {g.out / "summary.md"}')
     sys.exit(0 if ok else 1)
