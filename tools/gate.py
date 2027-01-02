@@ -438,6 +438,8 @@ class Phone:
         self.serial, self.adb, self.run = serial, adb, run
         # Its Bluetooth as it was before the first switch here, or None before one.
         self.found = None
+        # Whether the first switch here could not read it, so that what it was is not known.
+        self.unread = False
 
     def sh(self, *args):
         """What a shell command on the phone prints, or None when adb fails."""
@@ -455,6 +457,7 @@ class Phone:
     def set_bluetooth(self, on, wait=15):
         """Turn Bluetooth on or off; whether the phone then reads it so. A phone that does not say how it is stays as it is."""
         if (was := self.bluetooth()) is None:
+            self.unread = self.unread or self.found is None
             return False
         if self.found is None:
             self.found = was
@@ -463,7 +466,7 @@ class Phone:
 
     def restore(self):
         """Put Bluetooth back as the first switch here found it; whether it is so."""
-        return self.found is None or self.bluetooth() is self.found or self.set_bluetooth(self.found)
+        return not self.unread and (self.found is None or self.bluetooth() is self.found or self.set_bluetooth(self.found))
 
     def enabled(self, package):
         """Whether `package`, or a build named under it, is installed and enabled, or None when the phone does not say."""
@@ -1283,12 +1286,13 @@ class Gate:
         if self.phone.set_bluetooth(on):
             self.log(f'  step {step}: the phone on adb has its Bluetooth {word}')
         else:
-            self.do(step, f'the phone on adb did not turn its Bluetooth {word}: turn it {word} on the phone')
+            self.do(step, f'the phone on adb did not turn its Bluetooth {word}: turn it {word} by hand')
 
     def phone_back(self):
         """Leave the phone on adb its Bluetooth as the run found it, saying so when it does not go back."""
         if self.phone and not self.phone.restore():
-            self.log(f'the phone on adb did not go back: its Bluetooth was {"on" if self.phone.found else "off"} before this run')
+            was = 'not read' if self.phone.unread else 'on' if self.phone.found else 'off'
+            self.log(f'the phone on adb did not go back: its Bluetooth was {was} before this run')
 
     def others_off(self, step):
         """Once a run, turn the Bluetooth of the phone on adb off, and ask for every other paired device's."""

@@ -1328,6 +1328,9 @@ class GateScript(unittest.TestCase):
         self.assertIn(['monkey', '-p', gate.WRISTBRIDGE, '-c', 'android.intent.category.LAUNCHER', '1'], [argv[4:] for argv in sent])
         self.step28(phone=lambda: 'none', adb=self.phone({})[0])
         self.assertEqual(self.asked, left)
+        with mock.patch.object(gate, 'until', lambda done, *a: done()):
+            self.assertEqual(self.step28(adb=self.phone({'svc': False}, bluetooth='0')[0]), [])
+        self.assertEqual(self.asked, ['the phone on adb did not turn its Bluetooth on: turn it on by hand'])
 
     def test_hang_ups(self):
         line = '[ble] counts: failures none; phone hang-ups{}; pairings and bonded reconnects ok 2, pairings failed none; chip restarts none'
@@ -1419,6 +1422,9 @@ class GateScript(unittest.TestCase):
         self.assertEqual(self.step22(adb=adb), [])
         self.assertIs(adb.bluetooth(), True)
         self.assertIn('at hand, disconnected in its app', self.asked[0])
+        with mock.patch.object(gate, 'until', lambda done, *a: done()):
+            self.assertEqual(self.step22(adb=self.phone({'svc': False}, bluetooth='0')[0]), [])
+        self.assertEqual(self.asked[0], 'the phone on adb did not turn its Bluetooth on: turn it on by hand')
 
     def test_step_22_wants_both_centrals_for_the_whole_time_and_the_strap_throughout(self):
         self.assertEqual(self.step22(), [])
@@ -1591,6 +1597,16 @@ class GateScript(unittest.TestCase):
         answers['rc'] = 1
         g.phone_back()
         self.assertEqual(said, ['the phone on adb did not go back: its Bluetooth was on before this run'])
+        # Not read at the first switch, it is not known how it was: a later switch is not what was found.
+        answers = {'rc': 1}
+        g.phone, sent = self.phone(answers)
+        g.phone.set_bluetooth(False, wait=0)
+        del answers['rc']
+        g.phone.set_bluetooth(False, wait=0)
+        g.phone.set_bluetooth(True, wait=0)
+        del sent[:], said[:]
+        g.phone_back()
+        self.assertEqual((sent, said), ([], ['the phone on adb did not go back: its Bluetooth was not read before this run']))
 
     def test_a_stopped_run_puts_the_phone_back_and_no_phone_leaves_it_alone(self):
         phone, sent = self.phone({})
@@ -1655,7 +1671,7 @@ class GateScript(unittest.TestCase):
         del asked[:]
         with mock.patch.object(gate, 'until', lambda done, *a: done()):
             g.others_off(19)
-        self.assertEqual(asked[0], 'the phone on adb did not turn its Bluetooth off: turn it off on the phone')
+        self.assertEqual(asked[0], 'the phone on adb did not turn its Bluetooth off: turn it off by hand')
         self.assertTrue(asked[1].startswith('turn Bluetooth off on every other phone'), asked)
         self.assertEqual(g.results, [])
 

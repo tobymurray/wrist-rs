@@ -159,7 +159,7 @@ Before step 19 turns the radio on, turn Bluetooth off on every phone, and every 
 paired with the watch: the console answers only the one connected longest, so one that connects
 first takes it from this computer. Step 22 and section G have the phone connected. With one phone
 on `adb`, `gate.py` turns that phone's Bluetooth off and on itself, asks when the phone does not
-take it, and leaves it at the end as it found it; `--no-phone` leaves the phone to you.
+take it, and leaves it at the end as it found it, or says that it could not; `--no-phone` leaves the phone to you.
 
 19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Up, Down
     and Select open the Bluetooth page, then Select on `turn on`: the row becomes `turn off`, over
@@ -224,10 +224,10 @@ as [INSTALL.md](INSTALL.md#a-phone) says. The APK is the signed one the release 
 write its version, the commit under *About* and its SHA-256 into the validation records. No other
 app on the phone manages the watch: Gadgetbridge, if it has it, is disabled.
 
-With one phone on `adb`, `gate.py` opens Wristbridge, asks you to connect when the watch does not
-link or the workouts are not fetched in five minutes, checks that no Gadgetbridge is enabled, and
-saves the APK's version and SHA-256 with step 27; `--no-phone` leaves all of it to you. The commit
-under *About* is by hand either way.
+With one phone on `adb`, `gate.py` does what it can of the phone's part itself, asks you when the
+phone does not link or fetch, checks that no Gadgetbridge is enabled, and saves the APK's version
+and SHA-256 with step 27; `--no-phone` leaves all of it to you. The commit under *About* is by hand
+either way.
 
 27. Turn Bluetooth on (`cmd "ble on"`, or as in step 19), on the phone too, and connect the watch in Wristbridge. Once it
     has stopped fetching, `cmd "workout list all"` ends each workout `archived as` a number with
