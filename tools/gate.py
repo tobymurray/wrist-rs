@@ -492,7 +492,7 @@ class Gate:
         self.before = ''
         # Whether this run's step 13 reset the watch's power, which clears the zone.
         self.power_reset = False
-        # Whether every other paired device's Bluetooth has been asked off, and no step since wants one on.
+        # Whether every other paired device's Bluetooth has been asked off.
         self.alone = False
 
     # -- records --
@@ -1019,6 +1019,7 @@ class Gate:
         self.ask(8, 'the face is back with the time still right?')
 
     def step9(self):
+        self.radio_left_off(9)
         self.before = self.cmd('power', 3)
         self.do(9, 'unplug the cable and leave the watch at least ten minutes (an hour or a night is better)')
         self.ask(9, 'the face kept time, and a short press lit it?')
@@ -1103,6 +1104,7 @@ class Gate:
         self.installed(step, 'the candidate from stock, through the bootloader', self.version_is(step, self.m['build_id']))
 
     def step13(self):
+        self.radio_left_off(13)
         self.do(13, 'copy off any workouts on the watch worth keeping (INSTALL.md, "Workouts"): this section loses them')
         self.do(13, POWER_RESET)
         self.power_reset = self.ask(13, 'did the screen blank and the watch restart by itself (the power reset)?')
@@ -1159,16 +1161,17 @@ class Gate:
         return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
 
     def radio_left_off(self, step):
-        """Ask for the radio off unless it is, asleep or held in reset: a bonded phone in range sets
-        the zone under step 5, and its link keeps step 12's gate-test."""
+        """Ask for the radio off when `ble` reads it on: a bonded phone in range sets the zone under
+        step 5, and its link keeps step 12's gate-test. No answer asks nothing, since Select on a
+        radio that is off turns it on."""
         text = self.cmd('ble', 2)
-        if '[ble] off' not in text:
+        if re.search(r'^\[ble\] (starting|up, not advertising|advertising|connected|failed to start)', text, re.M):
             self.do(step, 'Bluetooth is on: from the face, Up, Down and Select open the Bluetooth page, then press Select on turn off')
             text = self.ble_state('[ble] off')
         return self.check(step, '[ble] off' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
     def others_off(self, step):
-        """Ask, once until step 22 has a phone back, for every other paired device's Bluetooth off."""
+        """Ask, once a run, for every other paired device's Bluetooth off."""
         if not self.alone:
             self.do(step, 'turn Bluetooth off on every phone, and every other computer, paired with the watch: '
                           'the console answers only the one connected longest')
@@ -1228,7 +1231,6 @@ class Gate:
         self.radio_on(22)
         self.do(22, 'wear a heart-rate strap, chosen on the sensor page, with a phone paired with the watch '
                     'at hand, its Bluetooth on again and disconnected in its app, and any other paired device\'s Bluetooth off')
-        self.alone = False
         # So the counts at the end are this step's.
         self.cmd('reset', 2)
         self.booted()
