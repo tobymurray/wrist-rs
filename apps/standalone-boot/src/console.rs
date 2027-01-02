@@ -185,7 +185,8 @@ impl Handler for LinkWatcher {
     }
 
     fn addressed(&mut self, addr: u8) {
-        UNCONFIGURED.store(addr != 0, Ordering::Relaxed);
+        // `embassy-usb` takes a new address on a configured link without a word about the configuration.
+        UNCONFIGURED.store(addr != 0 && !self.configured, Ordering::Relaxed);
     }
 
     fn configured(&mut self, configured: bool) {
