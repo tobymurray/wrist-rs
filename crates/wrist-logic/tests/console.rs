@@ -1,4 +1,7 @@
-use wrist_logic::console::{after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, SKIP_MAX, STALL_MS};
+use wrist_logic::console::{
+    after, room, since, Again, Heartbeat, Held, Log, Noted, Notes, Outlet, Piece, Read, Replay, Unconfigured, Up, HEADROOM, SKIP_MAX,
+    STALL_MS,
+};
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -335,6 +338,156 @@ fn a_host_that_stops_taking_packets_counts_as_stopped() {
     assert!(outlet.stopped(60_000), "the port stays closed");
     outlet.taken();
     assert!(!outlet.stopped(60_000), "the port opened again");
+}
+
+/// Looks at `link` each millisecond for `for_ms`: what the first look to say so rebuilds it for.
+fn rebuilt(link: &mut Unconfigured, for_ms: u32) -> Option<u32> {
+    (0..for_ms).find_map(|_| link.waited(1))
+}
+
+/// A link just built, which its host has addressed and not configured.
+fn left_addressed(link: &mut Unconfigured) {
+    link.built();
+    link.reset();
+    link.addressed(1, false);
+}
+
+#[test]
+fn a_link_addressed_and_not_configured_is_rebuilt_after_the_wait() {
+    let mut link = Unconfigured::new();
+    left_addressed(&mut link);
+    assert_eq!(rebuilt(&mut link, 4_999), None);
+    assert_eq!(link.waited(1), Some(5_000));
+}
+
+#[test]
+fn each_rebuild_that_did_not_help_doubles_the_wait_up_to_the_longest() {
+    let mut link = Unconfigured::new();
+    for wait_ms in [5_000, 10_000, 20_000, 40_000, 80_000, 80_000, 80_000] {
+        left_addressed(&mut link);
+        assert_eq!(rebuilt(&mut link, 200_000), Some(wait_ms));
+    }
+}
+
+#[test]
+fn a_configuration_or_a_pulled_cable_forgives_the_rebuilds_before_it() {
+    for forgive in [(|link| link.configured(true)) as fn(&mut Unconfigured), Unconfigured::cable_out] {
+        let mut link = Unconfigured::new();
+        left_addressed(&mut link);
+        assert_eq!(rebuilt(&mut link, 200_000), Some(5_000));
+        left_addressed(&mut link);
+        forgive(&mut link);
+        left_addressed(&mut link);
+        assert_eq!(rebuilt(&mut link, 200_000), Some(5_000));
+    }
+}
+
+#[test]
+fn a_rebuild_for_anything_else_forgives_nothing() {
+    let mut link = Unconfigured::new();
+    left_addressed(&mut link);
+    assert_eq!(rebuilt(&mut link, 200_000), Some(5_000));
+    link.built();
+    link.reset();
+    link.configured(false);
+    left_addressed(&mut link);
+    assert_eq!(rebuilt(&mut link, 200_000), Some(10_000));
+}
+
+#[test]
+fn only_a_link_addressed_and_not_configured_waits() {
+    let not_waiting: [fn(&mut Unconfigured); 7] = [
+        |_| {},
+        |link| link.reset(),
+        |link| link.addressed(0, false),
+        |link| link.addressed(1, true),
+        |link| {
+            link.addressed(1, false);
+            link.configured(true);
+        },
+        |link| {
+            link.addressed(1, false);
+            link.configured(false);
+        },
+        |link| {
+            link.addressed(1, false);
+            link.addressed(0, false);
+        },
+    ];
+    for (case, host) in not_waiting.into_iter().enumerate() {
+        let mut link = Unconfigured::new();
+        link.built();
+        host(&mut link);
+        assert_eq!(rebuilt(&mut link, 200_000), None, "{case}");
+    }
+}
+
+#[test]
+fn a_wait_a_look_found_ended_starts_again_from_nothing() {
+    for end in [Unconfigured::reset as fn(&mut Unconfigured), |link| link.configured(false), Unconfigured::built] {
+        let mut link = Unconfigured::new();
+        left_addressed(&mut link);
+        assert_eq!(rebuilt(&mut link, 4_999), None);
+        end(&mut link);
+        assert_eq!(link.waited(1), None);
+        link.addressed(1, false);
+        assert_eq!(rebuilt(&mut link, 4_999), None);
+        assert_eq!(link.waited(1), Some(5_000));
+    }
+}
+
+#[test]
+fn a_reset_and_a_new_address_between_two_looks_leave_the_wait_running() {
+    let mut link = Unconfigured::new();
+    left_addressed(&mut link);
+    assert_eq!(rebuilt(&mut link, 4_999), None);
+    link.reset();
+    link.addressed(1, false);
+    assert_eq!(link.waited(1), Some(5_000));
+}
+
+#[test]
+fn any_address_waits_and_the_wait_is_the_time_between_looks() {
+    for addr in 1..=127 {
+        let mut link = Unconfigured::new();
+        link.built();
+        link.addressed(addr, false);
+        assert_eq!((0..49).find_map(|_| link.waited(100)), None, "{addr}");
+        assert_eq!(link.waited(100), Some(5_000), "{addr}");
+    }
+}
+
+#[test]
+fn a_note_the_same_as_the_last_is_counted_and_the_count_written_before_the_next() {
+    let mut notes = Notes::new();
+    assert_eq!(notes.note(1, "a", 0), Noted::Written(None));
+    assert_eq!(notes.note(2, "a", 0), Noted::Counted);
+    assert_eq!(notes.note(3, "a", 0), Noted::Counted);
+    assert_eq!(notes.note(4, "b", 0), Noted::Written(Some(Again { ms: 3, times: 2 })));
+    assert_eq!(notes.note(5, "b", 1), Noted::Written(None), "another value");
+    assert_eq!(notes.note(6, "a", 1), Noted::Written(None), "another text");
+}
+
+#[test]
+fn a_count_is_written_once() {
+    let mut notes = Notes::new();
+    assert_eq!(notes.settle(), None);
+    notes.note(1, "a", 0);
+    notes.note(2, "a", 0);
+    assert_eq!(notes.settle(), Some(Again { ms: 2, times: 1 }));
+    assert_eq!(notes.settle(), None);
+}
+
+#[test]
+fn a_count_written_ends_the_run_and_the_note_is_written_when_it_next_comes() {
+    let mut notes = Notes::new();
+    notes.note(1, "a", 0);
+    notes.note(2, "a", 0);
+    assert_eq!(notes.settle(), Some(Again { ms: 2, times: 1 }));
+    assert_eq!(notes.note(3, "a", 0), Noted::Written(None));
+    assert_eq!(notes.settle(), None);
+    assert_eq!(notes.note(4, "a", 0), Noted::Written(None), "with nothing counted too");
+    assert_eq!(notes.note(5, "a", 0), Noted::Counted);
 }
 
 #[test]

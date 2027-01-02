@@ -8,6 +8,7 @@ use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
+use wrist_logic::console::{Again, Noted, Notes};
 
 use crate::uart::Uart;
 
@@ -17,6 +18,7 @@ struct Ring {
     buf: [u8; SIZE],
     head: usize,
     wrapped: bool,
+    notes: Notes,
 }
 
 impl Ring {
@@ -25,7 +27,26 @@ impl Ring {
             buf: [0; SIZE],
             head: 0,
             wrapped: false,
+            notes: Notes::new(),
         }
+    }
+    fn push_note(&mut self, ms: u64, what: &str, value: u32) {
+        self.push_decimal(ms);
+        self.push_str("ms NOTE: ");
+        self.push_str(what);
+        self.push(b' ');
+        self.push_decimal(u64::from(value));
+        self.push(b'\n');
+    }
+    fn push_again(&mut self, again: Option<Again>) {
+        if let Some(again) = again {
+            self.push_note(again.ms, "the last note again, times", again.times);
+        }
+    }
+    /// Writes down the notes only counted so far.
+    fn settle(&mut self) {
+        let again = self.notes.settle();
+        self.push_again(again);
     }
     fn push(&mut self, b: u8) {
         self.buf[self.head] = b;
@@ -128,6 +149,7 @@ impl log::Log for Sink {
         let ms = Instant::now().as_millis();
         RING.lock(|ring| {
             let mut ring = ring.borrow_mut();
+            ring.settle();
             let _ = writeln!(ring, "{ms}ms {}", line.as_str());
         });
     }
@@ -138,16 +160,14 @@ impl log::Log for Sink {
 #[cfg(feature = "usb-log")]
 static SINK: Sink = Sink;
 
-pub fn note(what: &str, value: u32) {
+pub fn note(what: &'static str, value: u32) {
     let ms = Instant::now().as_millis();
     RING.lock(|ring| {
         let mut ring = ring.borrow_mut();
-        ring.push_decimal(ms);
-        ring.push_str("ms NOTE: ");
-        ring.push_str(what);
-        ring.push(b' ');
-        ring.push_decimal(u64::from(value));
-        ring.push(b'\n');
+        if let Noted::Written(again) = ring.notes.note(ms, what, value) {
+            ring.push_again(again);
+            ring.push_note(ms, what, value);
+        }
     });
 }
 
@@ -168,7 +188,8 @@ pub async fn dump(uart: Uart) {
         uart.write_line("[usblog] this image's notes only (embassy-usb's own lines need a `usb-log` build), oldest first:");
     }
     let (start, len) = RING.lock(|ring| {
-        let ring = ring.borrow();
+        let mut ring = ring.borrow_mut();
+        ring.settle();
         if ring.wrapped {
             (ring.head, SIZE)
         } else {

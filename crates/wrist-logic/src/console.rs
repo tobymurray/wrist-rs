@@ -51,6 +51,122 @@ impl Outlet {
     }
 }
 
+/// How long a host may leave a link addressed and never configured before the link is rebuilt.
+const UNCONFIGURED_MS: u32 = 5_000;
+/// How many times that wait doubles.
+const UNCONFIGURED_DOUBLINGS: u32 = 4;
+
+/// Whether a host has addressed the link and left it unconfigured, for how long, and how many
+/// links in a row were rebuilt for that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unconfigured {
+    waiting: bool,
+    waited_ms: u32,
+    rebuilds: u32,
+}
+
+impl Unconfigured {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { waiting: false, waited_ms: 0, rebuilds: 0 }
+    }
+
+    /// A link is built, which no host has reset yet.
+    pub fn built(&mut self) {
+        self.waiting = false;
+        self.waited_ms = 0;
+    }
+
+    pub fn reset(&mut self) {
+        self.waiting = false;
+    }
+
+    /// The host gave the link `addr`; `configured` if it had a configuration already.
+    pub fn addressed(&mut self, addr: u8, configured: bool) {
+        self.waiting = addr != 0 && !configured;
+    }
+
+    /// A host that takes the configuration away again means to.
+    pub fn configured(&mut self, configured: bool) {
+        self.waiting = false;
+        if configured {
+            self.rebuilds = 0;
+        }
+    }
+
+    /// The next host is not held to the links the last one left unconfigured.
+    pub fn cable_out(&mut self) {
+        self.rebuilds = 0;
+    }
+
+    /// A look at the link, `ms` after the last. How long its host has left it addressed and
+    /// unconfigured, if that is long enough to rebuild it: each rebuild in a row that no
+    /// configuration followed doubles the wait.
+    pub fn waited(&mut self, ms: u32) -> Option<u32> {
+        if !self.waiting {
+            self.waited_ms = 0;
+            return None;
+        }
+        self.waited_ms = self.waited_ms.saturating_add(ms);
+        if self.waited_ms < UNCONFIGURED_MS << self.rebuilds.min(UNCONFIGURED_DOUBLINGS) {
+            return None;
+        }
+        self.rebuilds = self.rebuilds.saturating_add(1);
+        Some(self.waited_ms)
+    }
+}
+
+/// A note came again `times` after it was written, last at `ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Again {
+    pub ms: u64,
+    pub times: u32,
+}
+
+/// What a log writes for a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noted {
+    /// Nothing: it is the last note again, and is counted.
+    Counted,
+    /// The note, after the count owed for the one before it.
+    Written(Option<Again>),
+}
+
+/// Counts a note the same as the last in place of writing it again, so one that recurs for hours
+/// leaves the rest of a log alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    last: Option<(&'static str, u32)>,
+    again: u32,
+    again_ms: u64,
+}
+
+impl Notes {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last: None, again: 0, again_ms: 0 }
+    }
+
+    pub fn note(&mut self, ms: u64, what: &'static str, value: u32) -> Noted {
+        if self.last == Some((what, value)) {
+            self.again = self.again.saturating_add(1);
+            self.again_ms = ms;
+            return Noted::Counted;
+        }
+        let owed = self.settle();
+        self.last = Some((what, value));
+        Noted::Written(owed)
+    }
+
+    /// The count not yet written, for a log about to be read or to take another's line. It ends
+    /// the run: the next note is written, so a count always follows the note it counts.
+    pub fn settle(&mut self) -> Option<Again> {
+        self.last = None;
+        let times = core::mem::take(&mut self.again);
+        (times > 0).then_some(Again { ms: self.again_ms, times })
+    }
+}
+
 pub struct Held<const N: usize> {
     buf: [u8; N],
     len: usize,

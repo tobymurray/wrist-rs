@@ -18,7 +18,7 @@ use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
 use wrist_flash::update::Transfer;
 use wrist_flash::vectors::Target;
-use wrist_logic::console::{Cut, Outlet, Sink, Up};
+use wrist_logic::console::{Cut, Outlet, Sink, Unconfigured, Up};
 
 use crate::mmio::{
     modify32, read32, PWR_SVMSR, PWR_VOSR, RCC_AHB2ENR1, RCC_AHB2ENR1_OTGEN, SYSCFG_OTGHSPHYCR, SYSCFG_OTGHSPHYTUNER2,
@@ -156,10 +156,24 @@ const WEDGE_MS: u32 = 500;
 const WEDGE_POLL_MS: u32 = 100;
 
 static REENUMERATED: AtomicBool = AtomicBool::new(false);
+static UNCONFIGURED: Mutex<CriticalSectionRawMutex, RefCell<Unconfigured>> = Mutex::new(RefCell::new(Unconfigured::new()));
+const UNCONFIGURED_WHY: &str = "host left the link addressed and unconfigured for ms";
 
-#[derive(Default)]
+fn unconfigured<R>(f: impl FnOnce(&mut Unconfigured) -> R) -> R {
+    UNCONFIGURED.lock(|u| f(&mut u.borrow_mut()))
+}
+
 struct LinkWatcher {
     configured: bool,
+}
+
+impl LinkWatcher {
+    /// For a link just built, which no host has reset yet.
+    fn new() -> Self {
+        REENUMERATED.store(false, Ordering::Relaxed);
+        unconfigured(Unconfigured::built);
+        Self { configured: false }
+    }
 }
 
 impl Handler for LinkWatcher {
@@ -169,11 +183,18 @@ impl Handler for LinkWatcher {
         }
         self.configured = false;
         HOST_ACTIVE.store(false, Ordering::Relaxed);
+        unconfigured(Unconfigured::reset);
+    }
+
+    fn addressed(&mut self, addr: u8) {
+        // `embassy-usb` takes a new address on a configured link without a word about the configuration.
+        unconfigured(|u| u.addressed(addr, self.configured));
     }
 
     fn configured(&mut self, configured: bool) {
         self.configured = configured;
         HOST_ACTIVE.store(configured, Ordering::Relaxed);
+        unconfigured(|u| u.configured(configured));
         if configured {
             HOST_CONFIGURED.store(true, Ordering::Relaxed);
         }
@@ -285,6 +306,12 @@ pub(crate) fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<
         return Err("the 16 MHz crystal did not start");
     }
     embassy_stm32::rcc::reconfigure(crate::rcc_config(true), rcc);
+    usb_supplies_on(rcc)
+}
+
+/// The `OTG_HS` supplies up over a crystal and PLL1 that run, or the block off again as
+/// [`usb_block_off`] leaves it.
+fn usb_supplies_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
     let ready = unsafe { crate::usb_power_ready() };
     if ready.is_err() {
         usb_block_off(rcc);
@@ -327,25 +354,28 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
     let uart = Uart::best_effort();
     let mut generation: u32 = 0;
     let mut changes = crate::power::changes();
+    // The supplies alone are off, for a link left unconfigured. Read only while `up`.
+    let mut supplies_cut = false;
     if !up {
         crate::power::wait_until_on_battery(&mut changes).await;
     }
     loop {
-        if crate::power::on_battery() && up {
-            usb_block_off(&mut pins.rcc);
-            drive.unplugged();
-            up = false;
+        if crate::power::on_battery() {
+            if up {
+                usb_block_off(&mut pins.rcc);
+                up = false;
+            }
+            cable_out(&mut drive);
         }
         crate::power::wait_while_on_battery(&mut changes).await;
-        if !up {
-            if let Err(why) = usb_block_on(&mut pins.rcc) {
-                uart.write_str("[usb] not restarted: ");
-                uart.write_line(why);
+        if !up || supplies_cut {
+            let on = if up { usb_supplies_on(&mut pins.rcc) } else { usb_block_on(&mut pins.rcc) };
+            supplies_cut = false;
+            up = say_started(uart, up, on);
+            if !up {
                 crate::power::wait_until_on_battery(&mut changes).await;
                 continue;
             }
-            up = true;
-            uart.write_line("[usb] external power: crystal, PLL1 and USB supplies on again");
         }
         let mut driver_config = usb::Config::default();
         driver_config.vbus_detection = false;
@@ -359,8 +389,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         );
         let mut state = State::new();
         let mut drive_state = msc::State::new();
-        let mut watcher = LinkWatcher::default();
-        REENUMERATED.store(false, Ordering::Relaxed);
+        let mut watcher = LinkWatcher::new();
         let mut builder = Builder::new(
             driver,
             device_config(),
@@ -384,7 +413,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
                 pump(tx),
                 listen(rx, flash),
                 select3(
-                    watch_for_wedge(),
+                    watch_for_wedge(shown != drive::Shown::Nothing),
                     unplugged(),
                     drive::run(&mut drive, shown, msc.as_mut(), &mut memory),
                 ),
@@ -395,7 +424,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
                 Either4::Fourth(Either3::First(found)) => found,
                 Either4::Fourth(Either3::Second(())) => {
                     // Here too: the cable may be back before the block is off.
-                    drive.unplugged();
+                    cable_out(&mut drive);
                     ("battery: USB parked", 0)
                 }
                 Either4::Fourth(Either3::Third(shown)) => ("drive", shown as u32),
@@ -409,17 +438,46 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         drop(device);
         BUILT.store(false, Ordering::Relaxed);
         HOST_ACTIVE.store(false, Ordering::Relaxed);
+        // As a cable pulled and put back does to the PHY: a soft disconnect alone may not reach that
+        // host. The clocks stay, since setting them again stops the eMMC's under a transfer.
+        if why == UNCONFIGURED_WHY {
+            unsafe { crate::usb_power_off() };
+            supplies_cut = true;
+        }
         generation += 1;
         usblog::note(why, detail);
-        uart.write_str("[usb] link rebuilt, generation ");
-        uart.write_u32(generation);
-        uart.write_str(": ");
-        uart.write_str(why);
-        uart.write_str(" ");
-        uart.write_u32(detail);
-        uart.write_line("");
+        say_rebuilt(uart, generation, why, detail);
         Timer::after_millis(200).await;
     }
+}
+
+/// Whether the block started, said unless only its supplies had been off.
+fn say_started(uart: Uart, was_up: bool, on: Result<(), &'static str>) -> bool {
+    match on {
+        Err(why) => {
+            uart.write_str("[usb] not restarted: ");
+            uart.write_line(why);
+        }
+        Ok(()) if !was_up => uart.write_line("[usb] external power: crystal, PLL1 and USB supplies on again"),
+        Ok(()) => {}
+    }
+    on.is_ok()
+}
+
+fn say_rebuilt(uart: Uart, generation: u32, why: &str, detail: u32) {
+    uart.write_str("[usb] link rebuilt, generation ");
+    uart.write_u32(generation);
+    uart.write_str(": ");
+    uart.write_str(why);
+    uart.write_str(" ");
+    uart.write_u32(detail);
+    uart.write_line("");
+}
+
+/// What the next host is not held to: the drive shown to the last one, and the links it left unconfigured.
+fn cable_out(drive: &mut wrist_logic::drive::Link<'_>) {
+    drive.unplugged();
+    unconfigured(Unconfigured::cable_out);
 }
 
 async fn unplugged() {
@@ -430,7 +488,7 @@ async fn unplugged() {
 
 /// Resolves with the reason the link needs rebuilding, and a number for the
 /// log.
-async fn watch_for_wedge() -> (&'static str, u32) {
+async fn watch_for_wedge(drive: bool) -> (&'static str, u32) {
     let mut pending_ms: u32 = 0;
     loop {
         Timer::after_millis(u64::from(WEDGE_POLL_MS)).await;
@@ -448,6 +506,11 @@ async fn watch_for_wedge() -> (&'static str, u32) {
         };
         if pending_ms >= WEDGE_MS {
             return ("bus reset unserviced for ms", pending_ms);
+        }
+        // A link with a drive is `drive::run`'s to give up.
+        let waited = if drive { None } else { unconfigured(|u| u.waited(WEDGE_POLL_MS)) };
+        if let Some(ms) = waited {
+            return (UNCONFIGURED_WHY, ms);
         }
     }
 }
