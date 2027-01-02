@@ -935,7 +935,8 @@ class GateScript(unittest.TestCase):
         """The problems found before starting, and what was sent the console: the drive `read`, `refused` or `absent`."""
         g = gate.Gate(argparse.Namespace(port=None))
         sent = []
-        g.log = g.unmount = lambda *a: None
+        g.log = lambda *a: None
+        g.unmount = lambda step, path: sent.append(f'unmount {path}')
         g.cmd = lambda command, *a, **k: sent.append(command) or ''
         g.booted = lambda: ''
         g.phone = phone
@@ -946,9 +947,10 @@ class GateScript(unittest.TestCase):
             return g.preflight(chosen), sent
 
     def test_a_drive_this_program_may_not_read_is_found_before_starting(self):
-        self.assertEqual(self.preflight({25}), ([], ['drive on', 'drive off']))
+        shown = ['drive on', 'unmount /Volumes/WRIST-RS', 'drive off']
+        self.assertEqual(self.preflight({25}), ([], shown))
         problems, sent = self.preflight({25}, drive='refused')
-        self.assertEqual(sent, ['drive on', 'drive off'])
+        self.assertEqual(sent, shown)
         self.assertEqual(len(problems), 1)
         self.assertIn('Removable Volumes', problems[0])
         # A watch with no archive yet shows no drive, and step 24 makes one.
@@ -975,13 +977,35 @@ class GateScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(gate.unreadable(d))
             with mock.patch.object(gate.os, 'listdir', side_effect=PermissionError(1, 'Operation not permitted')):
-                self.assertIn('Removable Volumes', gate.unreadable(d))
+                self.assertRegex(gate.unreadable(d), 'Operation not permitted.*Removable Volumes.*restart the terminal')
         for platform, found, ran in [('darwin', '/usr/bin/caffeinate', 1), ('darwin', None, 0), ('linux', '/usr/bin/caffeinate', 0)]:
             run = mock.Mock()
             with mock.patch.object(gate.sys, 'platform', platform):
                 gate.kept_awake(run, lambda name: found)
-            self.assertEqual(run.call_count, ran)
-        self.assertEqual(run.call_count, 0)
+            self.assertEqual(run.call_args_list, [mock.call([found, '-dims', '-w', str(os.getpid())])] * ran)
+
+    def test_the_gate_does_not_start_with_what_a_later_step_needs_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            candidate = Path(d) / 'candidate'
+            candidate.mkdir()
+            with zipfile.ZipFile(candidate / 'wrist-rs-1.zip', 'w') as z:
+                z.writestr('manifest.json', json.dumps({'build_id': 'abc', 'image_crc32': '0', 'version': '1', 'source_commit': 'c'}))
+            digest = gate.hashlib.sha256((candidate / 'wrist-rs-1.zip').read_bytes()).hexdigest()
+            (candidate / 'SHA256SUMS').write_text(f'{digest}  wrist-rs-1.zip\n')
+            for problems, ended in [(['the drive', 'the phone'], 'not started:\n  - the drive\n  - the phone'),
+                                    ([], 'check out the candidate\'s commit first')]:
+                g = gate.Gate(argparse.Namespace(candidate=candidate, out=Path(d) / f'out{len(problems)}', round_trip=False, ota=None, port=None))
+                g.start = lambda out, g=g: (setattr(g, 'out', out), out.mkdir())
+                g.log = lambda text: None
+                g.prompt = lambda text: 'y'
+                g.preflight = mock.Mock(return_value=problems)
+                build_id = mock.Mock(return_value='another')
+                with mock.patch.object(gate.wrist_port, 'find', lambda port: None), mock.patch.object(gate.firmware_build, 'build_id', build_id), \
+                        self.assertRaises(SystemExit) as stopped:
+                    g.prepare({4, 25})
+                self.assertEqual(stopped.exception.code, ended)
+                g.preflight.assert_called_once_with({4, 25})
+                self.assertEqual(build_id.call_count, 0 if problems else 1)
 
     def test_step_25_fails_without_the_drive(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.time, 'sleep'):
@@ -1665,6 +1689,7 @@ class GateScript(unittest.TestCase):
 
         class Stopped(gate.Gate):
             def prepare(self, chosen):
+                order.append(('prepare', self.phone))
                 self.round_trip = False
 
             def log(self, text):
@@ -1675,11 +1700,15 @@ class GateScript(unittest.TestCase):
                     self.phone.set_bluetooth(False, wait=0)
                 raise KeyboardInterrupt
 
+        order = []
         for flags, switched in [([], True), (['--no-phone'], False)]:
             sent.clear()
-            with mock.patch.object(gate, 'Gate', Stopped), mock.patch.multiple(gate, phone_on_adb=lambda: phone, kept_awake=lambda: None), \
+            order.clear()
+            with mock.patch.object(gate, 'Gate', Stopped), mock.patch.multiple(gate, phone_on_adb=lambda: phone, kept_awake=lambda: order.append('awake')), \
                     mock.patch.object(sys, 'argv', ['gate.py', 'candidate', '--steps', '5', *flags]):
                 self.assertRaises(KeyboardInterrupt, gate.main)
+            # What is found before starting is found of the phone the run will use.
+            self.assertEqual(order, ['awake', ('prepare', phone if switched else None)])
             self.assertEqual(bool(sent), switched)
             self.assertIs(phone.bluetooth(), True)
 
