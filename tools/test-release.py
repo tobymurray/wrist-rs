@@ -105,7 +105,8 @@ class Packaging(unittest.TestCase):
                  'wrist-rs-1.2.3.ota': r.make_ota.pack(image, KEY, IV, (1, 2, 3)) if ota is None else ota,
                  **{n: b'x' for n in ['START-HERE.md', 'LICENSE', 'NOTICES.md', 'RELEASE-NOTES.md', *extra]},
                  **{'tools/' + n: b'x' for n in r.PACKAGED_TOOLS},
-                 **{f'licenses/app/incised-text-0.1.0/Fonts/{f}': b'x' for f in r.FONT_LICENSES}}
+                 **{f'licenses/app/incised-text-0.1.0/Fonts/{f}': b'x' for f in r.FONT_LICENSES},
+                 'licenses/app/wrist-imu-0.0.0/LICENSE-BOSCH': b'x'}
         for name, data in files.items():
             (tree/name).parent.mkdir(parents=True, exist_ok=True)
             (tree/name).write_bytes(data)
@@ -175,6 +176,13 @@ class Packaging(unittest.TestCase):
             shipped = [p.as_posix() for p in r.package_licenses(base)]
             for font in r.FONT_LICENSES:
                 self.assertIn('Fonts/' + font, shipped)
+
+    def test_the_image_ships_the_imu_configuration_licence(self):
+        metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--format-version=1'],
+                                                      cwd=r.ROOT/'apps/standalone-boot'))
+        imu = [p for p in metadata['packages'] if p['name'] == 'wrist-imu']
+        self.assertEqual(len(imu), 1)
+        self.assertIn('LICENSE-BOSCH', [p.as_posix() for p in r.package_licenses(Path(imu[0]['manifest_path']).parent)])
 
     def test_tag_matches_app_versions(self):
         r.require_app_versions(r.app_version((r.ROOT/'apps/standalone-boot/Cargo.toml').read_text()))

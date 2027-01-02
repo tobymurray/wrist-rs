@@ -8,3 +8,4 @@
 /_site/
 /site/simulator/*/Cargo.lock
 __pycache__/
+!crates/wrist-imu/bosch/bmi270_config.bin

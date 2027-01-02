@@ -18,6 +18,8 @@ ALLOWED = {
     'standalone_boot::alarm::WAKE_TEST_LATE',
     'standalone_boot::ble::SENSOR',
     'standalone_boot::glass::STRESS_EVERY_MS',
+    'standalone_boot::imu::ACTIVITY',
+    'standalone_boot::imu::FOUND',
     'standalone_boot::panel_dma::EDGE',
     'standalone_boot::panel_dma::HALF',
     'standalone_boot::power::MASK',

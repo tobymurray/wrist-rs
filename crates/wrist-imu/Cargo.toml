@@ -1,0 +1,14 @@
+[package]
+name = "wrist-imu"
+version = "0.0.0"
+edition.workspace = true
+# Bosch's configuration image is BSD-3-Clause (LICENSE-BOSCH), so this stays a crate of its own.
+license = "AGPL-3.0-or-later AND BSD-3-Clause"
+publish.workspace = true
+description = "The BMI270's registers, its configuration upload, and its step counter"
+
+[dev-dependencies]
+wrist-flash.path = "../wrist-flash"
+
+[lints]
+workspace = true

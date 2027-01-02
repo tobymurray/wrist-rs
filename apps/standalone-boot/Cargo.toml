@@ -33,6 +33,7 @@ wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2" }
 wrist-sync-proto = { path = "../../crates/wrist-sync-proto" }
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-display = { path = "../../crates/wrist-display" }
+wrist-imu = { path = "../../crates/wrist-imu" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 wrist-settings = { path = "../../crates/wrist-settings" }
 wrist-workout = { path = "../../crates/wrist-workout" }

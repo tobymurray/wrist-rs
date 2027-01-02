@@ -59,6 +59,7 @@ tasks! {
     console
     ble
     phone_files
+    imu
 }
 
 /// A task's place in the [`Book`].
