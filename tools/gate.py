@@ -1216,7 +1216,11 @@ class Gate:
     def step9(self):
         self.radio_left_off(9)
         self.before = self.cmd('power', 3)
-        self.do(9, 'unplug the cable and leave the watch at least ten minutes (an hour or a night is better)')
+        now = time.time()
+        # The minute the ten are up in, rounded up: a watch plugged in at its start has had nine and some.
+        clock, until = (time.strftime('%H:%M', time.localtime(at)) for at in (now, now + 659))
+        self.do(9, f'unplug the cable and leave the watch at least ten minutes (an hour or a night is better): it is {clock}, '
+                   f'so until {until} or later')
         self.ask(9, 'the face kept time, and a short press lit it?')
 
     def step10(self):

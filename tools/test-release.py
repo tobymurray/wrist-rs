@@ -1940,6 +1940,19 @@ class GateScript(unittest.TestCase):
         presses, failed = self.run_radio(lambda g: g.step23)
         self.assertEqual((presses, failed), (to_page, ['`press` has the Bluetooth page up, its row reading turn off (read turn on, over now off)']))
 
+    def test_step_9_says_the_time_and_when_ten_minutes_are_up(self):
+        g = gate.Gate(argparse.Namespace())
+        asked = []
+        g.do = g.ask = lambda step, what: asked.append(what)
+        g.check = lambda step, ok, what: ok
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        for second, until in [(0, '14:40'), (1, '14:41'), (59, '14:41')]:
+            asked.clear()
+            at = time.mktime((2027, 1, 2, 14, 30, second, 0, 0, -1))
+            with mock.patch.object(gate.time, 'time', lambda: at):
+                g.step9()
+            self.assertIn(f'it is 14:30, so until {until} or later', asked[0])
+
     def test_a_failed_update_is_no_install(self):
         g = gate.Gate(argparse.Namespace())
         g.log = lambda text: None
