@@ -446,6 +446,17 @@ fn a_reset_and_a_new_address_between_two_looks_leave_the_wait_running() {
 }
 
 #[test]
+fn any_address_waits_and_the_wait_is_the_time_between_looks() {
+    for addr in 1..=127 {
+        let mut link = Unconfigured::new();
+        link.built();
+        link.addressed(addr, false);
+        assert_eq!((0..49).find_map(|_| link.waited(100)), None, "{addr}");
+        assert_eq!(link.waited(100), Some(5_000), "{addr}");
+    }
+}
+
+#[test]
 fn a_host_reading_slowly_never_counts_as_stopped() {
     let mut outlet = Outlet::new();
     let mut now = 0;
