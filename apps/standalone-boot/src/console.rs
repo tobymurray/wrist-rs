@@ -433,8 +433,7 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         drop(device);
         BUILT.store(false, Ordering::Relaxed);
         HOST_ACTIVE.store(false, Ordering::Relaxed);
-        // As a cable pulled and put back does: the one such link seen had a control endpoint
-        // that answered nothing, with its PHY clock stopped, until the block had been off.
+        // As a cable pulled and put back does: a soft disconnect alone may not reach that host.
         if why == UNCONFIGURED_WHY {
             usb_block_off(&mut pins.rcc);
             up = false;
