@@ -114,9 +114,9 @@ async def transfer(client, con, path, chunk_pace, chunk_max=VALUE_LEN):
         print("-- the watch did not open a transfer", flush=True)
         return False
     t0 = time.time()
+    tenth = 0
     # Writes with response: each chunk is acknowledged before the next, so the watch's event
     # queue is never outrun.
-    tenth = 0
     for i in range(0, len(image), chunk):
         since = len(con.lines)
         await client.write_gatt_char(RX, image[i:i + chunk], response=True)
