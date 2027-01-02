@@ -306,6 +306,12 @@ pub(crate) fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<
         return Err("the 16 MHz crystal did not start");
     }
     embassy_stm32::rcc::reconfigure(crate::rcc_config(true), rcc);
+    usb_supplies_on(rcc)
+}
+
+/// The `OTG_HS` supplies up over a crystal and PLL1 that run, or the block off again as
+/// [`usb_block_off`] leaves it.
+fn usb_supplies_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
     let ready = unsafe { crate::usb_power_ready() };
     if ready.is_err() {
         usb_block_off(rcc);
@@ -348,6 +354,8 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
     let uart = Uart::best_effort();
     let mut generation: u32 = 0;
     let mut changes = crate::power::changes();
+    // The supplies alone are off, for a link left unconfigured. Read only while `up`.
+    let mut supplies_cut = false;
     if !up {
         crate::power::wait_until_on_battery(&mut changes).await;
     }
@@ -357,19 +365,17 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
                 usb_block_off(&mut pins.rcc);
                 up = false;
             }
-            // The block may be off already, for a link left unconfigured.
             cable_out(&mut drive);
         }
         crate::power::wait_while_on_battery(&mut changes).await;
-        if !up {
-            if let Err(why) = usb_block_on(&mut pins.rcc) {
-                uart.write_str("[usb] not restarted: ");
-                uart.write_line(why);
+        if !up || supplies_cut {
+            let on = if up { usb_supplies_on(&mut pins.rcc) } else { usb_block_on(&mut pins.rcc) };
+            supplies_cut = false;
+            up = say_started(uart, up, on);
+            if !up {
                 crate::power::wait_until_on_battery(&mut changes).await;
                 continue;
             }
-            up = true;
-            uart.write_line("[usb] external power: crystal, PLL1 and USB supplies on again");
         }
         let mut driver_config = usb::Config::default();
         driver_config.vbus_detection = false;
@@ -432,16 +438,30 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         drop(device);
         BUILT.store(false, Ordering::Relaxed);
         HOST_ACTIVE.store(false, Ordering::Relaxed);
-        // As a cable pulled and put back does: a soft disconnect alone may not reach that host.
+        // As a cable pulled and put back does to the PHY: a soft disconnect alone may not reach that
+        // host. The clocks stay, since setting them again stops the eMMC's under a transfer.
         if why == UNCONFIGURED_WHY {
-            usb_block_off(&mut pins.rcc);
-            up = false;
+            unsafe { crate::usb_power_off() };
+            supplies_cut = true;
         }
         generation += 1;
         usblog::note(why, detail);
         say_rebuilt(uart, generation, why, detail);
         Timer::after_millis(200).await;
     }
+}
+
+/// Whether the block started, said unless only its supplies had been off.
+fn say_started(uart: Uart, was_up: bool, on: Result<(), &'static str>) -> bool {
+    match on {
+        Err(why) => {
+            uart.write_str("[usb] not restarted: ");
+            uart.write_line(why);
+        }
+        Ok(()) if !was_up => uart.write_line("[usb] external power: crystal, PLL1 and USB supplies on again"),
+        Ok(()) => {}
+    }
+    on.is_ok()
 }
 
 fn say_rebuilt(uart: Uart, generation: u32, why: &str, detail: u32) {
