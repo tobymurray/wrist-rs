@@ -245,6 +245,19 @@ def radio_row(text):
     return words[at], ''.join(words[at + 1:at + 2])
 
 
+def seen(text):
+    """What `page`'s answer read, for a check's record: the radio row, or the page up and its words."""
+    if row := radio_row(text):
+        return f'{row[0]}, over {row[1] or "nothing"}'
+    page, words = glass(text)
+    return f'the {page} page, reading {", ".join(words) or "nothing"}' if page else 'no answer to `page`'
+
+
+def said(text):
+    """The last the console said of a press, in its answer."""
+    return next((l for l in reversed(text.splitlines()) if l.startswith(('[button]', '[alarm]', '[page]'))), 'no answer')
+
+
 # From the face, by the console's `press`: each button, and the `[page]` line its move logs.
 TO_BLUETOOTH = [('up', 'utilities'), ('down', 'utilities, on bluetooth'), ('select', 'bluetooth, on ')]
 
@@ -1375,37 +1388,42 @@ class Gate:
             self.alone = True
 
     def row_read(self, want, timeout):
-        """The radio row `page` reads, once `want` is true of it or `timeout` s have passed."""
+        """`page`'s answer, once `want` is true of the radio row it reads or `timeout` s have passed."""
         end = time.time() + timeout
-        while not want(row := radio_row(self.cmd('page', 2, until='[glass] frames', then=0.2))) and time.time() < end:
+        while not want(radio_row(text := self.cmd('page', 2, until='[glass] frames', then=0.2))) and time.time() < end:
             time.sleep(1)
-        return row
+        return text
 
     def radio_select(self, step, reads, becomes, over):
         """Select on the Bluetooth page's radio row, by the console's `press`: the page opened from
-        the face unless that row is up, Select given only with the row reading `reads`, and the row
-        then reading `becomes` over one of `over`. Step 8 proves the buttons themselves."""
-        def read(row):
-            return 'another page or row' if row is None else f'{row[0]}, over {row[1] or "nothing"}'
-        if self.row_read(bool, 0) is None:
-            # A held Back is the face from any page, and logs no move from the face itself.
-            self.cmd('press back long', 1)
-            for button, page in TO_BLUETOOTH:
-                moved = self.cmd(f'press {button}', 3, until=f'[page] {page}', then=0.2)
-                # A press that did not land leaves the next to another page.
-                if f'[page] {page}' not in moved:
-                    break
-            else:
-                # A pairing key in trouble opens the page on the pairing row.
-                if '[page] bluetooth, on pairing' in moved:
-                    self.cmd('press up', 3, until='[page] bluetooth, on radio', then=0.2)
-        row = self.row_read(bool, 5)
-        if not self.check(step, row is not None and row[0] == reads, f'`press` has the Bluetooth page up, its row reading {reads} (read {read(row)})'):
+        the face, so that its wait is a whole one, Select given only with the row reading `reads`,
+        and the row then reading `becomes` over one of `over`. A check that fails says what `page`
+        read, and what the console said of the press before it. Step 8 proves the buttons themselves."""
+        lost = ''
+        # A held Back is the face from any page, and logs no move from the face itself.
+        self.cmd('press back long', 1)
+        for button, page in TO_BLUETOOTH:
+            moved = self.cmd(f'press {button}', 3, until=f'[page] {page}', then=0.2)
+            # A press that did not land leaves the next to another page.
+            if f'[page] {page}' not in moved:
+                lost = f'; `press {button}`: {said(moved)}'
+                break
+        else:
+            # A pairing key in trouble opens the page on the pairing row.
+            if '[page] bluetooth, on pairing' in moved:
+                self.cmd('press up', 3, until='[page] bluetooth, on radio', then=0.2)
+        text = self.row_read(bool, 5)
+        row = radio_row(text)
+        if not self.check(step, row is not None and row[0] == reads, f'`press` has the Bluetooth page up, its row reading {reads} (read {seen(text)}{lost})'):
             return False
-        self.cmd('press select', 3, until='[button] injected short press Select', then=0.2)
-        row = self.row_read(lambda row: row is not None and row[0] == becomes and row[1] in over, 30)
-        return self.check(step, row is not None and row[0] == becomes and row[1] in over,
-                          f'after `press select` the row reads {becomes}, over {" or ".join(over)} (read {read(row)})')
+        pressed = self.cmd('press select', 3, until='[button] injected short press Select', then=0.2)
+
+        def turned(row):
+            return row is not None and row[0] == becomes and row[1] in over
+        text = self.row_read(turned, 30)
+        ok = turned(radio_row(text))
+        return self.check(step, ok, f'after `press select` the row reads {becomes}, over {" or ".join(over)} '
+                                    f'(read {seen(text)}{"" if ok else f"; `press select`: {said(pressed)}"})')
 
     def step19(self):
         self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')

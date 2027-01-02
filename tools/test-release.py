@@ -1802,6 +1802,22 @@ class GateScript(unittest.TestCase):
             self.assertIsNone(gate.radio_row(self.GLASS.format(page, *words)), words)
         self.assertEqual((gate.glass('[glass] page face\n[glass] nothing sent to the panel yet'), gate.radio_row('')), (('face', []), None))
 
+    def test_a_failed_radio_check_records_what_page_read_and_what_the_press_got(self):
+        self.assertEqual(gate.seen(self.GLASS.format('bluetooth', 'Bluetooth', '\ue001', 'turn on', 'now off', 'pair a phone')), 'turn on, over now off')
+        # A row drawn another way is shown as read, not taken for a page the presses missed.
+        self.assertEqual(gate.seen(self.GLASS.format('bluetooth', 'Bluetooth', '\ue001', 'pair a phone', '2 paired', 'turn off')),
+                         'the bluetooth page, reading Bluetooth, pair a phone, 2 paired, turn off')
+        self.assertEqual(gate.seen(self.GLASS.format('utilities', 'Utilities', 'Bluetooth', 'now off', 'alarm', 'settings')),
+                         'the utilities page, reading Utilities, Bluetooth, now off, alarm, settings')
+        self.assertEqual(gate.seen('[glass] page face\n[glass] nothing sent to the panel yet'), 'the face page, reading nothing')
+        self.assertEqual(gate.seen('\n[gate.py] the console closed: gone\n'), 'no answer to `page`')
+        dropped = '[button] injected short press Select: face lit for 3 s\n[button] the page changed under it: nothing done\n[power] 81%'
+        self.assertEqual(gate.said(dropped), '[button] the page changed under it: nothing done')
+        self.assertEqual(gate.said('[alarm] dismissed by an injected short press Up after 2 s; face lit for 3 s, page unchanged'),
+                         '[alarm] dismissed by an injected short press Up after 2 s; face lit for 3 s, page unchanged')
+        self.assertEqual(gate.said('[button] injected short press Select: face lit for 3 s\n[page] sports'), '[page] sports')
+        self.assertEqual(gate.said(''), 'no answer')
+
     def watch(self, lands=lambda button: True, switches=True, follows=True, page='face', radio=False, marked='radio', linked='no phone'):
         """A gate on a stand-in console with the pages the Bluetooth page is reached by, as
         (the gate, what it was sent, its failed checks): `lands` says whether a press moves, and
@@ -1829,7 +1845,7 @@ class GateScript(unittest.TestCase):
             elif move := moves.get((at['page'], button)):
                 at['page'], at['row'] = move
                 return f'[button] injected short press {button.title()}: face lit for 3 s\n[page] {move[0]}, on {move[1]}'
-            return f'[button] injected {text.removeprefix("press ")}'
+            return f'[button] injected {"long press Back" if text.endswith("long") else f"short press {button.title()}: face lit for 3 s"}'
 
         g = gate.Gate(argparse.Namespace())
         g.alone = True
@@ -1864,7 +1880,9 @@ class GateScript(unittest.TestCase):
         for lost in ('up', 'down', 'select'):
             presses, failed = self.run_radio(lambda g: g.step19, lands=lambda button: button != lost)
             self.assertEqual(presses, to_page[:to_page.index(f'press {lost}') + 1])
-            self.assertEqual(failed, [opened.format('another page or row'), 'advertising', 'still advertising after a restart'])
+            page = 'face' if lost == 'up' else 'utilities'
+            read = f'the {page} page, reading 16, 27; `press {lost}`: [button] the page changed under it: nothing done'
+            self.assertEqual(failed, [opened.format(read), 'advertising', 'still advertising after a restart'])
         # A radio found on is left on.
         presses, failed = self.run_radio(lambda g: g.step19, radio=True)
         self.assertEqual((presses, failed), (to_page, ['the radio is off, as it was left', opened.format('turn off, over no phone')]))
@@ -1873,7 +1891,7 @@ class GateScript(unittest.TestCase):
         self.assertEqual((presses, failed), ([*to_page, 'press up', 'press select'], []))
 
     def test_step_19_fails_when_the_row_or_the_radio_does_not_follow_select(self):
-        row = 'after `press select` the row reads turn off, over no phone or phone linked (read {})'
+        row = 'after `press select` the row reads turn off, over no phone or phone linked (read {}; `press select`: [button] injected short press Select: face lit for 3 s)'
         presses, failed = self.run_radio(lambda g: g.step19, switches=False)
         self.assertEqual(failed, [row.format('turn on, over now off')])
         self.assertEqual(presses.count('press select'), 2)
@@ -1886,13 +1904,15 @@ class GateScript(unittest.TestCase):
     def test_step_23_turns_the_radio_off_by_the_console_s_presses(self):
         to_page = ['press back long', 'press up', 'press down', 'press select']
         self.assertEqual(self.run_radio(lambda g: g.step23, radio=True), ([*to_page, 'press select'], []))
-        # The page left up on its radio row is not opened again.
-        self.assertEqual(self.run_radio(lambda g: g.step23, radio=True, page='bluetooth'), (['press select'], []))
+        # A page left up is opened again, for a whole wait before Select.
+        self.assertEqual(self.run_radio(lambda g: g.step23, radio=True, page='bluetooth'), ([*to_page, 'press select'], []))
         self.assertEqual(self.run_radio(lambda g: g.step23, radio=True, page='bluetooth', marked='pairing'), ([*to_page, 'press up', 'press select'], []))
         presses, failed = self.run_radio(lambda g: g.step23, radio=True, lands=lambda button: button != 'down')
-        self.assertEqual((presses, failed), (to_page[:3], ['`press` has the Bluetooth page up, its row reading turn off (read another page or row)', 'the radio is off']))
+        self.assertEqual((presses, failed), (to_page[:3], ['`press` has the Bluetooth page up, its row reading turn off (read the utilities page, reading 16, 27; '
+                                                         '`press down`: [button] the page changed under it: nothing done)', 'the radio is off']))
         presses, failed = self.run_radio(lambda g: g.step23, radio=True, switches=False)
-        self.assertEqual(failed, ['after `press select` the row reads turn on, over now off (read turn off, over no phone)'])
+        self.assertEqual(failed, ['after `press select` the row reads turn on, over now off (read turn off, over no phone; '
+                                  '`press select`: [button] injected short press Select: face lit for 3 s)'])
         presses, failed = self.run_radio(lambda g: g.step23, radio=True, follows=False)
         self.assertEqual(failed, ['the radio is off'])
         # A radio found off is not turned on.

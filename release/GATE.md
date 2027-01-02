@@ -167,13 +167,14 @@ first takes it from this computer. Step 22 and section G have the phone connecte
 on `adb`, `gate.py` turns that phone's Bluetooth off and on itself, asks when the phone does not
 take it, and leaves it at the end as it found it, or says that it could not; `--no-phone` leaves the phone to you.
 
-19. `cmd ble` reads `off (chip asleep)`, as the radio was left. Unless `cmd page` already reads
-    `[glass] page bluetooth` and, first under `Bluetooth`, the radio's row, `turn on` or `turn off`:
-    from the face (`cmd "press back long"`), Up, Down and Select open the Bluetooth page, by the
+19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face
+    (`cmd "press back long"`, even with the page up: its minute without a press then starts whole),
+    Up, Down and Select open the Bluetooth page, by the
     buttons or `cmd "press up"`, `cmd "press down"` and `cmd "press select"`, which log `[page]
     utilities, on` its first row, `[page] utilities, on bluetooth` and `[page] bluetooth, on radio`;
     after `[page] bluetooth, on pairing` instead, which a pairing key in trouble gives, Up
-    (`cmd "press up"`) marks the radio's row. `cmd page` then reads that row, within 5 s, as `turn on`.
+    (`cmd "press up"`) marks the radio's row. `cmd page` then reads `[glass] page bluetooth` and, first
+    under `Bluetooth`, that row, within 5 s, as `turn on`.
     Select on it, only then: within 30 s `cmd page` reads the row `turn off`, over
     `no phone`, or `phone linked` when a bonded computer nearby reconnects at once (BlueZ
     does), and `cmd ble` reads `advertising as UNA` (`advertising as UNA to bonded centrals` on
