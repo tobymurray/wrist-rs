@@ -473,10 +473,21 @@ fn a_count_is_written_once() {
     let mut notes = Notes::new();
     assert_eq!(notes.settle(), None);
     notes.note(1, "a", 0);
-    assert_eq!(notes.settle(), None);
     notes.note(2, "a", 0);
     assert_eq!(notes.settle(), Some(Again { ms: 2, times: 1 }));
     assert_eq!(notes.settle(), None);
+}
+
+#[test]
+fn a_count_written_ends_the_run_and_the_note_is_written_when_it_next_comes() {
+    let mut notes = Notes::new();
+    notes.note(1, "a", 0);
+    notes.note(2, "a", 0);
+    assert_eq!(notes.settle(), Some(Again { ms: 2, times: 1 }));
+    assert_eq!(notes.note(3, "a", 0), Noted::Written(None));
+    assert_eq!(notes.settle(), None);
+    assert_eq!(notes.note(4, "a", 0), Noted::Written(None), "with nothing counted too");
+    assert_eq!(notes.note(5, "a", 0), Noted::Counted);
 }
 
 #[test]

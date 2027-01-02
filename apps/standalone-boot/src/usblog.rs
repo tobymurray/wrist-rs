@@ -149,6 +149,7 @@ impl log::Log for Sink {
         let ms = Instant::now().as_millis();
         RING.lock(|ring| {
             let mut ring = ring.borrow_mut();
+            ring.settle();
             let _ = writeln!(ring, "{ms}ms {}", line.as_str());
         });
     }

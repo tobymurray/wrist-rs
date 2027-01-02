@@ -158,8 +158,10 @@ impl Notes {
         Noted::Written(owed)
     }
 
-    /// The count not yet written, for a log about to be read.
+    /// The count not yet written, for a log about to be read or to take another's line. It ends
+    /// the run: the next note is written, so a count always follows the note it counts.
     pub fn settle(&mut self) -> Option<Again> {
+        self.last = None;
         let times = core::mem::take(&mut self.again);
         (times > 0).then_some(Again { ms: self.again_ms, times })
     }
