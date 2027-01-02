@@ -8,6 +8,7 @@ use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
+use wrist_logic::console::{Again, Noted, Notes};
 
 use crate::uart::Uart;
 
@@ -17,10 +18,7 @@ struct Ring {
     buf: [u8; SIZE],
     head: usize,
     wrapped: bool,
-    /// The last note, how many times it has come again since, and when it last did.
-    last: Option<(&'static str, u32)>,
-    again: u32,
-    again_ms: u64,
+    notes: Notes,
 }
 
 impl Ring {
@@ -29,9 +27,7 @@ impl Ring {
             buf: [0; SIZE],
             head: 0,
             wrapped: false,
-            last: None,
-            again: 0,
-            again_ms: 0,
+            notes: Notes::new(),
         }
     }
     fn push_note(&mut self, ms: u64, what: &str, value: u32) {
@@ -42,12 +38,15 @@ impl Ring {
         self.push_decimal(u64::from(value));
         self.push(b'\n');
     }
+    fn push_again(&mut self, again: Option<Again>) {
+        if let Some(again) = again {
+            self.push_note(again.ms, "the last note again, times", again.times);
+        }
+    }
     /// Writes down the notes only counted so far.
     fn settle(&mut self) {
-        if self.again > 0 {
-            self.push_note(self.again_ms, "the last note again, times", self.again);
-            self.again = 0;
-        }
+        let again = self.notes.settle();
+        self.push_again(again);
     }
     fn push(&mut self, b: u8) {
         self.buf[self.head] = b;
@@ -160,20 +159,14 @@ impl log::Log for Sink {
 #[cfg(feature = "usb-log")]
 static SINK: Sink = Sink;
 
-/// A note the same as the last is counted and not written again, so one that recurs for hours leaves
-/// the rest of the ring alone.
 pub fn note(what: &'static str, value: u32) {
     let ms = Instant::now().as_millis();
     RING.lock(|ring| {
         let mut ring = ring.borrow_mut();
-        if ring.last == Some((what, value)) {
-            ring.again += 1;
-            ring.again_ms = ms;
-            return;
+        if let Noted::Written(again) = ring.notes.note(ms, what, value) {
+            ring.push_again(again);
+            ring.push_note(ms, what, value);
         }
-        ring.settle();
-        ring.last = Some((what, value));
-        ring.push_note(ms, what, value);
     });
 }
 

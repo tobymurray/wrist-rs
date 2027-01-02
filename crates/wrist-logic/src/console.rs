@@ -116,6 +116,55 @@ impl Unconfigured {
     }
 }
 
+/// A note came again `times` after it was written, last at `ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Again {
+    pub ms: u64,
+    pub times: u32,
+}
+
+/// What a log writes for a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noted {
+    /// Nothing: it is the last note again, and is counted.
+    Counted,
+    /// The note, after the count owed for the one before it.
+    Written(Option<Again>),
+}
+
+/// Counts a note the same as the last in place of writing it again, so one that recurs for hours
+/// leaves the rest of a log alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    last: Option<(&'static str, u32)>,
+    again: u32,
+    again_ms: u64,
+}
+
+impl Notes {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last: None, again: 0, again_ms: 0 }
+    }
+
+    pub fn note(&mut self, ms: u64, what: &'static str, value: u32) -> Noted {
+        if self.last == Some((what, value)) {
+            self.again = self.again.saturating_add(1);
+            self.again_ms = ms;
+            return Noted::Counted;
+        }
+        let owed = self.settle();
+        self.last = Some((what, value));
+        Noted::Written(owed)
+    }
+
+    /// The count not yet written, for a log about to be read.
+    pub fn settle(&mut self) -> Option<Again> {
+        let times = core::mem::take(&mut self.again);
+        (times > 0).then_some(Again { ms: self.again_ms, times })
+    }
+}
+
 pub struct Held<const N: usize> {
     buf: [u8; N],
     len: usize,

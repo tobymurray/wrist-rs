@@ -1,5 +1,6 @@
 use wrist_logic::console::{
-    after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Unconfigured, Up, HEADROOM, SKIP_MAX, STALL_MS,
+    after, room, since, Again, Heartbeat, Held, Log, Noted, Notes, Outlet, Piece, Read, Replay, Unconfigured, Up, HEADROOM, SKIP_MAX,
+    STALL_MS,
 };
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
@@ -454,6 +455,28 @@ fn any_address_waits_and_the_wait_is_the_time_between_looks() {
         assert_eq!((0..49).find_map(|_| link.waited(100)), None, "{addr}");
         assert_eq!(link.waited(100), Some(5_000), "{addr}");
     }
+}
+
+#[test]
+fn a_note_the_same_as_the_last_is_counted_and_the_count_written_before_the_next() {
+    let mut notes = Notes::new();
+    assert_eq!(notes.note(1, "a", 0), Noted::Written(None));
+    assert_eq!(notes.note(2, "a", 0), Noted::Counted);
+    assert_eq!(notes.note(3, "a", 0), Noted::Counted);
+    assert_eq!(notes.note(4, "b", 0), Noted::Written(Some(Again { ms: 3, times: 2 })));
+    assert_eq!(notes.note(5, "b", 1), Noted::Written(None), "another value");
+    assert_eq!(notes.note(6, "a", 1), Noted::Written(None), "another text");
+}
+
+#[test]
+fn a_count_is_written_once() {
+    let mut notes = Notes::new();
+    assert_eq!(notes.settle(), None);
+    notes.note(1, "a", 0);
+    assert_eq!(notes.settle(), None);
+    notes.note(2, "a", 0);
+    assert_eq!(notes.settle(), Some(Again { ms: 2, times: 1 }));
+    assert_eq!(notes.settle(), None);
 }
 
 #[test]
