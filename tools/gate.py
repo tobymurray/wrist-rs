@@ -107,6 +107,7 @@ READINGS_APART_S = 15
 PHONE_HOLDS_S = 60
 # Step 27, with a phone on adb: how long it has to fetch what the archive holds.
 FETCHES_WITHIN_S = 300
+FETCH_READ_EVERY_S = 10
 WRISTBRIDGE = 'io.github.tobymurray.wristbridge'
 GADGETBRIDGE = 'nodomain.freeyourgadget.gadgetbridge'
 
@@ -448,24 +449,26 @@ class Phone:
 
     def bluetooth(self):
         """Whether the phone's Bluetooth is on, or None when it does not say."""
-        return {'1': True, '0': False}.get((self.sh('settings', 'get', 'global', 'bluetooth_on') or '').strip())
+        # 2 is on, turned on in airplane mode.
+        return {'1': True, '2': True, '0': False}.get((self.sh('settings', 'get', 'global', 'bluetooth_on') or '').strip())
 
     def set_bluetooth(self, on, wait=15):
-        """Turn Bluetooth on or off; whether the phone then reads it so."""
+        """Turn Bluetooth on or off; whether the phone then reads it so. A phone that does not say how it is stays as it is."""
+        if (was := self.bluetooth()) is None:
+            return False
         if self.found is None:
-            self.found = self.bluetooth()
+            self.found = was
         self.sh('svc', 'bluetooth', 'enable' if on else 'disable')
         return until(lambda: self.bluetooth() is on, wait)
 
     def restore(self):
-        """Put Bluetooth back as the first switch here found it."""
-        if self.found is not None and self.bluetooth() is not self.found:
-            self.sh('svc', 'bluetooth', 'enable' if self.found else 'disable')
+        """Put Bluetooth back as the first switch here found it; whether it is so."""
+        return self.found is None or self.bluetooth() is self.found or self.set_bluetooth(self.found)
 
     def enabled(self, package):
-        """Whether `package` is installed and enabled, or None when the phone does not say."""
+        """Whether `package`, or a build named under it, is installed and enabled, or None when the phone does not say."""
         listed = self.sh('pm', 'list', 'packages', '-e', package)
-        return None if listed is None else f'package:{package}' in listed.split()
+        return None if listed is None else any(line == f'package:{package}' or line.startswith(f'package:{package}.') for line in listed.split())
 
     def open(self, package):
         self.sh('monkey', '-p', package, '-c', 'android.intent.category.LAUNCHER', '1')
@@ -1274,11 +1277,24 @@ class Gate:
             text = self.ble_state('[ble] off')
         return self.check(step, '[ble] off' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
+    def phone_bluetooth(self, step, on):
+        """Turn the Bluetooth of the phone on adb on or off, asking for it when the phone does not take the switch."""
+        word = 'on' if on else 'off'
+        if self.phone.set_bluetooth(on):
+            self.log(f'  step {step}: the phone on adb has its Bluetooth {word}')
+        else:
+            self.do(step, f'the phone on adb did not turn its Bluetooth {word}: turn it {word} on the phone')
+
+    def phone_back(self):
+        """Leave the phone on adb its Bluetooth as the run found it, saying so when it does not go back."""
+        if self.phone and not self.phone.restore():
+            self.log(f'the phone on adb did not go back: its Bluetooth was {"on" if self.phone.found else "off"} before this run')
+
     def others_off(self, step):
         """Once a run, turn the Bluetooth of the phone on adb off, and ask for every other paired device's."""
         if not self.alone:
             if self.phone:
-                self.check(step, self.phone.set_bluetooth(False), "the phone on adb has its Bluetooth off")
+                self.phone_bluetooth(step, False)
             self.do(step, f'turn Bluetooth off on every {"other " if self.phone else ""}phone, and every other computer, paired with the watch: '
                           'the console answers only the one connected longest')
             self.alone = True
@@ -1336,7 +1352,7 @@ class Gate:
     def step22(self):
         self.radio_on(22)
         if self.phone:
-            self.check(22, self.phone.set_bluetooth(True), 'the phone on adb has its Bluetooth on')
+            self.phone_bluetooth(22, True)
         self.do(22, 'wear a heart-rate strap, chosen on the sensor page, with a phone paired with the watch '
                     f'at hand, {"" if self.phone else "its Bluetooth on again and "}disconnected in its app, and any other paired device\'s Bluetooth off')
         # So the counts at the end are this step's.
@@ -1478,7 +1494,7 @@ class Gate:
         """Whether there is a phone on adb that, its Bluetooth on and Wristbridge open, linked by itself."""
         if not self.phone:
             return False
-        self.check(step, self.phone.set_bluetooth(True), 'the phone on adb has its Bluetooth on')
+        self.phone_bluetooth(step, True)
         self.phone.open(WRISTBRIDGE)
         return 'phone=connected' in self.ble_state('phone=connected', PHONE_JOINS_WITHIN_S, 'ble status')
 
@@ -1493,9 +1509,10 @@ class Gate:
         self.radio_on(27)
         if self.phone:
             self.phone_managed(27)
-        if self.phone_links(27):
-            until(lambda: fetched(self.workout_list()), FETCHES_WITHIN_S, 10)
-        else:
+        if linked := self.phone_links(27):
+            print(f'  waiting up to {FETCHES_WITHIN_S} s for the phone to fetch', flush=True)
+        # A link that fetched nothing in that time may be another device's, or the phone's with more to fetch.
+        if not (linked and until(lambda: fetched(self.workout_list()), FETCHES_WITHIN_S, FETCH_READ_EVERY_S)):
             self.do(27, 'turn the phone\'s Bluetooth on and connect the watch in Wristbridge, set up as INSTALL.md says, '
                         'then wait until it has stopped fetching')
         before = self.workout_list()
@@ -1512,7 +1529,7 @@ class Gate:
     def step28(self):
         self.radio_on(28)
         if not self.phone_links(28):
-            self.do(28, 'leave the phone connected in Wristbridge')
+            self.do(28, 'connect the phone in Wristbridge, if it is not, and leave it connected')
         ended, said = hang_ups(self.cmd('ble', 2)), []
         end = time.monotonic() + PHONE_HOLDS_S
         print(f'  reading `ble status` for {PHONE_HOLDS_S} s', flush=True)
@@ -1624,8 +1641,7 @@ def main():
             g.log(f'\n== step {n} == {time.strftime("%H:%M:%S")}')
             getattr(g, f'step{n}')()
     finally:
-        if g.phone:
-            g.phone.restore()
+        g.phone_back()
     ok = g.summary()
     print(f'\n{"all checks passed" if ok else "some checks FAILED"}; see {g.out / "summary.md"}')
     sys.exit(0 if ok else 1)
