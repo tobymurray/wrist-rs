@@ -1027,6 +1027,7 @@ class GateScript(unittest.TestCase):
 
     def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
         order, logged = self.step21()
+        self.assertTrue(order[0].startswith('turn Bluetooth off on every phone'), order[0])
         unplug, soak, plug = (next(i for i, o in enumerate(order) if want(o)) for want in (
             lambda o: o == 'unplug the cable', lambda o: o[0] == 'ble-suite.py', lambda o: o == 'plug the cable back in'))
         self.assertLess(unplug, soak)
@@ -1334,8 +1335,11 @@ class GateScript(unittest.TestCase):
         g.do, g.ble, g.cmd, g.log = do, ble, cmd, log
         g.radio_on = g.booted = g.save = lambda *a: None
         g.check = lambda step, ok, what: ok or failed.append(what)
+        g.alone = True
         with mock.patch.object(gate, 'STATUS_EVERY_S', 0.01), mock.patch.object(gate, 'BOTH_LINKED_S', 0.2), mock.patch('builtins.input'):
             g.step22()
+        # The phone's Bluetooth is on again: a later step 20 or 21 asks for it off.
+        self.assertFalse(g.alone)
         return failed
 
     def test_step_22_wants_both_centrals_for_the_whole_time_and_the_strap_throughout(self):
@@ -1390,6 +1394,22 @@ class GateScript(unittest.TestCase):
         g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
         self.assertTrue(g.radio_left_off(4))
         self.assertEqual(asked, [])
+
+    def test_other_paired_devices_are_asked_off_once_until_step_22_has_a_phone_back(self):
+        g = gate.Gate(argparse.Namespace())
+        asked = []
+        g.do = lambda step, action: asked.append(step)
+        g.check = lambda step, ok, what: ok
+        g.save = g.radio_on = lambda *a: None
+        g.ble = lambda *a, **k: (0, 'pong')
+        g.cmd = lambda *a, **k: 'bonded devices: 1'
+        g.step20()
+        g.others_off(21)
+        self.assertEqual(asked, [20])
+        # Step 22 has a phone's Bluetooth on again.
+        g.alone = False
+        g.step20()
+        self.assertEqual(asked, [20, 20])
 
     def test_a_failed_update_is_no_install(self):
         g = gate.Gate(argparse.Namespace())

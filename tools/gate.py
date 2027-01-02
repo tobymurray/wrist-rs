@@ -492,6 +492,8 @@ class Gate:
         self.before = ''
         # Whether this run's step 13 reset the watch's power, which clears the zone.
         self.power_reset = False
+        # Whether every other paired device's Bluetooth has been asked off, and no step since wants one on.
+        self.alone = False
 
     # -- records --
     def start(self, out):
@@ -1165,8 +1167,16 @@ class Gate:
             text = self.ble_state('[ble] off')
         return self.check(step, '[ble] off' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
+    def others_off(self, step):
+        """Ask, once until step 22 has a phone back, for every other paired device's Bluetooth off."""
+        if not self.alone:
+            self.do(step, 'turn Bluetooth off on every phone, and every other computer, paired with the watch: '
+                          'the console answers only the one connected longest')
+            self.alone = True
+
     def step19(self):
         self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')
+        self.others_off(19)
         self.do(19, 'from the face, Up, Down and Select open the Bluetooth page, then press Select')
         # A bonded computer nearby, such as this one, may connect at once.
         self.ask(19, 'the row reads turn off, over no phone, or over phone linked if a bonded computer connected?')
@@ -1176,6 +1186,7 @@ class Gate:
         self.check(19, '[ble] advertising' in self.ble_state('[ble] advertising'), 'still advertising after a restart')
 
     def step20(self):
+        self.others_off(20)
         self.radio_on(20)
         rc, out = self.ble('ping')
         if 'pong' not in out and sys.platform.startswith('linux'):
@@ -1190,8 +1201,7 @@ class Gate:
         self.check(20, bonds is not None and int(bonds[1]) >= 1, 'ble bonds lists at least one')
 
     def step21(self):
-        self.do(21, 'turn Bluetooth off on every phone, and every other computer, paired with the watch: '
-                    'the console answers only the one connected longest')
+        self.others_off(21)
         self.radio_on(21)
         rc, out = self.ble('boot;version')
         self.save('step21-version.txt', out)
@@ -1218,6 +1228,7 @@ class Gate:
         self.radio_on(22)
         self.do(22, 'wear a heart-rate strap, chosen on the sensor page, with a phone paired with the watch '
                     'at hand, its Bluetooth on again and disconnected in its app, and any other paired device\'s Bluetooth off')
+        self.alone = False
         # So the counts at the end are this step's.
         self.cmd('reset', 2)
         self.booted()
