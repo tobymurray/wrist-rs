@@ -46,9 +46,9 @@ The watch runs an earlier wrist-rs with this flash layout
 another layout, and 0.7.0 too little room ([INSTALL.md](INSTALL.md#updating)): they refuse the
 candidate's `app.bin`, so install its `.ota` first, as in step 15.
 
-Bluetooth is off on the watch through sections A and C (`turn off` on its Bluetooth page, as in
-step 23): a bonded phone in range sets the zone under step 5, takes the console from step 20's
-computer, and its link keeps step 12's `gate-test`.
+Bluetooth stays off on the watch until section E (`turn off` on its Bluetooth page, as in
+step 23): a bonded phone in range sets the zone under step 5, and its link keeps step 12's
+`gate-test`.
 
 4. First `cmd "power sleep"`: note a `[crash]` line other than `no retained failure`, whose
    `build` names the image that wrote it, then `cmd "power sleep clear-crash"`. Then the refusals: `.venv/bin/python tools/wrist-update.py --loader app.bin` and
@@ -155,6 +155,10 @@ when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 `ble` below is `.venv/bin/python tools/wrist-ble.py`, with `tools/requirements-ble.txt`
 installed, on a computer with Bluetooth on.
 
+Before step 19 turns the radio on, turn Bluetooth off on every phone, and every other computer,
+paired with the watch: the console answers only the one connected longest, so one that connects
+first takes it from this computer. Step 22 and section G have the phone connected.
+
 19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Up, Down
     and Select open the Bluetooth page, then Select on `turn on`: the row becomes `turn off`, over
     `no phone`, or `phone linked` when a bonded computer nearby reconnects at once (BlueZ
@@ -175,10 +179,7 @@ installed, on a computer with Bluetooth on.
     dialog left a few seconds; the page reads `pairing`, with nothing for Select to do, until the
     dialog is accepted, then `pairing over`, and a Select then leaves `cmd ble` reading
     `connected` or `advertising`.
-21. Turn Bluetooth off on every phone, and every other computer, paired with the watch: the
-    console answers only the one connected longest, so one that connects first takes it from this
-    computer. Section G has the phone connected. `ble "boot;version"` answers
-    `state boot` and the build. `.venv/bin/python tools/wrist-time.py --ble` prints
+21. `ble "boot;version"` answers `state boot` and the build. `.venv/bin/python tools/wrist-time.py --ble` prints
     `[rtc] set` and reads the clock back within 0.25 s.
     Unplug, then `ble --update app.bin`: it ends `kept: state boot`. Still unplugged, the
     soak over the air alone, where the watch sleeps as it does on battery: `.venv/bin/python

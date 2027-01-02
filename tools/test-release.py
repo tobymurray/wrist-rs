@@ -971,6 +971,7 @@ class GateScript(unittest.TestCase):
         g.eject = lambda step, path: None
         g.version_is = lambda step, build: True
         g.installed = lambda step, what, ok: installs.append(step)
+        g.radio_left_off = lambda step: asked.append(f'radio off, step {step}')
         return g, boot, asked, installs
 
     def test_steps_13_and_17_ask_only_for_their_holds(self):
@@ -978,6 +979,8 @@ class GateScript(unittest.TestCase):
             g, boot, asked, _ = self.round_trip(d)
             g.step13()
             self.assertTrue(g.power_reset)
+            # Before the power reset, so the radio stays off through the round trip.
+            self.assertEqual(asked.pop(0), 'radio off, step 13')
             self.assertIn('copy off any workouts', asked.pop(0))
             self.assertEqual(asked[0], gate.POWER_RESET)
             self.assertIn(gate.INTO_BOOTLOADER, asked)
@@ -1027,6 +1030,7 @@ class GateScript(unittest.TestCase):
 
     def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
         order, logged = self.step21()
+        self.assertTrue(order[0].startswith('turn Bluetooth off on every phone'), order[0])
         unplug, soak, plug = (next(i for i, o in enumerate(order) if want(o)) for want in (
             lambda o: o == 'unplug the cable', lambda o: o[0] == 'ble-suite.py', lambda o: o == 'plug the cable back in'))
         self.assertLess(unplug, soak)
@@ -1385,6 +1389,65 @@ class GateScript(unittest.TestCase):
         self.assertEqual(len(asked), 1)
         g.ble_state = lambda want: '[ble] advertising as UNA to bonded centrals'
         self.assertFalse(g.radio_left_off(12))
+        asked.clear()
+        # Off with the chip held in reset is off too, and its page has no turn off to press.
+        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
+        self.assertTrue(g.radio_left_off(4))
+        self.assertEqual(asked, [])
+        # No answer is not a radio on: its page's row would read turn on, and Select start it.
+        for silent in ('', '[gate.py] the console closed: gone'):
+            g.cmd = lambda *a, **k: silent
+            self.assertFalse(g.radio_left_off(12))
+            self.assertEqual(asked, [])
+        for on in ('starting', 'up, not advertising', 'advertising as UNA', 'failed to start (see the log; `ble on` retries)'):
+            asked.clear()
+            g.cmd = lambda *a, **k: f'[ble] {on}, timing cable'
+            g.ble_state = lambda want: '[ble] off (chip asleep)'
+            self.assertTrue(g.radio_left_off(12))
+            self.assertEqual(len(asked), 1, on)
+
+    def test_the_radio_is_read_off_before_each_step_a_phone_spoils(self):
+        g = gate.Gate(argparse.Namespace())
+        g.m, g.gate_test, order = {'build_id': 'b'}, Path('gate-test.bin'), []
+        g.radio_left_off = lambda step: order.append(('off', step))
+        g.log = g.save = g.installed = lambda *a: None
+        g.check = g.version_is = lambda *a: True
+        g.do = g.ask = lambda step, what: order.append(what)
+        g.cmd = lambda *a, **k: order.append(a[0]) or ''
+        g.update = lambda step, *a: order.append('update') or True
+        g.refusals_and_update = g.pulled_cable = g.killed_tool = lambda: order.append('update')
+        g.tool = lambda *a, **k: order.append(a[0]) or (0, '[rtc] set')
+        g.booted = lambda: ''
+        with mock.patch.object(gate.time, 'sleep'), mock.patch('builtins.print'):
+            for step, run in [(4, g.step4), (5, g.step5), (9, g.step9), (12, g.step12), (16, lambda: g.step5(16, set_first=True))]:
+                order.clear()
+                run()
+                self.assertEqual(order[0], ('off', step))
+                self.assertGreater(len(order), 1)
+
+    def test_other_paired_devices_are_asked_off_once_a_run(self):
+        g = gate.Gate(argparse.Namespace())
+        asked = []
+        g.do = lambda step, action: asked.append(step)
+        g.check = lambda step, ok, what: ok
+        g.save = g.radio_on = lambda *a: None
+        g.ble = lambda *a, **k: (0, 'pong')
+        g.cmd = lambda *a, **k: 'bonded devices: 1'
+        g.step20()
+        g.others_off(21)
+        self.assertEqual(asked, [20])
+
+    def test_step_19_asks_for_the_others_off_before_the_radio_comes_on(self):
+        g = gate.Gate(argparse.Namespace())
+        asked = []
+        g.do = g.ask = lambda step, what: asked.append(what)
+        g.check = lambda step, ok, what: ok
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        g.ble_state = lambda want: '[ble] advertising as UNA'
+        g.booted = lambda: ''
+        g.step19()
+        self.assertTrue(asked[0].startswith('turn Bluetooth off on every phone'), asked[0])
+        self.assertIn('then press Select', asked[1])
 
     def test_a_failed_update_is_no_install(self):
         g = gate.Gate(argparse.Namespace())
