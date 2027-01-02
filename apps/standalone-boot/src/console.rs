@@ -353,10 +353,13 @@ pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -
         crate::power::wait_until_on_battery(&mut changes).await;
     }
     loop {
-        if crate::power::on_battery() && up {
-            usb_block_off(&mut pins.rcc);
+        if crate::power::on_battery() {
+            if up {
+                usb_block_off(&mut pins.rcc);
+                up = false;
+            }
+            // The block may be off already, for a link left unconfigured.
             cable_out(&mut drive);
-            up = false;
         }
         crate::power::wait_while_on_battery(&mut changes).await;
         if !up {
