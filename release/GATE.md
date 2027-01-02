@@ -21,8 +21,9 @@ this checklist: it does the console and drive work, checks what it can read, ask
 press, hold and unplug, and keeps every step's output under one directory. Its `gate.log`,
 named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. Before step 3's
 build it finds out what later steps need of the computer and the phone, and does not start
-without it: on macOS that the terminal may read the watch's drive, and on a phone on `adb`
-that Wristbridge is there and Gadgetbridge is not enabled. It runs
+without it: for step 25 on macOS, that the terminal may read the watch's drive, and for section
+G with a phone on `adb`, that Wristbridge is there and Gadgetbridge is not enabled. On macOS it
+keeps the computer awake while it runs. It runs
 the sections in the order below: A, C, D when it runs, E, F, G, then B.
 
 ### Prepare

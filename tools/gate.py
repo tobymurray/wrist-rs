@@ -409,7 +409,7 @@ def unreadable(folder):
     try:
         os.listdir(folder)
     except OSError as e:
-        return f'{e}; on macOS, allow the terminal Removable Volumes under Privacy & Security, Files and Folders'
+        return f'{e}; on macOS, allow the terminal Removable Volumes under Privacy & Security, Files and Folders, then restart the terminal'
     return None
 
 
@@ -878,7 +878,8 @@ class Gate:
                     problems.append(f'this program may not read the watch\'s drive ({refused})')
                 self.unmount(25, folder.parent)
             else:
-                self.log('  no WRIST-RS drive yet: step 25 reads it once step 24 has an archive')
+                self.log(f'  no WRIST-RS drive within {DRIVE_SHOWS_WITHIN_S} s, so whether it can be read is not known: a watch shows none '
+                         'before step 24 has made its archive')
             self.cmd('drive off', 1)
             time.sleep(3)
             self.booted()
