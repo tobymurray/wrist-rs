@@ -768,7 +768,9 @@ class Transfer(unittest.TestCase):
             return await real(needles, min(timeout, 0.3), since)
 
         con.wait_for = quick
-        with tempfile.NamedTemporaryFile() as f:
+        # A clock that starts at 1000 s and gives each whole chunk a second and a half.
+        clock = unittest.mock.Mock(time=lambda: 1000 + 1.5 * (Client.got // chunk_max))
+        with tempfile.NamedTemporaryFile() as f, unittest.mock.patch.object(wrist_ble, 'time', clock):
             f.write(image)
             f.flush()
             return asyncio.run(asyncio.wait_for(wrist_ble.transfer(Client(), con, f.name, 0, chunk_max), 5))
@@ -786,13 +788,14 @@ class Transfer(unittest.TestCase):
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
             self.outcome('[update] ok 1024 bytes, crc 0, swap marked; reset to apply', chunk_max=chunk_max)
-        return [int(m[1]) for m in re.finditer(r'^-- (\d+) % sent, about \d+ s left$', said.getvalue(), re.M)]
+        return [(int(m[1]), int(m[2])) for m in re.finditer(r'^-- (\d+) % sent, about (\d+) s left$', said.getvalue(), re.M)]
 
-    def test_a_send_says_each_tenth_once_and_not_the_last(self):
-        self.assertEqual(self.said_of(20), [10, 20, 30, 40, 50, 60, 70, 80, 90])
+    def test_a_send_says_each_tenth_once_with_the_time_left_and_not_the_last(self):
+        # 1024 bytes are 51.2 chunks of 20: after the sixth, 45.2 are left, 67.8 s at the pace so far.
+        self.assertEqual(self.said_of(20), [(10, 68), (20, 60), (30, 53), (40, 45), (50, 38), (60, 30), (70, 23), (80, 15), (90, 6)])
 
     def test_a_chunk_that_crosses_tenths_says_the_one_reached(self):
-        self.assertEqual(self.said_of(244), [20, 40, 70, 90])
+        self.assertEqual([tenth for tenth, _ in self.said_of(244)], [20, 40, 70, 90])
 
 
 if __name__ == '__main__':
