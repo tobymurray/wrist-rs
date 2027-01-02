@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Walk release/GATE.md against one candidate: the console and drive work done here, checks
-read from the watch's output, and a prompt for every press, hold and unplug.
+read from the watch's output, and a prompt for each press, hold and unplug it does not give itself.
 
     tools/gate.py CANDIDATE_DIR [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P] [--no-phone]
 
@@ -225,6 +225,41 @@ def press(button, then, kind='short'):
     """A real `kind` press of `button` in the console's log, then `then`: an injected one
     says so, and does not count."""
     return rf'\[button\] {kind} press {button}\b[\s\S]*?{re.escape(then)}'
+
+
+def glass(text):
+    """`page`'s answer, as (the page up, the words on the glass in the order drawn, icons apart)."""
+    page = re.search(r'^\[glass\] page ([\w-]+)', text, re.M)
+    words = re.findall(r'^\[glass\]\s+\d+ \(baseline \d+, \d+ px\) "(.*)"', text, re.M)
+    return page and page[1], [w for w in words if w and w[0] < '\ue000']
+
+
+def radio_row(text):
+    """The Bluetooth page's radio row while it is the one marked, as (what it reads, the line
+    under it), from `page`'s answer; None on another page, or with the pairing row marked. The
+    row marked is drawn before the other, and its line after it."""
+    page, words = glass(text)
+    at = next((i for i, word in enumerate(words) if word in ('turn on', 'turn off')), None)
+    if page != 'bluetooth' or at is None or {'pair a phone', 'stop pairing'} & set(words[:at]):
+        return None
+    return words[at], ''.join(words[at + 1:at + 2])
+
+
+def seen(text):
+    """What `page`'s answer read, for a check's record: the radio row, or the page up and its words."""
+    if row := radio_row(text):
+        return f'{row[0]}, over {row[1] or "nothing"}'
+    page, words = glass(text)
+    return f'the {page} page, reading {", ".join(words) or "nothing"}' if page else 'no answer to `page`'
+
+
+def said(text):
+    """The last the console said of a press, in its answer."""
+    return next((l for l in reversed(text.splitlines()) if l.startswith(('[button]', '[alarm]', '[page]'))), 'no answer')
+
+
+# From the face, by the console's `press`: each button, and the `[page]` line its move logs.
+TO_BLUETOOTH = [('up', 'utilities'), ('down', 'utilities, on bluetooth'), ('select', 'bluetooth, on ')]
 
 
 def retry(action, timeout, interval=0.5, now=time.monotonic, sleep=time.sleep):
@@ -1352,12 +1387,49 @@ class Gate:
                           'the console answers only the one connected longest')
             self.alone = True
 
+    def row_read(self, want, timeout):
+        """`page`'s answer, once `want` is true of the radio row it reads or `timeout` s have passed."""
+        end = time.time() + timeout
+        while not want(radio_row(text := self.cmd('page', 2, until='[glass] frames', then=0.2))) and time.time() < end:
+            time.sleep(1)
+        return text
+
+    def radio_select(self, step, reads, becomes, over):
+        """Select on the Bluetooth page's radio row, by the console's `press`: the page opened from
+        the face, so that its wait is a whole one, Select given only with the row reading `reads`,
+        and the row then reading `becomes` over one of `over`. A check that fails says what `page`
+        read, and what the console said of the press before it. Step 8 proves the buttons themselves."""
+        lost = ''
+        # A held Back is the face from any page, and logs no move from the face itself.
+        self.cmd('press back long', 1)
+        for button, page in TO_BLUETOOTH:
+            moved = self.cmd(f'press {button}', 3, until=f'[page] {page}', then=0.2)
+            # A press that did not land leaves the next to another page.
+            if f'[page] {page}' not in moved:
+                lost = f'; `press {button}`: {said(moved)}'
+                break
+        else:
+            # A pairing key in trouble opens the page on the pairing row.
+            if '[page] bluetooth, on pairing' in moved:
+                self.cmd('press up', 3, until='[page] bluetooth, on radio', then=0.2)
+        text = self.row_read(bool, 5)
+        row = radio_row(text)
+        if not self.check(step, row is not None and row[0] == reads, f'`press` has the Bluetooth page up, its row reading {reads} (read {seen(text)}{lost})'):
+            return False
+        pressed = self.cmd('press select', 3, until='[button] injected short press Select', then=0.2)
+
+        def turned(row):
+            return row is not None and row[0] == becomes and row[1] in over
+        text = self.row_read(turned, 30)
+        ok = turned(radio_row(text))
+        return self.check(step, ok, f'after `press select` the row reads {becomes}, over {" or ".join(over)} '
+                                    f'(read {seen(text)}{"" if ok else f"; `press select`: {said(pressed)}"})')
+
     def step19(self):
         self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')
         self.others_off(19)
-        self.do(19, 'from the face, Up, Down and Select open the Bluetooth page, then press Select')
         # A bonded computer nearby, such as this one, may connect at once.
-        self.ask(19, 'the row reads turn off, over no phone, or over phone linked if a bonded computer connected?')
+        self.radio_select(19, 'turn on', 'turn off', ('no phone', 'phone linked'))
         self.check(19, '[ble] advertising' in self.ble_state('[ble] advertising'), 'advertising')
         self.cmd('reset', 2)
         self.booted()
@@ -1473,8 +1545,7 @@ class Gate:
         self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
 
     def radio_off(self, step):
-        self.do(step, 'on the Bluetooth page, press Select on turn off')
-        self.ask(step, 'the row reads turn on, over now off?')
+        self.radio_select(step, 'turn off', 'turn on', ('now off',))
         self.check(step, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
 
     def step23(self):
