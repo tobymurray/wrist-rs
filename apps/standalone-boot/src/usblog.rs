@@ -17,6 +17,10 @@ struct Ring {
     buf: [u8; SIZE],
     head: usize,
     wrapped: bool,
+    /// The last note, how many times it has come again since, and when it last did.
+    last: Option<(&'static str, u32)>,
+    again: u32,
+    again_ms: u64,
 }
 
 impl Ring {
@@ -25,6 +29,24 @@ impl Ring {
             buf: [0; SIZE],
             head: 0,
             wrapped: false,
+            last: None,
+            again: 0,
+            again_ms: 0,
+        }
+    }
+    fn push_note(&mut self, ms: u64, what: &str, value: u32) {
+        self.push_decimal(ms);
+        self.push_str("ms NOTE: ");
+        self.push_str(what);
+        self.push(b' ');
+        self.push_decimal(u64::from(value));
+        self.push(b'\n');
+    }
+    /// Writes down the notes only counted so far.
+    fn settle(&mut self) {
+        if self.again > 0 {
+            self.push_note(self.again_ms, "the last note again, times", self.again);
+            self.again = 0;
         }
     }
     fn push(&mut self, b: u8) {
@@ -138,16 +160,20 @@ impl log::Log for Sink {
 #[cfg(feature = "usb-log")]
 static SINK: Sink = Sink;
 
-pub fn note(what: &str, value: u32) {
+/// A note the same as the last is counted and not written again, so one that recurs for hours leaves
+/// the rest of the ring alone.
+pub fn note(what: &'static str, value: u32) {
     let ms = Instant::now().as_millis();
     RING.lock(|ring| {
         let mut ring = ring.borrow_mut();
-        ring.push_decimal(ms);
-        ring.push_str("ms NOTE: ");
-        ring.push_str(what);
-        ring.push(b' ');
-        ring.push_decimal(u64::from(value));
-        ring.push(b'\n');
+        if ring.last == Some((what, value)) {
+            ring.again += 1;
+            ring.again_ms = ms;
+            return;
+        }
+        ring.settle();
+        ring.last = Some((what, value));
+        ring.push_note(ms, what, value);
     });
 }
 
@@ -168,7 +194,8 @@ pub async fn dump(uart: Uart) {
         uart.write_line("[usblog] this image's notes only (embassy-usb's own lines need a `usb-log` build), oldest first:");
     }
     let (start, len) = RING.lock(|ring| {
-        let ring = ring.borrow();
+        let mut ring = ring.borrow_mut();
+        ring.settle();
         if ring.wrapped {
             (ring.head, SIZE)
         } else {
