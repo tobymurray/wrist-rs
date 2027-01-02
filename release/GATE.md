@@ -46,6 +46,10 @@ The watch runs an earlier wrist-rs with this flash layout
 another layout, and 0.7.0 too little room ([INSTALL.md](INSTALL.md#updating)): they refuse the
 candidate's `app.bin`, so install its `.ota` first, as in step 15.
 
+Bluetooth is off on the watch through sections A and C (`turn off` on its Bluetooth page, as in
+step 23): a bonded phone in range sets the zone under step 5, takes the console from step 20's
+computer, and its link keeps step 12's `gate-test`.
+
 4. First `cmd "power sleep"`: note a `[crash]` line other than `no retained failure`, whose
    `build` names the image that wrote it, then `cmd "power sleep clear-crash"`. Then the refusals: `.venv/bin/python tools/wrist-update.py --loader app.bin` and
    `.venv/bin/python tools/wrist-update.py wrist-rs-VERSION.ota` each

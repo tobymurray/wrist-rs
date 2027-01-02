@@ -745,6 +745,7 @@ class Gate:
         return self.check(step, f'crc {self.app_crc()}' in text, f'the image is app.bin, CRC {self.app_crc()}') and ok
 
     def step4(self):
+        self.radio_left_off(4)
         self.refusals_and_update()
         self.pulled_cable()
         self.killed_tool()
@@ -788,6 +789,7 @@ class Gate:
     def step5(self, step=5, set_first=False):
         """Step 5 asks about the face before setting the clock, to see the time survived step 4's
         updates; `set_first` sets it first, for a clock a power reset cleared on purpose."""
+        self.radio_left_off(step)
         face = 'the face: the hours over the minutes, the battery, the day and date on the strip, and the minute rolls over on time?'
         if not set_first:
             self.ask(step, face)
@@ -1057,6 +1059,7 @@ class Gate:
         self.cmd(f'alarm del {at}', 3)
 
     def step12(self):
+        self.radio_left_off(12)
         ok = self.check(12, self.update(12, self.gate_test, '--no-reset'), 'gate-test written, not swapped in')
         self.installed(12, 'gate-test, then the revert', ok)
         self.do(12, 'unplug, then hold Back until the watch restarts into gate-test')
@@ -1269,6 +1272,15 @@ class Gate:
         for ok, what in clean_counts(text):
             self.check(22, ok, what)
         self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
+
+    def radio_left_off(self, step):
+        """Sections A and C want no phone: one in range sets the zone under step 5 and keeps
+        step 12's gate-test."""
+        text = self.cmd('ble', 2)
+        if '[ble] off (chip asleep)' not in text:
+            self.do(step, 'Bluetooth is on: from the face, Up, Down and Select open the Bluetooth page, then press Select on turn off')
+            text = self.ble_state('off (chip asleep)')
+        return self.check(step, '[ble] off (chip asleep)' in text, 'Bluetooth is off on the watch, so no phone reaches it')
 
     def radio_off(self, step):
         self.do(step, 'on the Bluetooth page, press Select on turn off')

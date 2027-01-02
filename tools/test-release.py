@@ -1371,6 +1371,21 @@ class GateScript(unittest.TestCase):
         g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
         self.assertFalse(g.radio_on(21))
 
+    def test_a_radio_left_on_is_turned_off_before_the_step(self):
+        g = gate.Gate(argparse.Namespace())
+        asked = []
+        g.log = lambda text: None
+        g.do = lambda step, action: asked.append(action)
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
+        self.assertTrue(g.radio_left_off(5))
+        self.assertEqual(asked, [])
+        g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
+        g.ble_state = lambda want: '[ble] off (chip asleep)'
+        self.assertTrue(g.radio_left_off(5))
+        self.assertEqual(len(asked), 1)
+        g.ble_state = lambda want: '[ble] advertising as UNA to bonded centrals'
+        self.assertFalse(g.radio_left_off(12))
+
     def test_a_failed_update_is_no_install(self):
         g = gate.Gate(argparse.Namespace())
         g.log = lambda text: None
@@ -1387,6 +1402,7 @@ class GateScript(unittest.TestCase):
         g.tool = lambda *a, **k: order.append(a[0]) or (0, '[rtc] set')
         g.cmd = lambda *a, **k: ''
         g.booted = lambda: ''
+        g.radio_left_off = lambda step: True
         with mock.patch.object(gate.time, 'sleep'):
             for kwargs, first in [({}, ['face', 'wrist-time.py']), ({'set_first': True}, ['wrist-time.py', 'face'])]:
                 order.clear()
