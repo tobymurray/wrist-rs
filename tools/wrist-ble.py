@@ -123,8 +123,9 @@ async def transfer(client, con, path, chunk_pace, chunk_max=VALUE_LEN):
         if chunk_pace:
             await asyncio.sleep(chunk_pace)
         sent = min(i + chunk, len(image))
-        if sent * 10 // len(image) > tenth and sent < len(image):
-            tenth = sent * 10 // len(image)
+        reached = sent * 10 // len(image)
+        if tenth < reached < 10:
+            tenth = reached
             left = (time.time() - t0) * (len(image) - sent) / sent
             print(f"-- {tenth * 10} % sent, about {left:.0f} s left", flush=True)
     print(f"-- sent in {time.time() - t0:.1f} s; waiting for the watch to verify and write", flush=True)
