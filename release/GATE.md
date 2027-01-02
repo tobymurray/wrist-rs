@@ -20,7 +20,7 @@ that writes flash is a numbered install in the validation records, failures incl
 this checklist: it does the console and drive work, checks what it can read, asks for each
 press, hold and unplug, and keeps every step's output under one directory. The presses that
 turn the radio on and off from the Bluetooth page, in steps 19, 23 and 28, it gives itself with
-the console's `press`, and it reads the row with `cmd page`: step 8 has the buttons. Its `gate.log`,
+the console's `press`, and it reads the row with `cmd page`: step 8 proves the buttons themselves. Its `gate.log`,
 named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. Before step 3's
 build it finds out what later steps need of the computer and the phone, and does not start
 without it: for step 25 on macOS, that the terminal may read the watch's drive, and for section
@@ -167,11 +167,13 @@ first takes it from this computer. Step 22 and section G have the phone connecte
 on `adb`, `gate.py` turns that phone's Bluetooth off and on itself, asks when the phone does not
 take it, and leaves it at the end as it found it, or says that it could not; `--no-phone` leaves the phone to you.
 
-19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face (`cmd "press back
-    long"`), Up, Down and Select open the Bluetooth page, by the buttons or `cmd "press up"`,
-    `cmd "press down"` and `cmd "press select"`, which log `[page] utilities`, `[page] utilities,
-    on bluetooth` and `[page] bluetooth, on radio`; after `on pairing`, Up marks the radio's row.
-    `cmd page` reads `[glass] page bluetooth` and, first under `Bluetooth`, the row `turn on`.
+19. `cmd ble` reads `off (chip asleep)`, as the radio was left. Unless `cmd page` already reads
+    `[glass] page bluetooth` and, first under `Bluetooth`, the radio's row, `turn on` or `turn off`:
+    from the face (`cmd "press back long"`), Up, Down and Select open the Bluetooth page, by the
+    buttons or `cmd "press up"`, `cmd "press down"` and `cmd "press select"`, which log `[page]
+    utilities, on` its first row, `[page] utilities, on bluetooth` and `[page] bluetooth, on radio`;
+    after `[page] bluetooth, on pairing` instead, which a pairing key in trouble gives, Up
+    (`cmd "press up"`) marks the radio's row. `cmd page` then reads that row, within 5 s, as `turn on`.
     Select on it, only then: within 30 s `cmd page` reads the row `turn off`, over
     `no phone`, or `phone linked` when a bonded computer nearby reconnects at once (BlueZ
     does), and `cmd ble` reads `advertising as UNA` (`advertising as UNA to bonded centrals` on
@@ -210,10 +212,9 @@ take it, and leaves it at the end as it found it, or says that it could not; `--
     disconnect it, then `ble ping` brings the computer back: `pong`. With both gone, `cmd ble` reads
     `advertising as UNA to bonded centrals`, and its counts `failures none`, `chip restarts none`,
     `alarms none` and `phone hang-ups` with no reason but `13`.
-23. On the Bluetooth page, opened as in step 19 unless `cmd page` reads it up with the row
-    `turn off` first, Select on `turn off`, by the button or `cmd "press select"`: `cmd page` reads
-    the row `turn on`, over
-    `now off`, `cmd ble` reads `off (chip asleep)`, and `ble ping` says no watch is found. The radio
+23. On the Bluetooth page, opened as in step 19, Select on `turn off`, only when `cmd page` reads
+    that row, by the button or `cmd "press select"`: within 30 s `cmd page` reads the row `turn on`,
+    over `now off`, `cmd ble` reads `off (chip asleep)`, and `ble ping` says no watch is found. The radio
     stays off for section F.
 
 ### F. The archive

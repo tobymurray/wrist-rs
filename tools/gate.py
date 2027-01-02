@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Walk release/GATE.md against one candidate: the console and drive work done here, checks
-read from the watch's output, and a prompt for every press, hold and unplug.
+read from the watch's output, and a prompt for each press, hold and unplug it does not give itself.
 
     tools/gate.py CANDIDATE_DIR [--ota stock.ota] [--steps 4-12] [--round-trip] [--port P] [--no-phone]
 
@@ -1384,7 +1384,7 @@ class Gate:
     def radio_select(self, step, reads, becomes, over):
         """Select on the Bluetooth page's radio row, by the console's `press`: the page opened from
         the face unless that row is up, Select given only with the row reading `reads`, and the row
-        then reading `becomes` over one of `over`. Step 8 has the buttons themselves."""
+        then reading `becomes` over one of `over`. Step 8 proves the buttons themselves."""
         def read(row):
             return 'another page or row' if row is None else f'{row[0]}, over {row[1] or "nothing"}'
         if self.row_read(bool, 0) is None:
